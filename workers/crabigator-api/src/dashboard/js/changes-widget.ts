@@ -34,18 +34,25 @@ export const changesWidgetJs = `
             }
         }
 
-        function renderCommitHistory(commitHistory, withDivider) {
+        function renderCommitHistory(commitHistory, withDivider, repoOwner, repoName) {
             if (!commitHistory || commitHistory.length === 0) return '';
 
+            const owner = String(repoOwner || '').trim();
+            const repo = String(repoName || '').trim();
             const commitWord = commitHistory.length === 1 ? 'commit' : 'commits';
             const entriesHtml = commitHistory.slice().reverse().map(commit => {
-                const shortHash = commit.short_hash || (commit.hash || '').slice(0, 7);
+                const fullHash = String(commit.hash || '').trim();
+                const shortHash = commit.short_hash || fullHash.slice(0, 7);
                 const age = commit.timestamp ? formatElapsed(commit.timestamp) : '';
                 const date = commit.timestamp ? formatShortDate(commit.timestamp) : '';
                 const subject = commit.subject || '(no commit message)';
+                const targetHash = fullHash || shortHash;
+                const shaHtml = owner && repo && targetHash
+                    ? \`<a class="commit-sha" href="\${externalHref('https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/commit/' + encodeURIComponent(targetHash))}" target="_blank" rel="noopener">\${escapeHtml(shortHash)}</a>\`
+                    : \`<span class="commit-sha">\${escapeHtml(shortHash)}</span>\`;
 
                 return \`<div class="commit-entry" title="\${escapeHtml(date)}">
-                    <span class="commit-sha">\${escapeHtml(shortHash)}</span>
+                    \${shaHtml}
                     <span class="commit-subject">\${escapeHtml(subject)}</span>
                     <span class="commit-time">\${escapeHtml(age)}</span>
                 </div>\`;
@@ -183,7 +190,9 @@ export const changesWidgetJs = `
             }
 
             const slackThreadsHtml = renderSlackThreads(slackThreads);
-            const commitHistoryHtml = renderCommitHistory(commitHistory, hasChanges || hasSlackThreads);
+            const commitOwner = sessionData?.repoOwner || sessionData?.git?.repo_owner || '';
+            const commitRepo = sessionData?.repoName || sessionData?.git?.repo_name || '';
+            const commitHistoryHtml = renderCommitHistory(commitHistory, hasChanges || hasSlackThreads, commitOwner, commitRepo);
             const bodyHtml = slackThreadsHtml
                 + (hasChanges ? \`<div class="changes-list\${hasSlackThreads ? ' with-divider' : ''}">\${changesHtml}</div>\` : '')
                 + commitHistoryHtml;

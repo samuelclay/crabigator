@@ -119,3 +119,18 @@ test('focused sidebar keeps computer grouping and combines by recency when disab
     render();
     assert.equal(content.innerHTML, '<row>b</row><row>a</row>');
 });
+
+test('commit history links SHAs to GitHub when repository owner and name are known', () => {
+    const render = runInNewContext(functions(embedded('changes-widget'), ['renderCommitHistory']) + '\nrenderCommitHistory', {
+        escapeHtml: s => String(s || ''),
+        externalHref: url => url,
+        formatElapsed: () => '2m ago',
+        formatShortDate: () => 'Dec 1',
+    });
+    const commits = [{ hash: 'a1b2c3d4e5f6', short_hash: 'a1b2c3d', timestamp: 1700000000, subject: 'Link commits' }];
+    const linked = render(commits, false, 'samuelclay', 'crabigator');
+    assert.match(linked, /<a class="commit-sha" href="https:\/\/github\.com\/samuelclay\/crabigator\/commit\/a1b2c3d4e5f6"/);
+    assert.match(linked, />a1b2c3d<\/a>/);
+    const unlinked = render(commits, false, '', 'crabigator');
+    assert.match(unlinked, /<span class="commit-sha">a1b2c3d<\/span>/);
+});

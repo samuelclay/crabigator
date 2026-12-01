@@ -479,6 +479,12 @@ body.hide-section-git .widgets-content { grid-template-columns: 1fr; }
     color: #7ee787;
     font-size: 0.625rem;
 }
+a.commit-sha {
+    text-decoration: none;
+}
+a.commit-sha:hover {
+    text-decoration: underline;
+}
 .commit-subject {
     color: var(--text-bright);
     min-width: 0;

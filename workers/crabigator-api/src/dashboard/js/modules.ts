@@ -183,7 +183,9 @@ export const modulesJs = `
             const commits = data.commitHistory || [];
             moduleSummary(sessionId, 'commits', visibleSections.commits && commits.length, commits[commits.length - 1]?.subject, Math.max(0, ...commits.map(commit => commit.timestamp || 0)));
             const commitBody = document.querySelector('#module-commits-' + sessionId + ' .module-body');
-            const html = renderCommitHistory(commits, false);
+            const commitOwner = data.repoOwner || data.git?.repo_owner || '';
+            const commitRepo = data.repoName || data.git?.repo_name || '';
+            const html = renderCommitHistory(commits, false, commitOwner, commitRepo);
             if (commitBody && commitBody.innerHTML !== html) commitBody.innerHTML = html;
             const titles = document.getElementById('titles-' + sessionId);
             moduleSummary(sessionId, 'titles', titles && titles.style.display !== 'none', 'Previous session titles');
