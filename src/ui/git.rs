@@ -113,7 +113,18 @@ pub(crate) fn render_git_rows(
     ide: IdeKind,
     cwd: &Path,
 ) -> Vec<String> {
-    let data_rows = height.saturating_sub(1);
+    render_git_rows_exact(width, height.saturating_sub(1), git_state, ide, cwd)
+}
+
+/// Pre-render exactly `data_rows` rows of the git widget into exact-width
+/// strings (including 1-col left and right margins).
+pub(crate) fn render_git_rows_exact(
+    width: u16,
+    data_rows: u16,
+    git_state: &GitState,
+    ide: IdeKind,
+    cwd: &Path,
+) -> Vec<String> {
     let inner_width = width.saturating_sub(2) as usize;
     let mut out = Vec::with_capacity(data_rows as usize);
     if data_rows == 0 {

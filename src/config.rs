@@ -48,6 +48,155 @@ pub struct Config {
     /// The flow column: an ambient scene at the right of the status widgets.
     #[serde(default)]
     pub flow: FlowPreferences,
+
+    /// Status bar column visibility and rotatable middle modules.
+    #[serde(default)]
+    pub modules: ModulePreferences,
+}
+
+/// Display mode for the left-hand stats column (cycles via ⌃)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatsMode {
+    #[default]
+    Full,
+    Minimal,
+    Off,
+}
+
+impl StatsMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Minimal,
+            Self::Minimal => Self::Off,
+            Self::Off => Self::Full,
+        }
+    }
+
+    pub fn is_visible(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "stats",
+            Self::Minimal => "stats min",
+            Self::Off => "stats off",
+        }
+    }
+}
+
+/// Modules that can be rotated into either middle status-bar column (⌃{ and ⌃}).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MiddleModule {
+    Files,
+    Recaps,
+    Commits,
+    Usage,
+    Ports,
+    Issues,
+    Titles,
+    Changes,
+}
+
+impl MiddleModule {
+    pub const ALL: &'static [Self] = &[
+        Self::Files,
+        Self::Recaps,
+        Self::Commits,
+        Self::Usage,
+        Self::Ports,
+        Self::Issues,
+        Self::Titles,
+        Self::Changes,
+    ];
+
+    /// Short title shown on the separator bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Recaps => "recaps",
+            Self::Commits => "commits",
+            Self::Usage => "usage",
+            Self::Ports => "ports",
+            Self::Issues => "issues",
+            Self::Titles => "titles",
+            Self::Changes => "changes",
+        }
+    }
+
+    /// Human-readable label shown inside the Settings checklist.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Files => "Files",
+            Self::Recaps => "Recap history",
+            Self::Commits => "Commit history",
+            Self::Usage => "Usage & cache",
+            Self::Ports => "Listening ports",
+            Self::Issues => "Linked issues",
+            Self::Titles => "Title history",
+            Self::Changes => "Function changes",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiddleSlotPreferences {
+    /// Active module for this slot.
+    pub active: MiddleModule,
+    /// Whether this column is visible. Missing means it is.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Modules excluded from shortcut cycling for this slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<MiddleModule>,
+}
+
+impl MiddleSlotPreferences {
+    pub fn for_left() -> Self {
+        Self {
+            active: MiddleModule::Files,
+            enabled: true,
+            disabled: Vec::new(),
+        }
+    }
+
+    pub fn for_right() -> Self {
+        Self {
+            active: MiddleModule::Recaps,
+            enabled: true,
+            disabled: Vec::new(),
+        }
+    }
+}
+
+fn default_left_slot() -> MiddleSlotPreferences {
+    MiddleSlotPreferences::for_left()
+}
+
+fn default_right_slot() -> MiddleSlotPreferences {
+    MiddleSlotPreferences::for_right()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModulePreferences {
+    #[serde(default)]
+    pub stats: StatsMode,
+    #[serde(default = "default_left_slot")]
+    pub left: MiddleSlotPreferences,
+    #[serde(default = "default_right_slot")]
+    pub right: MiddleSlotPreferences,
+}
+
+impl Default for ModulePreferences {
+    fn default() -> Self {
+        Self {
+            stats: StatsMode::Full,
+            left: default_left_slot(),
+            right: default_right_slot(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -161,6 +310,7 @@ impl Default for Config {
             pr_board: PrBoardPreferences::default(),
             cloud: CloudPreferences::default(),
             flow: FlowPreferences::default(),
+            modules: ModulePreferences::default(),
         }
     }
 }
@@ -279,6 +429,26 @@ impl Config {
             Err(e) => Err(e).with_context(|| format!("Failed to remove {}", path.display())),
         }
     }
+
+    /// Optional Linear API key file (~/.crabigator/linear_api_key) used to
+    /// enrich Linear issue links when LINEAR_API_KEY is not in the environment.
+    pub fn linear_key_path() -> PathBuf {
+        Self::config_dir().join("linear_api_key")
+    }
+
+    /// Read the Linear API key from the environment or ~/.crabigator/linear_api_key.
+    pub fn read_linear_api_key() -> Option<String> {
+        if let Ok(key) = std::env::var("LINEAR_API_KEY") {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        let path = Self::linear_key_path();
+        let text = fs::read_to_string(path).ok()?;
+        let trimmed = text.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -371,5 +541,25 @@ mod tests {
         assert!(config.pr_board.include_remote);
         assert_eq!(config.pr_board.detail, 3);
         assert_eq!(config.pr_board.oldest_visible_hours, None);
+    }
+
+    #[test]
+    fn module_preferences_default_and_round_trip() {
+        let config: Config = toml::from_str("default_platform = \"claude\"").unwrap();
+        assert_eq!(config.modules.stats, StatsMode::Full);
+        assert_eq!(config.modules.left.active, MiddleModule::Files);
+        assert!(config.modules.left.enabled);
+        assert_eq!(config.modules.right.active, MiddleModule::Recaps);
+        assert!(config.modules.right.enabled);
+
+        let mut edited = config;
+        edited.modules.stats = StatsMode::Minimal;
+        edited.modules.left.active = MiddleModule::Ports;
+        edited.modules.left.disabled = vec![MiddleModule::Changes, MiddleModule::Titles];
+        edited.modules.right.enabled = false;
+
+        let encoded = toml::to_string(&edited).unwrap();
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.modules, edited.modules);
     }
 }

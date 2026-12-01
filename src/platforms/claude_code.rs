@@ -584,6 +584,7 @@ impl Platform for ClaudeCodePlatform {
 
         if let Ok(session_id) = std::env::var("CRABIGATOR_SESSION_ID") {
             stats.context = statusline::read_context(&statusline::context_path(&session_id));
+            stats.usage = statusline::read_usage(&statusline::usage_path(&session_id));
         }
 
         Ok(stats)

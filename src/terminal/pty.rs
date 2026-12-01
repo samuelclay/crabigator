@@ -126,6 +126,11 @@ impl PlatformPty {
         self.exit_status.lock().unwrap().clone()
     }
 
+    /// PID of the spawned assistant CLI process, when available.
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().process_id()
+    }
+
     #[allow(dead_code)]
     pub fn scroll_up(&mut self, lines: usize) {
         let max_scroll = self.parser.screen().scrollback();

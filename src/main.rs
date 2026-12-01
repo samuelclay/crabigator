@@ -13,6 +13,7 @@ mod herdr;
 mod hooks;
 mod ide;
 mod inspect;
+mod issues;
 mod jsonl;
 mod launcher;
 mod mirror;
@@ -20,6 +21,7 @@ mod mode;
 mod pair;
 mod parsers;
 mod platforms;
+mod ports;
 mod pr;
 mod pr_rank;
 mod prs_board;
@@ -31,6 +33,7 @@ mod terminal_spawner;
 mod title;
 mod ui;
 mod update;
+mod usage;
 
 #[cfg(test)]
 mod fixtures_tests;
@@ -38,14 +41,17 @@ mod fixtures_tests;
 use anyhow::{Context, Result};
 use crossterm::{
     cursor::Show,
-    event::{DisableBracketedPaste, EnableBracketedPaste},
+    event::{
+        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, size as terminal_size},
 };
 use std::env;
 use std::io::{stdout, Write};
 use std::panic;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
@@ -69,6 +75,23 @@ const HOOK_INSTALL_GRACE: Duration = Duration::from_millis(300);
 /// version, so the probe never runs while the assistant itself is booting.
 const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(2);
 
+/// Whether `setup_terminal` pushed Kitty keyboard disambiguation flags so
+/// `restore_terminal` and the panic handler pop the matching entry cleanly.
+static KITTY_ENHANCEMENT_PUSHED: AtomicBool = AtomicBool::new(false);
+
+/// Terminals known to support the Kitty keyboard stack (`CSI > 1 u` / `CSI < u`)
+/// without needing a blocking stdin capability query at startup.
+fn supports_kitty_keyboard_env() -> bool {
+    if env::var_os("GHOSTTY_RESOURCES_DIR").is_some() || env::var_os("KITTY_WINDOW_ID").is_some() {
+        return true;
+    }
+    env::var("TERM_PROGRAM").is_ok_and(|term| {
+        term.eq_ignore_ascii_case("ghostty")
+            || term.eq_ignore_ascii_case("wezterm")
+            || term.eq_ignore_ascii_case("kitty")
+    })
+}
+
 fn setup_terminal() -> Result<(u16, u16)> {
     let mut stdout = stdout();
     let (cols, rows) = terminal_size()?;
@@ -84,6 +107,19 @@ fn setup_terminal() -> Result<(u16, u16)> {
     // Disable mouse capture to allow native text selection
     execute!(stdout, EnableBracketedPaste)?;
 
+    // In Ghostty / Kitty / WezTerm, push Kitty keyboard disambiguation so
+    // shifted Ctrl shortcuts (⌃), ⌃{, ⌃}) arrive distinctly even before a
+    // child CLI pushes its own keyboard flags.
+    if supports_kitty_keyboard_env()
+        && execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok()
+    {
+        KITTY_ENHANCEMENT_PUSHED.store(true, Ordering::Relaxed);
+    }
+
     Ok((cols, rows))
 }
 
@@ -96,6 +132,9 @@ fn restore_terminal(total_rows: u16) -> Result<()> {
     write!(stdout, "{}", terminal::escape::cursor_to(total_rows, 1))?;
     stdout.flush()?;
 
+    if KITTY_ENHANCEMENT_PUSHED.swap(false, Ordering::Relaxed) {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
     disable_raw_mode()?;
     execute!(stdout, DisableBracketedPaste, Show)?;
     stdout.flush()?;
@@ -164,6 +203,9 @@ fn setup_panic_handler() {
         let _ = disable_raw_mode();
         // Reset scroll region and flush
         let mut stdout = stdout();
+        if KITTY_ENHANCEMENT_PUSHED.swap(false, Ordering::Relaxed) {
+            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        }
         let _ = write!(stdout, "{}", terminal::escape::SCROLL_REGION_RESET);
         let _ = stdout.flush();
         let _ = execute!(stdout, DisableBracketedPaste, Show);

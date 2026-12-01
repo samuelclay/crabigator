@@ -161,6 +161,165 @@ fn slack_row_count(threads: &[SlackThread]) -> u16 {
     u16::try_from(slack_rows(threads).count()).unwrap_or(u16::MAX)
 }
 
+/// Number of rows the pinned session title + Slack threads header needs.
+pub(crate) fn pinned_header_row_count(
+    titles: SessionTitleHierarchy<'_>,
+    slack_threads: &[SlackThread],
+) -> u16 {
+    titles
+        .row_count()
+        .saturating_add(slack_row_count(slack_threads))
+}
+
+/// Natural rows needed by semantic code changes alone (without pinned title/Slack).
+pub(crate) fn semantic_changes_natural_rows(
+    diff_summary: &DiffSummary,
+    available_width: u16,
+) -> u16 {
+    changes_natural_rows(diff_summary, available_width, 0, &[])
+}
+
+/// Pre-render the pinned session title, official PR title, identity chip, and
+/// pasted Slack thread rows (up to `max_rows`), padded to exact `width`.
+pub(crate) fn render_pinned_header_rows(
+    width: u16,
+    max_rows: u16,
+    titles: SessionTitleHierarchy<'_>,
+    slack_threads: &[SlackThread],
+    session_mark: SessionMark,
+) -> Vec<String> {
+    let inner_width_usize = width.saturating_sub(2) as usize;
+    let title_rows = titles.row_count();
+    let slack_list: Vec<SlackRow<'_>> = slack_rows(slack_threads).collect();
+    let total = pinned_header_row_count(titles, slack_threads).min(max_rows);
+    let mut out = Vec::with_capacity(total as usize);
+
+    let pad_row = |content: &str| -> String {
+        let content_len = strip_ansi_len(content);
+        let pad = inner_width_usize.saturating_sub(content_len);
+        let mut line = String::with_capacity(content.len() + pad + 2);
+        line.push(' ');
+        line.push_str(content);
+        for _ in 0..pad {
+            line.push(' ');
+        }
+        line.push(' ');
+        line
+    };
+
+    let slack_start_row = title_rows + 1;
+    for row in 1..=total {
+        if let Some(header) = title_header_row(titles, row, inner_width_usize, session_mark) {
+            out.push(pad_row(&header));
+            continue;
+        }
+        if row >= slack_start_row {
+            let offset = (row - slack_start_row) as usize;
+            if let Some(slack_row) = slack_list.get(offset) {
+                let text = match slack_row {
+                    SlackRow::Link(thread) => {
+                        let label = compact_display_label(thread, inner_width_usize);
+                        format!(
+                            "{}{}{}",
+                            fg(color::CYAN),
+                            hyperlink(&thread.url, &label),
+                            RESET
+                        )
+                    }
+                    SlackRow::Snippet(thread, text) => {
+                        slack_snippet_row(thread, text, inner_width_usize)
+                    }
+                };
+                out.push(pad_row(&text));
+            }
+        }
+    }
+    out
+}
+
+/// Pre-render `data_rows` of semantic code changes alone (without pinned title
+/// or Slack rows). When `standalone` is true, row 1 carries the first language
+/// header (or loading header); when false (pinned header sits above), language
+/// headers come directly from `build_rows_for_display`.
+pub(crate) fn render_semantic_changes_rows(
+    width: u16,
+    data_rows: u16,
+    standalone: bool,
+    diff_summary: &DiffSummary,
+    ide: IdeKind,
+    cwd: &Path,
+) -> Vec<String> {
+    let inner_width = width.saturating_sub(2);
+    let inner_width_usize = inner_width as usize;
+    let mut out = Vec::with_capacity(data_rows as usize);
+    if data_rows == 0 {
+        return out;
+    }
+
+    let by_language = diff_summary.by_language_slice();
+    let rows_data = if by_language.is_empty() {
+        Vec::new()
+    } else {
+        build_rows_for_display(by_language, inner_width, data_rows as usize, ide, cwd)
+    };
+
+    let blank_row = || format!(" {:inner_width_usize$} ", "");
+    let pad_row = |content: &str| -> String {
+        let content_len = strip_ansi_len(content);
+        let pad = inner_width_usize.saturating_sub(content_len);
+        let mut line = String::with_capacity(content.len() + pad + 2);
+        line.push(' ');
+        line.push_str(content);
+        for _ in 0..pad {
+            line.push(' ');
+        }
+        line.push(' ');
+        line
+    };
+
+    for row in 1..=data_rows {
+        if row == 1 && standalone {
+            let header = if diff_summary.loading {
+                format!(
+                    "{}Changes{} {}...{}",
+                    fg(color::ORANGE),
+                    RESET,
+                    fg(color::GRAY),
+                    RESET
+                )
+            } else if let Some(first_lang) = by_language.first() {
+                let total: usize = by_language.iter().map(|l| l.changes.len()).sum();
+                let change_word = if total == 1 { "change" } else { "changes" };
+                format!(
+                    "{}{}{} {}{} {}{}",
+                    fg(color::ORANGE),
+                    first_lang.language,
+                    RESET,
+                    fg(color::GRAY),
+                    total,
+                    change_word,
+                    RESET
+                )
+            } else {
+                String::new()
+            };
+            out.push(pad_row(&header));
+            continue;
+        }
+        if by_language.is_empty() {
+            out.push(blank_row());
+            continue;
+        }
+        let row_idx = (row - 1) as usize;
+        if let Some(content) = rows_data.get(row_idx) {
+            out.push(pad_row(content));
+        } else {
+            out.push(blank_row());
+        }
+    }
+    out
+}
+
 /// Pre-render every data row (`1..height`) of the changes widget into exact-width
 /// strings (including 1-col left and right margins) in a single pass.
 #[allow(clippy::too_many_arguments)]

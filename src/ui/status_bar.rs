@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::cloud::CloudStatus;
+use crate::config::{MiddleModule, StatsMode};
 use crate::flow::Cells;
 use crate::git::GitState;
 use crate::hooks::SessionStats;
@@ -26,13 +27,19 @@ use crate::update::UpdateState;
 use super::cooldown::{self, Cooldowns};
 use super::flow::{
     draw_flow_cells_diff, draw_flow_column_diff, draw_flow_label, format_flow_row_text,
-    write_flow_cells_diff, FlowRect, FlowView,
+    write_flow_cells_diff, FlowRect, FlowView, NEXT_SCENE_KEY,
+};
+use super::modules::{
+    middle_slot_content_hash, middle_slot_natural_rows, render_middle_slot_rows,
+    slot_hosts_pinned_header, MiddleSlot, ModuleData, SlotContent, StatusModules, LEFT_SLOT_KEY,
+    RIGHT_SLOT_KEY, STATS_KEY,
 };
 use super::{
     changes_natural_rows, draw_pairing_banner, draw_pr_handoff, draw_pr_separator,
     draw_recap_handoff, draw_update_banner, git_natural_rows, pr_handoff_rows, pr_separator_rows,
-    recap_handoff_rows, render_changes_rows, render_git_rows, render_stats_rows, stats_render_rows,
-    stats_use_compact_layout, total_handoff_rows, PairingState, MAX_RECAP_ROWS,
+    recap_handoff_rows, render_changes_rows, render_git_rows, render_minimal_stats_rows,
+    render_stats_rows, stats_mode_render_rows, stats_render_rows, stats_use_compact_layout,
+    total_handoff_rows, PairingState, MAX_RECAP_ROWS,
 };
 
 /// Layout information needed for rendering widgets
@@ -141,9 +148,248 @@ pub fn column_widths(
     }
 }
 
+/// Width of the Stats column in Minimal mode: compact enough to give extra
+/// room to the adjacent middle module while keeping state, chip, and context clear.
+fn minimal_stats_width(total_cols: u16) -> u16 {
+    ((total_cols as f32) * 0.13).clamp(18.0, 24.0) as u16
+}
+
+/// Flexible column widths when any combination of the four status-bar slots
+/// (`stats`, `left`, `right`, `flow`) can be hidden or resized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlexibleColumnWidths {
+    pub stats: Option<u16>,
+    pub left: Option<u16>,
+    pub right: Option<u16>,
+    pub flow: Option<u16>,
+}
+
+impl FlexibleColumnWidths {
+    pub fn visible_count(self) -> u16 {
+        u16::from(self.stats.is_some())
+            + u16::from(self.left.is_some())
+            + u16::from(self.right.is_some())
+            + u16::from(self.flow.is_some())
+    }
+
+    pub fn any_visible(self) -> bool {
+        self.visible_count() > 0
+    }
+
+    /// 0-based start column of each visible slot, in left-to-right order.
+    pub fn column_starts(self) -> (Option<u16>, Option<u16>, Option<u16>, Option<u16>) {
+        let mut col = 0u16;
+        let mut next = |w: Option<u16>| -> Option<u16> {
+            let width = w?;
+            let start = col;
+            col = col.saturating_add(width).saturating_add(1);
+            Some(start)
+        };
+        let stats = next(self.stats);
+        let left = next(self.left);
+        let right = next(self.right);
+        let flow = next(self.flow);
+        (stats, left, right, flow)
+    }
+}
+
+/// Split `total_cols` across any visible subset of `[Stats, Left-Mid, Right-Mid, Flow]`.
+///
+/// Space-filling rules:
+/// - Hiding one middle column gives its entire width (+ separator) to the other middle column.
+/// - Hiding Stats gives its freed width directly to the nearest visible column on its right.
+/// - Hiding Flow gives its freed width directly to the nearest visible column on its left.
+/// - Hiding both middle columns expands Stats and Flow to meet each other.
+/// - One surviving column spans the full terminal width; zero visible columns yield all `None`.
+#[allow(clippy::too_many_arguments)]
+pub fn column_widths_flexible(
+    total_cols: u16,
+    status_rows: u16,
+    compact_stats: bool,
+    stats_mode: StatsMode,
+    left_visible: bool,
+    right_visible: bool,
+    left_multi_column: bool,
+    flow_requested: bool,
+) -> FlexibleColumnWidths {
+    let stats_visible = stats_mode.is_visible();
+    let all_four_full = stats_mode == StatsMode::Full && left_visible && right_visible;
+    let flow_visible = if !flow_requested {
+        false
+    } else if all_four_full {
+        total_cols >= FLOW_MIN_TOTAL_COLS
+    } else {
+        total_cols >= 32
+    };
+
+    let visible = u16::from(stats_visible)
+        + u16::from(left_visible)
+        + u16::from(right_visible)
+        + u16::from(flow_visible);
+    if visible == 0 || total_cols == 0 {
+        return FlexibleColumnWidths {
+            stats: None,
+            left: None,
+            right: None,
+            flow: None,
+        };
+    }
+    if visible == 1 {
+        return FlexibleColumnWidths {
+            stats: stats_visible.then_some(total_cols),
+            left: left_visible.then_some(total_cols),
+            right: right_visible.then_some(total_cols),
+            flow: flow_visible.then_some(total_cols),
+        };
+    }
+
+    let seps = visible - 1;
+    let usable = total_cols.saturating_sub(seps);
+
+    // Compute reference 4-column widths so hiding a side column transfers its
+    // exact share into its nearest neighbor without shifting the far side.
+    let ref_flow = if total_cols >= FLOW_MIN_TOTAL_COLS {
+        flow_column_width(total_cols, status_rows).unwrap_or(0)
+    } else if flow_visible {
+        ((u32::from(total_cols) * FLOW_SHARE_PERCENT / 100) as u16)
+            .max(14)
+            .min(usable / 3)
+    } else {
+        0
+    };
+    let ref_stats_full = if total_cols >= FLOW_MIN_TOTAL_COLS {
+        stats_widget_width_with_flow(total_cols, compact_stats)
+    } else {
+        stats_widget_width(total_cols, compact_stats)
+    };
+
+    let desired_stats = match stats_mode {
+        StatsMode::Full => ref_stats_full,
+        StatsMode::Minimal => minimal_stats_width(total_cols),
+        StatsMode::Off => 0,
+    };
+
+    // Case: both middle columns hidden, both Stats and Flow visible.
+    if !left_visible && !right_visible {
+        let min_stats = if stats_mode == StatsMode::Minimal {
+            16u16
+        } else {
+            24u16
+        };
+        let flow_w = ((u32::from(usable) * 35 / 100) as u16)
+            .max(ref_flow)
+            .min(usable.saturating_sub(min_stats.min(usable / 2)));
+        let stats_w = usable.saturating_sub(flow_w);
+        return FlexibleColumnWidths {
+            stats: Some(stats_w),
+            left: None,
+            right: None,
+            flow: Some(flow_w),
+        };
+    }
+
+    let flow_w = if flow_visible {
+        ref_flow.min(usable / 3)
+    } else {
+        0
+    };
+    let max_stats = usable.saturating_sub(flow_w).saturating_sub(if left_visible && right_visible {
+        16
+    } else {
+        8
+    });
+    let stats_w = if stats_visible {
+        desired_stats.min(max_stats.max(1))
+    } else {
+        0
+    };
+    let mid_total = usable.saturating_sub(stats_w + flow_w);
+
+    if left_visible && !right_visible {
+        return FlexibleColumnWidths {
+            stats: stats_visible.then_some(stats_w),
+            left: Some(mid_total),
+            right: None,
+            flow: flow_visible.then_some(flow_w),
+        };
+    }
+    if !left_visible && right_visible {
+        return FlexibleColumnWidths {
+            stats: stats_visible.then_some(stats_w),
+            left: None,
+            right: Some(mid_total),
+            flow: flow_visible.then_some(flow_w),
+        };
+    }
+
+    // Both middle columns visible: compute baseline split, then hand freed
+    // left-side space directly to `left` and freed right-side space directly to `right`.
+    let ref_seps = 2 + u16::from(total_cols >= FLOW_MIN_TOTAL_COLS);
+    let ref_stats_part = ref_stats_full + 1;
+    let ref_flow_part = if total_cols >= FLOW_MIN_TOTAL_COLS {
+        ref_flow + 1
+    } else {
+        0
+    };
+    let ref_mid = total_cols.saturating_sub(ref_stats_full + ref_seps + if total_cols >= FLOW_MIN_TOTAL_COLS { ref_flow } else { 0 });
+    let ref_left = if left_multi_column {
+        ref_mid / 2
+    } else {
+        (ref_mid * 3) / 8
+    };
+    let cur_stats_part = if stats_visible { stats_w + 1 } else { 0 };
+    let left_gain = ref_stats_part.saturating_sub(cur_stats_part);
+    let left_w = ref_left
+        .saturating_add(left_gain)
+        .min(mid_total.saturating_sub(1))
+        .max(1);
+    let _ = ref_flow_part; // right absorbs any remaining width, including freed Flow space.
+    let right_w = mid_total.saturating_sub(left_w);
+
+    FlexibleColumnWidths {
+        stats: stats_visible.then_some(stats_w),
+        left: Some(left_w),
+        right: Some(right_w),
+        flow: flow_visible.then_some(flow_w),
+    }
+}
+
+/// Where the flow column sits for this layout with the active module visibility,
+/// or `None` when Flow is hidden or has no room.
+pub fn flow_column_rect_with_modules(
+    layout: &Layout,
+    modules: &StatusModules,
+    flow_showing: bool,
+    left_multi_column: bool,
+) -> Option<FlowRect> {
+    let rows = layout.status_rows.max(1).saturating_sub(1);
+    if rows == 0 || !flow_showing {
+        return None;
+    }
+    let compact = stats_use_compact_layout(rows);
+    let widths = column_widths_flexible(
+        layout.total_cols,
+        layout.status_rows,
+        compact,
+        modules.stats_mode(),
+        modules.slot_content(MiddleSlot::Left).is_visible(),
+        modules.slot_content(MiddleSlot::Right).is_visible(),
+        left_multi_column,
+        true,
+    );
+    let width = widths.flow?;
+    Some(FlowRect {
+        widget_pty_rows: layout.pty_rows + layout.handoff_rows,
+        col: layout.total_cols - width,
+        width,
+        rows,
+    })
+}
+
 /// Where the flow column sits for this layout, or `None` when it has no room.
 /// Its left edge is always `total_cols - width`: the other columns and the
 /// separators fill exactly what flow leaves.
+#[cfg(test)]
 pub fn flow_column_rect(layout: &Layout) -> Option<FlowRect> {
     let rows = layout.status_rows.max(1).saturating_sub(1);
     let width = flow_column_width(layout.total_cols, layout.status_rows)?;
@@ -290,6 +536,64 @@ pub fn compute_dynamic_status_rows(
     desired.clamp(MIN_STATUS_ROWS.min(preferred_max), preferred_max)
 }
 
+/// Compute the status row count for the active module configuration.
+/// When all four columns are hidden, collapses to 1 row (the separator bar
+/// with restore shortcuts) so the assistant PTY reclaims the widget rows.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_dynamic_status_rows_with_modules(
+    total_rows: u16,
+    total_cols: u16,
+    modules: &StatusModules,
+    data: &ModuleData<'_>,
+    handoff_rows: u16,
+    flow: bool,
+) -> u16 {
+    let preferred_max = preferred_status_rows_max(total_rows, handoff_rows);
+    let available_rows = preferred_max.saturating_sub(1);
+    let compact_stats = stats_use_compact_layout(available_rows);
+    let left_content = modules.slot_content(MiddleSlot::Left);
+    let right_content = modules.slot_content(MiddleSlot::Right);
+    let widths = column_widths_flexible(
+        total_cols,
+        preferred_max,
+        compact_stats,
+        modules.stats_mode(),
+        left_content.is_visible(),
+        right_content.is_visible(),
+        false,
+        flow,
+    );
+    if !widths.any_visible() {
+        return 1.min(preferred_max);
+    }
+
+    let stats_rows = stats_mode_render_rows(modules.stats_mode(), available_rows, data.session_stats);
+    let left_rows = widths.left.map_or(0, |w| {
+        middle_slot_natural_rows(
+            left_content,
+            w,
+            slot_hosts_pinned_header(MiddleSlot::Left, left_content, right_content),
+            data,
+        )
+    });
+    let right_rows = widths.right.map_or(0, |w| {
+        middle_slot_natural_rows(
+            right_content,
+            w,
+            slot_hosts_pinned_header(MiddleSlot::Right, left_content, right_content),
+            data,
+        )
+    });
+    let natural = stats_rows.max(left_rows).max(right_rows);
+    let mut desired = natural.saturating_add(1); // +1 separator
+    if widths.flow.is_some() {
+        if let Some(tall) = tall_flow_status_rows(total_cols, preferred_max) {
+            desired = desired.max(tall);
+        }
+    }
+    desired.clamp(MIN_STATUS_ROWS.min(preferred_max), preferred_max)
+}
+
 /// Render the handoff strip (update banner, recap/pairing, PR separator & PRs)
 /// into `out`.
 #[allow(clippy::too_many_arguments)]
@@ -395,6 +699,279 @@ fn render_separator_into(out: &mut Vec<u8>, layout: &Layout, flow: Option<FlowVi
     Ok(())
 }
 
+/// Place a separator pill (` title  ⌃key ` or compact ` ⌃key `) without
+/// overlapping previously placed pills. Returns true if placed.
+#[allow(clippy::too_many_arguments)]
+fn place_separator_pill(
+    out: &mut Vec<u8>,
+    separator_row: u16,
+    total_cols: u16,
+    occupied: &mut Vec<(u16, u16)>,
+    anchor_start: u16,
+    anchor_width: u16,
+    right_aligned: bool,
+    title: &str,
+    shortcut: &str,
+    muted: bool,
+) -> Result<bool> {
+    let full = format!(" {title}  {shortcut} ");
+    let compact = format!(" {shortcut} ");
+    let candidates = [full.as_str(), compact.as_str()];
+
+    for label in candidates {
+        let len = label.chars().count() as u16;
+        if len == 0 || len > total_cols {
+            continue;
+        }
+        let col = if right_aligned {
+            let right_edge = anchor_start.saturating_add(anchor_width).min(total_cols);
+            let preferred_end = right_edge.saturating_sub(1);
+            if preferred_end < len {
+                continue;
+            }
+            let start = preferred_end - len;
+            if start < anchor_start && anchor_width > 0 {
+                continue;
+            }
+            start
+        } else {
+            let start = anchor_start.max(1);
+            if start.saturating_add(len) > total_cols {
+                continue;
+            }
+            start
+        };
+        let end = col.saturating_add(len);
+        if occupied
+            .iter()
+            .any(|&(s, e)| col < e.saturating_add(1) && end.saturating_add(1) > s)
+        {
+            continue;
+        }
+        occupied.push((col, end));
+        let tint = if muted { color::DARK_GRAY } else { color::GRAY };
+        write!(
+            out,
+            "{}{}{}{}{}",
+            escape::cursor_to(separator_row, col + 1),
+            escape::bg(color::BG_DARK),
+            escape::fg(tint),
+            label,
+            RESET
+        )?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Render the thick separator bar with per-slot titles and shortcuts for all
+/// four columns (including compact restore pills for hidden columns).
+fn render_separator_with_modules_into(
+    out: &mut Vec<u8>,
+    layout: &Layout,
+    widths: FlexibleColumnWidths,
+    modules: &StatusModules,
+    flow: Option<FlowView>,
+) -> Result<()> {
+    let separator_row = layout.pty_rows + 1 + layout.handoff_rows;
+    let total = layout.total_cols;
+    write!(
+        out,
+        "\x1b[{};1H{}{}{}{}",
+        separator_row,
+        escape::bg(color::BG_DARK),
+        escape::fg(color::DARK_GRAY),
+        "━".repeat(total as usize),
+        RESET
+    )?;
+
+    let (stats_col, left_col, right_col, flow_col) = widths.column_starts();
+    let mut occupied: Vec<(u16, u16)> = Vec::new();
+
+    // 1. Visible columns get right-aligned ` title  ⌃key ` labels above their own column.
+    if let (Some(col), Some(w)) = (flow_col, widths.flow) {
+        if let Some(FlowView::Scene { scene, .. }) = flow {
+            place_separator_pill(
+                out,
+                separator_row,
+                total,
+                &mut occupied,
+                col,
+                w,
+                true,
+                scene,
+                NEXT_SCENE_KEY,
+                false,
+            )?;
+        }
+    }
+    if let (Some(col), Some(w)) = (right_col, widths.right) {
+        let title = modules
+            .slot_content(MiddleSlot::Right)
+            .separator_title(MiddleSlot::Right);
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            col,
+            w,
+            true,
+            title,
+            RIGHT_SLOT_KEY,
+            false,
+        )?;
+    }
+    if let (Some(col), Some(w)) = (left_col, widths.left) {
+        let title = modules
+            .slot_content(MiddleSlot::Left)
+            .separator_title(MiddleSlot::Left);
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            col,
+            w,
+            true,
+            title,
+            LEFT_SLOT_KEY,
+            false,
+        )?;
+    }
+    if let (Some(col), Some(w)) = (stats_col, widths.stats) {
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            col,
+            w,
+            true,
+            modules.stats_mode().label(),
+            STATS_KEY,
+            false,
+        )?;
+    }
+
+    // 2. Hidden columns park compact restore pills where they collapsed.
+    if !widths.any_visible() {
+        // All four hidden: spread the four restore pills cleanly from left to right.
+        let mut cursor = 1u16;
+        let off_items = [
+            (modules.stats_mode().label(), STATS_KEY),
+            (
+                SlotContent::Off.separator_title(MiddleSlot::Left),
+                LEFT_SLOT_KEY,
+            ),
+            (
+                SlotContent::Off.separator_title(MiddleSlot::Right),
+                RIGHT_SLOT_KEY,
+            ),
+            ("flow off", NEXT_SCENE_KEY),
+        ];
+        for (title, key) in off_items {
+            if place_separator_pill(
+                out,
+                separator_row,
+                total,
+                &mut occupied,
+                cursor,
+                total.saturating_sub(cursor),
+                false,
+                title,
+                key,
+                true,
+            )? {
+                if let Some(&(_, end)) = occupied.last() {
+                    cursor = end.saturating_add(2);
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if widths.stats.is_none() {
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            1,
+            total,
+            false,
+            "stats off",
+            STATS_KEY,
+            true,
+        )?;
+    }
+    if widths.flow.is_none() && matches!(flow, Some(FlowView::Off)) {
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            0,
+            total,
+            true,
+            "flow off",
+            NEXT_SCENE_KEY,
+            true,
+        )?;
+    }
+    if widths.left.is_none() {
+        let anchor = if let Some(rc) = right_col {
+            rc.saturating_add(1)
+        } else if let (Some(sc), Some(sw)) = (stats_col, widths.stats) {
+            sc.saturating_add(sw).saturating_add(2)
+        } else {
+            occupied
+                .iter()
+                .map(|&(_, e)| e.saturating_add(2))
+                .max()
+                .unwrap_or(1)
+        };
+        place_separator_pill(
+            out,
+            separator_row,
+            total,
+            &mut occupied,
+            anchor,
+            total.saturating_sub(anchor),
+            false,
+            "left off",
+            LEFT_SLOT_KEY,
+            true,
+        )?;
+    }
+    if widths.right.is_none() {
+        let anchor_end = flow_col.unwrap_or_else(|| {
+            if matches!(flow, Some(FlowView::Off)) {
+                total.saturating_sub(15)
+            } else {
+                total
+            }
+        });
+        let anchor_start = left_col.unwrap_or(0);
+        if anchor_end > anchor_start {
+            place_separator_pill(
+                out,
+                separator_row,
+                total,
+                &mut occupied,
+                anchor_start,
+                anchor_end - anchor_start,
+                true,
+                "right off",
+                RIGHT_SLOT_KEY,
+                true,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GitCacheKey {
     version: u64,
@@ -426,6 +1003,7 @@ pub struct StatusBarRenderer {
     needs_full_clear: bool,
     last_layout: Option<Layout>,
     last_widths: Option<ColumnWidths>,
+    last_flex_widths: Option<FlexibleColumnWidths>,
     last_handoff_key: Option<u64>,
     last_handoff_bytes: Vec<u8>,
     last_separator_bytes: Vec<u8>,
@@ -436,6 +1014,8 @@ pub struct StatusBarRenderer {
     last_flow_cells: Option<(FlowRect, Cells)>,
     git_cache: Option<(GitCacheKey, Vec<String>)>,
     changes_cache: Option<(ChangesCacheKey, Vec<String>)>,
+    left_slot_cache: Option<(u64, Vec<String>)>,
+    right_slot_cache: Option<(u64, Vec<String>)>,
 }
 
 impl Default for StatusBarRenderer {
@@ -451,6 +1031,7 @@ impl StatusBarRenderer {
             needs_full_clear: true,
             last_layout: None,
             last_widths: None,
+            last_flex_widths: None,
             last_handoff_key: None,
             last_handoff_bytes: Vec::new(),
             last_separator_bytes: Vec::new(),
@@ -461,6 +1042,8 @@ impl StatusBarRenderer {
             last_flow_cells: None,
             git_cache: None,
             changes_cache: None,
+            left_slot_cache: None,
+            right_slot_cache: None,
         }
     }
 
@@ -885,6 +1468,463 @@ impl StatusBarRenderer {
         }
         if changes_rebuilt {
             self.last_changes_rows = new_changes.clone();
+        }
+
+        if !any_changed {
+            return Ok(());
+        }
+
+        if let Some((row, col)) = cursor_position {
+            write!(self.buf, "\x1b[{};{}H", row + 1, col + 1)?;
+        }
+        self.buf.extend_from_slice(child_attrs);
+        self.buf.extend_from_slice(escape::SYNC_END.as_bytes());
+        stdout.write_all(&self.buf)?;
+        stdout.flush()?;
+        Ok(())
+    }
+
+    /// Draw the status bar using the rotatable module configuration (`Stats`,
+    /// `Left-Mid`, `Right-Mid`, `Flow`), with per-slot separator labels,
+    /// nearest-neighbor space-filling, and incremental per-row diffing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_modules(
+        &mut self,
+        stdout: &mut dyn Write,
+        layout: &Layout,
+        modules: &StatusModules,
+        data: &ModuleData<'_>,
+        git_version: u64,
+        diff_version: u64,
+        cloud_status: Option<&CloudStatus>,
+        pairing_state: &PairingState,
+        update_state: &UpdateState,
+        recap_toast_visible: bool,
+        pr_scope: &str,
+        cursor_position: Option<(u16, u16)>,
+        child_attrs: &[u8],
+        cooldowns: &Cooldowns,
+        secondary_attached: bool,
+        flow: Option<FlowView>,
+        flow_cells: Option<&Cells>,
+        flow_exact_width: bool,
+    ) -> Result<()> {
+        let is_paired = pairing_state.has_linked_devices;
+        let widget_status_rows = layout.status_rows.max(1);
+        let widget_data_rows = widget_status_rows.saturating_sub(1);
+
+        let compact = stats_use_compact_layout(widget_data_rows);
+        let left_content = modules.slot_content(MiddleSlot::Left);
+        let right_content = modules.slot_content(MiddleSlot::Right);
+        let left_available_rows = widget_status_rows.saturating_sub(2) as usize;
+        let left_multi_column = left_content == SlotContent::Module(MiddleModule::Files)
+            && data.git_state.files.len() > left_available_rows;
+        let widths = column_widths_flexible(
+            layout.total_cols,
+            layout.status_rows,
+            compact,
+            modules.stats_mode(),
+            left_content.is_visible(),
+            right_content.is_visible(),
+            left_multi_column,
+            matches!(flow, Some(FlowView::Scene { .. })),
+        );
+
+        let full_clear = self.needs_full_clear
+            || self.last_layout != Some(*layout)
+            || self.last_flex_widths != Some(widths);
+
+        // Handoff strip (memoized when inputs didn't change).
+        let handoff_key = compute_handoff_key(
+            layout,
+            pairing_state,
+            update_state,
+            data.recap_state,
+            recap_toast_visible,
+            data.prs,
+            pr_scope,
+            cooldowns,
+            data.now_ms,
+        );
+        let handoff_changed = full_clear || self.last_handoff_key != Some(handoff_key);
+        if handoff_changed {
+            self.last_handoff_bytes.clear();
+            render_handoff_into(
+                &mut self.last_handoff_bytes,
+                layout,
+                pairing_state,
+                update_state,
+                data.recap_state,
+                recap_toast_visible,
+                data.prs,
+                pr_scope,
+                cooldowns,
+                data.now_ms,
+            )?;
+            self.last_handoff_key = Some(handoff_key);
+        }
+
+        // Separator bar + per-column titles/shortcuts.
+        let mut new_separator = Vec::with_capacity(layout.total_cols as usize * 3 + 128);
+        render_separator_with_modules_into(&mut new_separator, layout, widths, modules, flow)?;
+        let separator_changed = full_clear || new_separator != self.last_separator_bytes;
+
+        // Stats column rows (Full / Minimal / Off).
+        let state_tint = cooldowns.tint(cooldown::SESSION_STATE_KEY, data.now_ms);
+        let new_stats = match (modules.stats_mode(), widths.stats) {
+            (StatsMode::Full, Some(w)) if widget_data_rows > 0 => render_stats_rows(
+                w,
+                widget_status_rows,
+                data.session_stats,
+                cloud_status,
+                is_paired,
+                pairing_state.pairing_code.as_deref(),
+                state_tint,
+                data.session_mark,
+                secondary_attached,
+            ),
+            (StatsMode::Minimal, Some(w)) if widget_data_rows > 0 => render_minimal_stats_rows(
+                w,
+                widget_status_rows,
+                data.session_stats,
+                cloud_status,
+                is_paired,
+                state_tint,
+                data.session_mark,
+                secondary_attached,
+            ),
+            _ => Vec::new(),
+        };
+
+        // Left-Mid column rows (cached by content hash).
+        let left_hosts_header = slot_hosts_pinned_header(MiddleSlot::Left, left_content, right_content);
+        let left_rebuilt = if let Some(w) = widths.left.filter(|_| widget_data_rows > 0) {
+            let key = middle_slot_content_hash(
+                MiddleSlot::Left,
+                modules,
+                w,
+                widget_data_rows,
+                left_hosts_header,
+                git_version,
+                diff_version,
+                data,
+            );
+            let rebuild = self
+                .left_slot_cache
+                .as_ref()
+                .is_none_or(|(k, _)| *k != key);
+            if rebuild {
+                let rows = render_middle_slot_rows(
+                    MiddleSlot::Left,
+                    modules,
+                    w,
+                    widget_data_rows,
+                    left_hosts_header,
+                    data,
+                );
+                self.left_slot_cache = Some((key, rows));
+            }
+            rebuild
+        } else {
+            self.left_slot_cache = None;
+            false
+        };
+
+        // Right-Mid column rows (cached by content hash).
+        let right_hosts_header =
+            slot_hosts_pinned_header(MiddleSlot::Right, left_content, right_content);
+        let right_rebuilt = if let Some(w) = widths.right.filter(|_| widget_data_rows > 0) {
+            let key = middle_slot_content_hash(
+                MiddleSlot::Right,
+                modules,
+                w,
+                widget_data_rows,
+                right_hosts_header,
+                git_version,
+                diff_version,
+                data,
+            );
+            let rebuild = self
+                .right_slot_cache
+                .as_ref()
+                .is_none_or(|(k, _)| *k != key);
+            if rebuild {
+                let rows = render_middle_slot_rows(
+                    MiddleSlot::Right,
+                    modules,
+                    w,
+                    widget_data_rows,
+                    right_hosts_header,
+                    data,
+                );
+                self.right_slot_cache = Some((key, rows));
+            }
+            rebuild
+        } else {
+            self.right_slot_cache = None;
+            false
+        };
+
+        let empty_rows: Vec<String> = Vec::new();
+        let new_left = self
+            .left_slot_cache
+            .as_ref()
+            .map_or(&empty_rows, |(_, r)| r);
+        let new_right = self
+            .right_slot_cache
+            .as_ref()
+            .map_or(&empty_rows, |(_, r)| r);
+
+        let widget_pty_rows = layout.pty_rows + layout.handoff_rows;
+        let (stats_col, left_col, right_col, flow_col) = widths.column_starts();
+        let sep_str = format!("{}│{}", escape::fg(color::DARK_GRAY), RESET);
+
+        self.buf.clear();
+
+        if full_clear {
+            self.buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+            write!(
+                self.buf,
+                "\x1b[{};1H{}",
+                layout.pty_rows + 1,
+                escape::CLEAR_TO_END
+            )?;
+            self.buf.extend_from_slice(&self.last_handoff_bytes);
+            self.buf.extend_from_slice(&new_separator);
+
+            let flow_rows_slice = match flow {
+                Some(FlowView::Scene { rows, .. }) => Some(rows),
+                _ => None,
+            };
+            self.last_flow_rows.clear();
+            self.last_flow_cells = None;
+            let flow_rect = match (flow_col, widths.flow) {
+                (Some(col), Some(w)) if widget_data_rows > 0 => Some(FlowRect {
+                    widget_pty_rows,
+                    col,
+                    width: w,
+                    rows: widget_data_rows,
+                }),
+                _ => None,
+            };
+            let matching_cells = flow_rect.and_then(|r| {
+                flow_cells
+                    .filter(|c| c.columns == r.width as usize && c.rows == r.rows as usize)
+                    .map(|c| (r, c))
+            });
+            if matching_cells.is_none() {
+                if let Some(flow_width) = widths.flow.filter(|_| widget_data_rows > 0) {
+                    self.last_flow_rows.reserve(widget_data_rows as usize);
+                    for idx in 0..widget_data_rows as usize {
+                        let text = format_flow_row_text(
+                            flow_rows_slice.and_then(|r| r.get(idx)).map(String::as_str),
+                            flow_width as usize,
+                            flow_exact_width,
+                        );
+                        self.last_flow_rows.push(text);
+                    }
+                }
+            }
+
+            if widths.any_visible() {
+                for idx in 0..widget_data_rows as usize {
+                    let term_row = widget_pty_rows + 2 + idx as u16;
+                    write!(self.buf, "\x1b[{};1H", term_row)?;
+                    let mut wrote_any = false;
+                    if widths.stats.is_some() {
+                        if let Some(row) = new_stats.get(idx) {
+                            self.buf.extend_from_slice(row.as_bytes());
+                            wrote_any = true;
+                        }
+                    }
+                    if widths.left.is_some() {
+                        if wrote_any {
+                            self.buf.extend_from_slice(sep_str.as_bytes());
+                        }
+                        if let Some(row) = new_left.get(idx) {
+                            self.buf.extend_from_slice(row.as_bytes());
+                            wrote_any = true;
+                        }
+                    }
+                    if widths.right.is_some() {
+                        if wrote_any {
+                            self.buf.extend_from_slice(sep_str.as_bytes());
+                        }
+                        if let Some(row) = new_right.get(idx) {
+                            self.buf.extend_from_slice(row.as_bytes());
+                            wrote_any = true;
+                        }
+                    }
+                    if widths.flow.is_some() {
+                        if wrote_any {
+                            self.buf.extend_from_slice(sep_str.as_bytes());
+                        }
+                        if matching_cells.is_none() {
+                            if let Some(row) = self.last_flow_rows.get(idx) {
+                                self.buf.extend_from_slice(row.as_bytes());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some((r, cells)) = matching_cells {
+                let mut started = true;
+                write_flow_cells_diff(&mut self.buf, r, cells, None, &mut started);
+                self.last_flow_cells = Some((r, cells.clone()));
+            }
+
+            if let Some((row, col)) = cursor_position {
+                write!(self.buf, "\x1b[{};{}H", row + 1, col + 1)?;
+            }
+            self.buf.extend_from_slice(child_attrs);
+            self.buf.extend_from_slice(escape::SYNC_END.as_bytes());
+
+            stdout.write_all(&self.buf)?;
+            stdout.flush()?;
+
+            self.needs_full_clear = false;
+            self.last_layout = Some(*layout);
+            self.last_widths = None;
+            self.last_flex_widths = Some(widths);
+            self.last_separator_bytes = new_separator;
+            self.last_stats_rows = new_stats;
+            self.last_git_rows = new_left.clone();
+            self.last_changes_rows = new_right.clone();
+            return Ok(());
+        }
+
+        // Incremental patch path: emit ONLY changed rows/columns.
+        let mut any_changed = false;
+        let begin_sync = |buf: &mut Vec<u8>, started: &mut bool| {
+            if !*started {
+                buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+                *started = true;
+            }
+        };
+
+        if handoff_changed && layout.handoff_rows > 0 {
+            begin_sync(&mut self.buf, &mut any_changed);
+            for offset in 0..layout.handoff_rows {
+                write!(
+                    self.buf,
+                    "\x1b[{};1H{}",
+                    layout.pty_rows + 1 + offset,
+                    escape::CLEAR_LINE
+                )?;
+            }
+            self.buf.extend_from_slice(&self.last_handoff_bytes);
+        }
+
+        if separator_changed {
+            begin_sync(&mut self.buf, &mut any_changed);
+            self.buf.extend_from_slice(&new_separator);
+            self.last_separator_bytes = new_separator;
+        }
+
+        let flow_rect = match (flow_col, widths.flow) {
+            (Some(col), Some(w)) if widget_data_rows > 0 => Some(FlowRect {
+                widget_pty_rows,
+                col,
+                width: w,
+                rows: widget_data_rows,
+            }),
+            _ => None,
+        };
+        let matching_cells = flow_rect.and_then(|r| {
+            flow_cells
+                .filter(|c| c.columns == r.width as usize && c.rows == r.rows as usize)
+                .map(|c| (r, c))
+        });
+
+        for idx in 0..widget_data_rows as usize {
+            let term_row = widget_pty_rows + 2 + idx as u16;
+            if let (Some(col), Some(row)) = (stats_col, new_stats.get(idx)) {
+                if self.last_stats_rows.get(idx).map(String::as_str) != Some(row.as_str()) {
+                    begin_sync(&mut self.buf, &mut any_changed);
+                    write!(self.buf, "\x1b[{};{}H", term_row, col + 1)?;
+                    self.buf.extend_from_slice(row.as_bytes());
+                }
+            }
+            if left_rebuilt {
+                if let (Some(col), Some(row)) = (left_col, new_left.get(idx)) {
+                    if self.last_git_rows.get(idx).map(String::as_str) != Some(row.as_str()) {
+                        begin_sync(&mut self.buf, &mut any_changed);
+                        write!(self.buf, "\x1b[{};{}H", term_row, col + 1)?;
+                        self.buf.extend_from_slice(row.as_bytes());
+                    }
+                }
+            }
+            if right_rebuilt {
+                if let (Some(col), Some(row)) = (right_col, new_right.get(idx)) {
+                    if self.last_changes_rows.get(idx).map(String::as_str) != Some(row.as_str()) {
+                        begin_sync(&mut self.buf, &mut any_changed);
+                        write!(self.buf, "\x1b[{};{}H", term_row, col + 1)?;
+                        self.buf.extend_from_slice(row.as_bytes());
+                    }
+                }
+            }
+            if matching_cells.is_none() {
+                if let (Some(col), Some(flow_width), Some(FlowView::Scene { rows, .. })) =
+                    (flow_col, widths.flow, flow)
+                {
+                    self.last_flow_cells = None;
+                    let raw = rows.get(idx).map(String::as_str);
+                    if flow_exact_width {
+                        if let Some(text) = raw {
+                            if self.last_flow_rows.get(idx).map(String::as_str) != Some(text) {
+                                begin_sync(&mut self.buf, &mut any_changed);
+                                write!(self.buf, "\x1b[{};{}H", term_row, col + 1)?;
+                                self.buf.extend_from_slice(text.as_bytes());
+                                if idx < self.last_flow_rows.len() {
+                                    self.last_flow_rows[idx].clear();
+                                    self.last_flow_rows[idx].push_str(text);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let formatted = format_flow_row_text(raw, flow_width as usize, false);
+                    if self.last_flow_rows.get(idx).map(String::as_str) != Some(formatted.as_str())
+                    {
+                        begin_sync(&mut self.buf, &mut any_changed);
+                        write!(self.buf, "\x1b[{};{}H", term_row, col + 1)?;
+                        self.buf.extend_from_slice(formatted.as_bytes());
+                        if idx < self.last_flow_rows.len() {
+                            self.last_flow_rows[idx] = formatted;
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((r, cells)) = matching_cells {
+            let prev = self
+                .last_flow_cells
+                .as_ref()
+                .filter(|(prev_r, _)| *prev_r == r)
+                .map(|(_, c)| c);
+            write_flow_cells_diff(&mut self.buf, r, cells, prev, &mut any_changed);
+            match &mut self.last_flow_cells {
+                Some((prev_r, prev_c))
+                    if *prev_r == r && prev_c.words.len() == cells.words.len() =>
+                {
+                    prev_c.columns = cells.columns;
+                    prev_c.rows = cells.rows;
+                    prev_c.words.copy_from_slice(&cells.words);
+                }
+                slot => {
+                    *slot = Some((r, cells.clone()));
+                }
+            }
+        }
+
+        self.last_stats_rows = new_stats;
+        if left_rebuilt {
+            self.last_git_rows = new_left.clone();
+        }
+        if right_rebuilt {
+            self.last_changes_rows = new_right.clone();
         }
 
         if !any_changed {
@@ -2075,5 +3115,220 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn flexible_column_widths_fill_exact_terminal_width_for_every_visibility_combination() {
+        for total in [40u16, 80, 100, 120, 160, 220] {
+            for stats_mode in [StatsMode::Full, StatsMode::Minimal, StatsMode::Off] {
+                for left in [false, true] {
+                    for right in [false, true] {
+                        for flow in [false, true] {
+                            let w = column_widths_flexible(
+                                total, 8, false, stats_mode, left, right, false, flow,
+                            );
+                            let vis = w.visible_count();
+                            if vis == 0 {
+                                assert_eq!(w.stats, None);
+                                assert_eq!(w.left, None);
+                                assert_eq!(w.right, None);
+                                assert_eq!(w.flow, None);
+                            } else {
+                                let sum = w.stats.unwrap_or(0)
+                                    + w.left.unwrap_or(0)
+                                    + w.right.unwrap_or(0)
+                                    + w.flow.unwrap_or(0)
+                                    + (vis - 1);
+                                assert_eq!(
+                                    sum, total,
+                                    "total={total} stats={stats_mode:?} left={left} right={right} flow={flow} w={w:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_side_or_middle_modules_expands_the_nearest_neighbor() {
+        let all = column_widths_flexible(160, 8, false, StatsMode::Full, true, true, false, true);
+        // Hide Flow -> Right absorbs Flow's width + separator; Stats & Left stay fixed.
+        let no_flow =
+            column_widths_flexible(160, 8, false, StatsMode::Full, true, true, false, false);
+        assert_eq!(no_flow.stats, all.stats);
+        assert_eq!(no_flow.left, all.left);
+        assert_eq!(
+            no_flow.right.unwrap(),
+            all.right.unwrap() + all.flow.unwrap() + 1
+        );
+
+        // Hide Stats -> Left absorbs Stats' width + separator; Right & Flow stay fixed.
+        let no_stats =
+            column_widths_flexible(160, 8, false, StatsMode::Off, true, true, false, true);
+        assert_eq!(no_stats.right, all.right);
+        assert_eq!(no_stats.flow, all.flow);
+        assert_eq!(
+            no_stats.left.unwrap(),
+            all.left.unwrap() + all.stats.unwrap() + 1
+        );
+
+        // Minimal Stats -> Left absorbs the exact columns freed by Stats.
+        let min_stats =
+            column_widths_flexible(160, 8, false, StatsMode::Minimal, true, true, false, true);
+        assert_eq!(min_stats.right, all.right);
+        assert_eq!(min_stats.flow, all.flow);
+        assert_eq!(
+            min_stats.stats.unwrap() + min_stats.left.unwrap(),
+            all.stats.unwrap() + all.left.unwrap()
+        );
+
+        // Hide Right -> Left fills both middle columns + separator.
+        let no_right =
+            column_widths_flexible(160, 8, false, StatsMode::Full, true, false, false, true);
+        assert_eq!(
+            no_right.left.unwrap(),
+            all.left.unwrap() + all.right.unwrap() + 1
+        );
+
+        // Hide Left -> Right fills both middle columns + separator.
+        let no_left =
+            column_widths_flexible(160, 8, false, StatsMode::Full, false, true, false, true);
+        assert_eq!(
+            no_left.right.unwrap(),
+            all.left.unwrap() + all.right.unwrap() + 1
+        );
+    }
+
+    #[test]
+    fn draw_with_modules_renders_separator_labels_and_collapses_when_all_hidden() {
+        let stats = SessionStats::new();
+        let git = GitState::default();
+        let diff = DiffSummary::default();
+        let recap = RecapState::default();
+        let pairing = PairingState::default();
+        let update = UpdateState::default();
+        let cooldowns = Cooldowns::default();
+        let mark = SessionMark::from_seed("module-test");
+        let cwd = Path::new("/tmp/project");
+
+        let data = ModuleData {
+            session_stats: &stats,
+            git_state: &git,
+            diff_summary: &diff,
+            recap_state: &recap,
+            recap_history: &[],
+            terminal_title: Some("Rotatable modules"),
+            title_history: &[],
+            prs: &[],
+            slack_threads: &[],
+            ports: &[],
+            ports_loading: false,
+            issues: &[],
+            ide: IdeKind::None,
+            cwd,
+            session_mark: mark,
+            now_ms: 1_700_000_000_000,
+        };
+
+        // 1. Default 4-column layout shows all four slot labels on the separator row.
+        let modules = StatusModules::default();
+        let layout = Layout {
+            pty_rows: 20,
+            total_cols: 140,
+            status_rows: 6,
+            handoff_rows: 0,
+        };
+        let mut renderer = StatusBarRenderer::new();
+        let mut out = Vec::new();
+        let flow_rows = vec![" ".repeat(21); 5];
+        renderer
+            .draw_with_modules(
+                &mut out,
+                &layout,
+                &modules,
+                &data,
+                1,
+                1,
+                None,
+                &pairing,
+                &update,
+                false,
+                "",
+                Some((0, 0)),
+                b"",
+                &cooldowns,
+                false,
+                Some(FlowView::Scene {
+                    rows: &flow_rows,
+                    scene: "surf",
+                }),
+                None,
+                false,
+            )
+            .unwrap();
+
+        let mut vt = vt100::Parser::new(26, 140, 0);
+        vt.process(&out);
+        let sep_line: String = (0..140)
+            .map(|c| vt.screen().cell(20, c).unwrap().contents().to_string())
+            .collect();
+        assert!(sep_line.contains("stats  ⌃)"), "sep={sep_line}");
+        assert!(sep_line.contains("files  ⌃{"), "sep={sep_line}");
+        assert!(sep_line.contains("recaps  ⌃}"), "sep={sep_line}");
+        assert!(sep_line.contains("surf  ⌃]"), "sep={sep_line}");
+
+        // 2. All four hidden collapses dynamic status rows to 1 and keeps restore pills.
+        let mut hidden_prefs = crate::config::ModulePreferences {
+            stats: StatsMode::Off,
+            ..Default::default()
+        };
+        hidden_prefs.left.enabled = false;
+        hidden_prefs.right.enabled = false;
+        let hidden = StatusModules::new(hidden_prefs);
+        assert_eq!(
+            compute_dynamic_status_rows_with_modules(30, 140, &hidden, &data, 0, false),
+            1
+        );
+
+        let collapsed_layout = Layout {
+            pty_rows: 25,
+            total_cols: 140,
+            status_rows: 1,
+            handoff_rows: 0,
+        };
+        let mut collapsed_out = Vec::new();
+        renderer
+            .draw_with_modules(
+                &mut collapsed_out,
+                &collapsed_layout,
+                &hidden,
+                &data,
+                1,
+                1,
+                None,
+                &pairing,
+                &update,
+                false,
+                "",
+                Some((0, 0)),
+                b"",
+                &cooldowns,
+                false,
+                Some(FlowView::Off),
+                None,
+                false,
+            )
+            .unwrap();
+        let mut vt2 = vt100::Parser::new(26, 140, 0);
+        vt2.process(&collapsed_out);
+        let collapsed_sep: String = (0..140)
+            .map(|c| vt2.screen().cell(25, c).unwrap().contents().to_string())
+            .collect();
+        assert!(collapsed_sep.contains("⌃)"), "sep={collapsed_sep}");
+        assert!(collapsed_sep.contains("⌃{"), "sep={collapsed_sep}");
+        assert!(collapsed_sep.contains("⌃}"), "sep={collapsed_sep}");
+        assert!(collapsed_sep.contains("⌃]"), "sep={collapsed_sep}");
     }
 }

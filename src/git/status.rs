@@ -41,6 +41,10 @@ pub struct GitCommit {
 pub struct GitState {
     pub files: Vec<FileStatus>,
     pub recent_commits: Vec<GitCommit>,
+    /// Commits ahead of the upstream tracking branch, if one exists.
+    pub ahead: usize,
+    /// Commits behind the upstream tracking branch, if one exists.
+    pub behind: usize,
     /// Repository owner parsed from the origin remote, when available.
     pub repo_owner: String,
     /// Repository name parsed from the origin remote or worktree root.
@@ -86,35 +90,44 @@ impl GitState {
             }
         }
 
-        // Run branch, recent commits, status, and unstaged/staged numstat concurrently.
-        let (repo_id, branch_out, recent_commits, status_out, numstat_out, cached_numstat_out) =
-            tokio::join!(
-                Self::repository_identity(dir),
-                Command::new("git")
-                    .args(["branch", "--show-current"])
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .current_dir(dir)
-                    .output(),
-                Self::recent_commits(dir),
-                Command::new("git")
-                    .args(["status", "--porcelain", "-uall"])
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .current_dir(dir)
-                    .output(),
-                Command::new("git")
-                    .args(["diff", "--numstat"])
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .current_dir(dir)
-                    .output(),
-                Command::new("git")
-                    .args(["diff", "--cached", "--numstat"])
-                    .env("GIT_OPTIONAL_LOCKS", "0")
-                    .current_dir(dir)
-                    .output(),
-            );
+        // Run branch, recent commits, upstream ahead/behind, status, and numstats concurrently.
+        let (
+            repo_id,
+            branch_out,
+            recent_commits,
+            ahead_behind,
+            status_out,
+            numstat_out,
+            cached_numstat_out,
+        ) = tokio::join!(
+            Self::repository_identity(dir),
+            Command::new("git")
+                .args(["branch", "--show-current"])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .current_dir(dir)
+                .output(),
+            Self::recent_commits(dir),
+            Self::upstream_ahead_behind(dir),
+            Command::new("git")
+                .args(["status", "--porcelain", "-uall"])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .current_dir(dir)
+                .output(),
+            Command::new("git")
+                .args(["diff", "--numstat"])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .current_dir(dir)
+                .output(),
+            Command::new("git")
+                .args(["diff", "--cached", "--numstat"])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .current_dir(dir)
+                .output(),
+        );
 
         (state.repo_owner, state.repo_name) = repo_id;
         state.recent_commits = recent_commits;
+        (state.ahead, state.behind) = ahead_behind;
 
         if let Ok(output) = branch_out {
             if output.status.success() {
@@ -276,6 +289,34 @@ impl GitState {
                     .collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    async fn upstream_ahead_behind(base_dir: &Path) -> (usize, usize) {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            Command::new("git")
+                .args(["rev-list", "--left-right", "--count", "@{u}...HEAD"])
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .current_dir(base_dir)
+                .output(),
+        )
+        .await;
+        match result {
+            Ok(Ok(output)) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut parts = text.split_whitespace();
+                let behind = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let ahead = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                (ahead, behind)
+            }
+            _ => (0, 0),
         }
     }
 

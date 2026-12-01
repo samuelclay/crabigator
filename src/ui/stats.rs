@@ -169,6 +169,143 @@ pub fn stats_render_rows(available_rows: u16, stats: &SessionStats) -> u16 {
     }
 }
 
+/// Number of rows stats needs for the chosen display mode (`Full`, `Minimal`, `Off`).
+pub fn stats_mode_render_rows(
+    mode: crate::config::StatsMode,
+    available_rows: u16,
+    stats: &SessionStats,
+) -> u16 {
+    match mode {
+        crate::config::StatsMode::Full => stats_render_rows(available_rows, stats),
+        crate::config::StatsMode::Minimal => COMPACT_STATS_ROWS,
+        crate::config::StatsMode::Off => 0,
+    }
+}
+
+/// Render the narrow Minimal Stats mode (state, chip + session time, context or
+/// thinking time, compact prompt/completion/tool counts).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_minimal_stats_rows(
+    width: u16,
+    height: u16,
+    stats: &SessionStats,
+    cloud_status: Option<&CloudStatus>,
+    is_paired: bool,
+    state_tint: Option<Tint>,
+    session_mark: SessionMark,
+    secondary_attached: bool,
+) -> Vec<String> {
+    let data_rows = height.saturating_sub(1);
+    let inner_width = width.saturating_sub(2) as usize;
+    let mut rows = Vec::with_capacity(data_rows as usize);
+
+    for row in 1..=data_rows {
+        let content = match row {
+            1 => {
+                let state = stats.effective_state();
+                let mut indicator = format_state_indicator(state, state_tint);
+                let mut ind_len = strip_ansi_len(&indicator);
+                if ind_len > inner_width {
+                    indicator = session_state_icon(state, throbber_frame_index());
+                    ind_len = 1;
+                }
+                let id_prefix = cloud_status
+                    .filter(|s| s.connected)
+                    .and_then(|s| s.session_id.as_deref())
+                    .map(|id| {
+                        let short: String = id.chars().take(8).collect();
+                        let tint = if is_paired {
+                            color::CYAN
+                        } else {
+                            color::YELLOW
+                        };
+                        match cloud_status.and_then(|s| s.share_url.as_ref().map(|u| u.as_str())) {
+                            Some(url) => format!(
+                                "{}{}{}",
+                                fg(tint),
+                                escape::hyperlink(
+                                    url,
+                                    &format!("{UNDERLINE}{short}{RESET_UNDERLINE}")
+                                ),
+                                RESET
+                            ),
+                            None => format!("{}{short}{RESET}", fg(tint)),
+                        }
+                    });
+                if let Some(left) = id_prefix {
+                    let left_len = strip_ansi_len(&left);
+                    if left_len + 1 + ind_len <= inner_width {
+                        let gap = inner_width - left_len - ind_len;
+                        format!("{left}{:gap$}{indicator}", "")
+                    } else {
+                        indicator
+                    }
+                } else {
+                    indicator
+                }
+            }
+            2 => {
+                let value = format!("{}{}{}", fg(color::BLUE), stats.format_work(), RESET);
+                session_metric(session_mark, secondary_attached, &value, inner_width)
+            }
+            3 => {
+                if let Some(context) = stats.platform_stats.context {
+                    let [label, short, pct] = context_tiers(context);
+                    [label, short, pct]
+                        .into_iter()
+                        .find(|s| strip_ansi_len(s) <= inner_width)
+                        .unwrap_or_default()
+                } else {
+                    let thinking_val = stats.format_thinking().unwrap_or_else(|| "—".to_string());
+                    let left = format!("{}◐{}", fg(color::GRAY), RESET);
+                    let right = format!("{}{}{}", fg(color::GREEN), thinking_val, RESET);
+                    let gap = inner_width
+                        .saturating_sub(strip_ansi_len(&left) + strip_ansi_len(&right));
+                    format!("{left}{:gap$}{right}", "")
+                }
+            }
+            4 => {
+                let p = stats.platform_stats.prompts;
+                let c = stats.platform_stats.completions;
+                let t = stats.platform_stats.total_tool_calls();
+                let left = format!(
+                    "{}{PROMPT_ICON}{} {}{p}{} {}{COMPLETION_ICON}{} {}{c}{}",
+                    fg(color::GRAY),
+                    RESET,
+                    fg(color::LIGHT_BLUE),
+                    RESET,
+                    fg(color::GRAY),
+                    RESET,
+                    fg(color::LIGHT_BLUE),
+                    RESET,
+                );
+                let right = format!("{}⚒{} {}{t}{}", fg(color::GRAY), RESET, fg(color::CYAN), RESET);
+                let left_len = strip_ansi_len(&left);
+                let right_len = strip_ansi_len(&right);
+                if left_len + 1 + right_len <= inner_width {
+                    let gap = inner_width - left_len - right_len;
+                    format!("{left}{:gap$}{right}", "")
+                } else {
+                    left
+                }
+            }
+            _ => String::new(),
+        };
+        let content_len = strip_ansi_len(&content);
+        let pad = inner_width.saturating_sub(content_len);
+        let mut line = String::with_capacity(content.len() + pad + 2);
+        line.push(' ');
+        line.push_str(&content);
+        for _ in 0..pad {
+            line.push(' ');
+        }
+        line.push(' ');
+        rows.push(line);
+    }
+
+    rows
+}
+
 /// Pre-render every data row (`1..height`) of the stats widget into exact-width
 /// strings (including 1-col left and right margins) for single-pass or
 /// differential status bar drawing.

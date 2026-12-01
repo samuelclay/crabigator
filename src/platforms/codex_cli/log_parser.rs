@@ -267,6 +267,7 @@ fn handle_event_msg(state: &mut CodexState, value: &Value) {
             if let Some(context) = token_count_context(payload) {
                 state.stats.context = Some(context);
             }
+            update_token_count_usage(state, payload);
         }
         _ => {}
     }
@@ -280,6 +281,76 @@ fn token_count_context(payload: &serde_json::Map<String, Value>) -> Option<Conte
     let used = info.pointer("/last_token_usage/total_tokens")?.as_u64()?;
     let limit = info.get("model_context_window")?.as_u64()?;
     ContextUsage::new(used, limit)
+}
+
+fn parse_codex_rate_window(
+    raw: Option<&Value>,
+    default_minutes: u64,
+) -> Option<crate::usage::RateLimitWindow> {
+    let obj = raw?.as_object()?;
+    let used_percent = obj
+        .get("used_percent")
+        .or_else(|| obj.get("used_percentage"))
+        .and_then(Value::as_f64)?;
+    let resets_at = obj
+        .get("resets_at")
+        .and_then(crate::usage::parse_unix_timestamp);
+    let window_minutes = obj
+        .get("window_minutes")
+        .and_then(Value::as_u64)
+        .or(Some(default_minutes));
+    Some(crate::usage::RateLimitWindow {
+        used_percent,
+        resets_at,
+        window_minutes,
+    })
+}
+
+fn update_token_count_usage(state: &mut CodexState, payload: &serde_json::Map<String, Value>) {
+    let mut usage = state.stats.usage.clone().unwrap_or_default();
+    let mut updated = false;
+
+    if let Some(info) = payload.get("info").and_then(Value::as_object) {
+        if let Some(total) = info.get("total_token_usage").and_then(Value::as_object) {
+            if let Some(v) = total.get("input_tokens").and_then(Value::as_u64) {
+                usage.total_input_tokens = v;
+                updated = true;
+            }
+            if let Some(v) = total.get("output_tokens").and_then(Value::as_u64) {
+                usage.total_output_tokens = v;
+                updated = true;
+            }
+        }
+        if let Some(last) = info.get("last_token_usage").and_then(Value::as_object) {
+            let total_in = last.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            let cached = last
+                .get("cached_input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if total_in > 0 || cached > 0 {
+                usage.last_cache_read_tokens = cached;
+                usage.last_uncached_input_tokens = total_in.saturating_sub(cached);
+                usage.last_cache_write_tokens = 0;
+                usage.last_api_activity_at = state.event_timestamp.or_else(|| Some(now_unix()));
+                updated = true;
+            }
+        }
+    }
+
+    if let Some(limits) = payload.get("rate_limits").and_then(Value::as_object) {
+        if let Some(primary) = parse_codex_rate_window(limits.get("primary"), 300) {
+            usage.five_hour = Some(primary);
+            updated = true;
+        }
+        if let Some(secondary) = parse_codex_rate_window(limits.get("secondary"), 10_080) {
+            usage.seven_day = Some(secondary);
+            updated = true;
+        }
+    }
+
+    if updated && !usage.is_empty() {
+        state.stats.usage = Some(usage);
+    }
 }
 
 fn begin_task_lifecycle(state: &mut CodexState) {
@@ -778,6 +849,35 @@ mod tests {
         // A rate-limit update carries no usage and keeps the last reading.
         update_from_log(&mut state, &token_count(Value::Null));
         assert_eq!(state.stats.context, ContextUsage::new(69105, 258400));
+    }
+
+    #[test]
+    fn token_counts_populate_usage_rate_limits_and_cache_ratio() {
+        let mut state = CodexState::default();
+        let entry = json!({
+            "timestamp": "2026-12-01T12:00:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {"input_tokens": 200000, "output_tokens": 12000, "total_tokens": 212000},
+                    "last_token_usage": {"input_tokens": 100000, "cached_input_tokens": 90000, "output_tokens": 500, "total_tokens": 100500},
+                    "model_context_window": 258400
+                },
+                "rate_limits": {
+                    "primary": {"used_percent": 42.5, "window_minutes": 300, "resets_at": 1796130000},
+                    "secondary": {"used_percent": 15.0, "window_minutes": 10080, "resets_at": 1796700000}
+                }
+            }
+        });
+        update_from_log(&mut state, &entry.to_string());
+        let usage = state.stats.usage.expect("usage parsed");
+        assert_eq!(usage.total_input_tokens, 200_000);
+        assert_eq!(usage.total_output_tokens, 12_000);
+        assert_eq!(usage.cache_hit_percent(), Some(90));
+        assert_eq!(usage.five_hour.unwrap().used_rounded(), 43);
+        assert_eq!(usage.seven_day.unwrap().used_rounded(), 15);
+        assert_eq!(usage.last_api_activity_at, Some(1_796_126_400.0));
     }
 
     #[test]

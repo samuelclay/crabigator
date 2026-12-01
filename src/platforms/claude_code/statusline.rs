@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
 
 use crate::platforms::ContextUsage;
+use crate::usage::SessionUsage;
 
 const SCRIPT: &str = include_str!("statusline.py");
 
@@ -73,6 +74,17 @@ pub fn context_path(session_id: &str) -> PathBuf {
 pub fn read_context(path: &Path) -> Option<ContextUsage> {
     let usage: ContextUsage = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
     ContextUsage::new(usage.used, usage.limit)
+}
+
+/// Where the statusline saves rate limits, spend, and token breakdown.
+pub fn usage_path(session_id: &str) -> PathBuf {
+    PathBuf::from(format!("/tmp/crabigator-{session_id}/usage.json"))
+}
+
+/// The usage snapshot as the statusline last saw it.
+pub fn read_usage(path: &Path) -> Option<SessionUsage> {
+    let usage: SessionUsage = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    (!usage.is_empty()).then_some(usage)
 }
 
 #[cfg(test)]
@@ -158,8 +170,14 @@ mod tests {
         let input = json!({
             "model": {"id": "claude-opus-5-5"},
             "workspace": {"project_dir": root.path()},
+            "cost": {"total_cost_usd": 1.42},
+            "rate_limits": {
+                "five_hour": {"used_percentage": 62.5, "resets_at": 1_764_610_000},
+                "seven_day": {"used_percentage": 28.0, "resets_at": "2026-12-05T12:00:00Z"}
+            },
             "context_window": {
                 "total_input_tokens": 186002,
+                "total_output_tokens": 12400,
                 "context_window_size": 1000000,
                 "current_usage": {"input_tokens": 2, "cache_creation_input_tokens": 3024, "cache_read_input_tokens": 182976, "output_tokens": 518},
                 "used_percentage": 19
@@ -176,6 +194,15 @@ mod tests {
             read_context(&context_path(&session)),
             ContextUsage::new(186_002, 1_000_000)
         );
+        let usage = read_usage(&usage_path(&session)).expect("usage.json written");
+        assert_eq!(usage.session_cost_usd, Some(1.42));
+        assert_eq!(usage.total_input_tokens, 186_002);
+        assert_eq!(usage.total_output_tokens, 12_400);
+        assert_eq!(usage.cache_hit_percent(), Some(98));
+        assert_eq!(usage.five_hour.unwrap().used_rounded(), 63);
+        assert_eq!(usage.five_hour.unwrap().resets_at, Some(1_764_610_000));
+        assert_eq!(usage.seven_day.unwrap().used_rounded(), 28);
+        assert!(usage.last_api_activity_at.is_some());
 
         // With no statusline of the user's, it shows nothing but still saves.
         fs::remove_file(claude_dir.join("settings.json")).unwrap();

@@ -19,14 +19,16 @@ use crate::capture::{screen_to_string, CaptureConfig, CaptureManager, Scrollback
 use crate::cloud::{
     CloudClient, KeyStep, PairingSnapshot, PairingStatusResponse, SessionEventBuilder,
 };
-use crate::config::Config;
+use crate::config::{Config, MiddleModule, ModulePreferences};
 use crate::flow::FlowColumn;
 use crate::git::GitState;
 use crate::hooks::SessionStats;
 use crate::ide::{self, IdeKind};
+use crate::issues::IssueTracker;
 use crate::mirror::MirrorPublisher;
 use crate::parsers::DiffSummary;
 use crate::platforms::{Platform, PlatformKind, SessionState};
+use crate::ports::PortMonitor;
 use crate::pr::PrTracker;
 use crate::recap::RecapManager;
 use crate::session_mark::SessionMark;
@@ -38,8 +40,9 @@ use crate::terminal::{
 };
 use crate::ui::cooldown::{self, Cooldowns};
 use crate::ui::{
-    compute_dynamic_status_rows, flow_column_rect, handoff_rows, split_terminal_rows,
-    throbber_frame_index, Layout, PairingState, StatusBarRenderer,
+    compute_dynamic_status_rows_with_modules, flow_column_rect_with_modules, handoff_rows,
+    split_terminal_rows, status_bar_shortcut, throbber_frame_index, Layout, MiddleSlot, ModuleData,
+    PairingState, SlotContent, StatusBarRenderer, StatusModules, StatusShortcut,
 };
 use crate::update::{UpdateCheckResult, UpdateState};
 
@@ -324,6 +327,12 @@ pub struct App {
     recap_manager: RecapManager,
     /// Tracks PRs created/updated during this session for the recap panel
     pr_tracker: PrTracker,
+    /// Tracks GitHub and Linear issues mentioned in the session transcript
+    issue_tracker: IssueTracker,
+    /// Polls listening TCP ports scoped to this session and repo when Ports is shown
+    port_monitor: PortMonitor,
+    /// Rotatable status-bar modules (`Stats`, `Left-Mid`, `Right-Mid`) and pickers
+    status_modules: StatusModules,
     /// Where the last per-tick transcript scan for PR links left off, so the
     /// scan skips unchanged transcripts and re-reads only the current turn.
     transcript_scan_cursor: Option<crate::recap::TranscriptCursor>,
@@ -433,6 +442,7 @@ impl App {
         let (pty_rows, status_rows) = split_terminal_rows(rows, initial_handoff_rows);
 
         let config = Config::load().unwrap_or_default();
+        let status_modules = StatusModules::new(config.modules.clone());
 
         // Give the assistant CLI only the top portion. CRABIGATOR_FLOW tells
         // flow's Claude Code plugin (if installed) that crabigator draws the
@@ -553,6 +563,9 @@ impl App {
             pairing_state,
             recap_manager,
             pr_tracker,
+            issue_tracker: IssueTracker::new(),
+            port_monitor: PortMonitor::new(),
+            status_modules,
             transcript_scan_cursor: None,
             last_transcript_scan: Instant::now(),
             update_state,
@@ -1629,6 +1642,27 @@ impl App {
         Ok(())
     }
 
+    fn module_data(&self, now_ms: u64) -> ModuleData<'_> {
+        ModuleData {
+            session_stats: &self.session_stats,
+            git_state: &self.git_state,
+            diff_summary: &self.diff_summary,
+            recap_state: self.recap_manager.state(),
+            recap_history: self.recap_manager.history(),
+            terminal_title: self.display_title.as_deref(),
+            title_history: &self.title_history,
+            prs: self.pr_tracker.prs(),
+            slack_threads: self.pr_tracker.slack_threads(),
+            ports: self.port_monitor.ports(),
+            ports_loading: self.port_monitor.loading(),
+            issues: self.issue_tracker.issues(),
+            ide: self.ide,
+            cwd: &self.cwd,
+            session_mark: self.session_mark,
+            now_ms,
+        }
+    }
+
     /// Lightweight hash of every input that can change `handoff_rows` or
     /// `compute_dynamic_status_rows`. Skipping layout recomputation when this
     /// matches avoids recap word-wrapping and natural-row scans on 50ms ticks.
@@ -1637,9 +1671,20 @@ impl App {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.total_rows.hash(&mut hasher);
         self.total_cols.hash(&mut hasher);
+        self.status_modules.view_hash().hash(&mut hasher);
         self.git_version.hash(&mut hasher);
         self.diff_version.hash(&mut hasher);
         self.display_title.hash(&mut hasher);
+        self.title_history.len().hash(&mut hasher);
+        self.recap_manager.history().len().hash(&mut hasher);
+        self.port_monitor.ports().len().hash(&mut hasher);
+        self.issue_tracker.issues().len().hash(&mut hasher);
+        self.session_stats
+            .platform_stats
+            .usage
+            .as_ref()
+            .map(|u| u.content_hash())
+            .hash(&mut hasher);
         self.pr_tracker.slack_threads().len().hash(&mut hasher);
         for t in self.pr_tracker.slack_threads() {
             t.text.is_some().hash(&mut hasher);
@@ -1650,6 +1695,7 @@ impl App {
         self.recap_manager.state_hash().hash(&mut hasher);
         recap_toast_visible.hash(&mut hasher);
         self.flow.has_frame().hash(&mut hasher);
+        self.flow.should_tick().hash(&mut hasher);
         // Only the idle > 60s threshold can add an 8th stats row.
         let effective = self.session_stats.effective_state();
         std::mem::discriminant(&effective).hash(&mut hasher);
@@ -1692,17 +1738,18 @@ impl App {
             recap_toast_visible,
             self.pr_tracker.prs(),
         );
-        let desired_status_rows = compute_dynamic_status_rows(
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let data = self.module_data(now_ms);
+        let desired_status_rows = compute_dynamic_status_rows_with_modules(
             self.total_rows,
             self.total_cols,
-            &self.session_stats,
-            &self.git_state,
-            &self.diff_summary,
-            self.display_title.as_deref(),
-            self.pr_tracker.prs(),
-            self.pr_tracker.slack_threads(),
+            &self.status_modules,
+            &data,
             handoff,
-            self.flow.has_frame(),
+            self.flow.should_tick(),
         );
 
         // The handoff grows with the PR list, so pty_rows can change even when
@@ -1779,12 +1826,21 @@ impl App {
 
         // Where the flow column goes for this layout: its size for the next
         // frame, and where the screen shows it once it has one.
-        let rect = flow_column_rect(&Layout {
-            pty_rows: self.pty_rows,
-            total_cols: self.total_cols,
-            status_rows: self.status_rows,
-            handoff_rows,
-        });
+        let left_available_rows = self.status_rows.saturating_sub(2) as usize;
+        let left_multi_column = self.status_modules.slot_content(MiddleSlot::Left)
+            == SlotContent::Module(MiddleModule::Files)
+            && self.git_state.files.len() > left_available_rows;
+        let rect = flow_column_rect_with_modules(
+            &Layout {
+                pty_rows: self.pty_rows,
+                total_cols: self.total_cols,
+                status_rows: self.status_rows,
+                handoff_rows,
+            },
+            &self.status_modules,
+            true,
+            left_multi_column,
+        );
         self.flow.set_geometry(rect);
         self.flow.set_drawn(rect.filter(|_| self.flow.has_frame()));
 
@@ -1793,14 +1849,16 @@ impl App {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
 
-            // Layout
+            // Layout & module configuration
             self.pty_rows.hash(&mut hasher);
             self.total_cols.hash(&mut hasher);
             self.status_rows.hash(&mut hasher);
             self.attach_clients.hash(&mut hasher);
+            self.status_modules.view_hash().hash(&mut hasher);
             // Whether the flow column shows, and its scene (named over it;
             // its frames paint on their own), or that it's off.
             self.flow.has_frame().hash(&mut hasher);
+        self.flow.should_tick().hash(&mut hasher);
             self.flow.scene().hash(&mut hasher);
 
             // Session stats (key fields that affect display)
@@ -1823,6 +1881,26 @@ impl App {
                 .len()
                 .hash(&mut hasher);
             self.session_stats.platform_stats.context.hash(&mut hasher);
+            self.session_stats
+                .platform_stats
+                .usage
+                .as_ref()
+                .map(|u| u.content_hash())
+                .hash(&mut hasher);
+
+            // Rotatable middle module data (ports, issues, titles, recap history, live timers)
+            self.port_monitor.loading().hash(&mut hasher);
+            self.port_monitor.ports().hash(&mut hasher);
+            self.issue_tracker.issues().hash(&mut hasher);
+            self.title_history.hash(&mut hasher);
+            self.recap_manager.history().len().hash(&mut hasher);
+            if self.status_modules.shows_module(MiddleModule::Usage) {
+                (now_ms / 1_000).hash(&mut hasher);
+            } else if self.status_modules.shows_module(MiddleModule::Recaps)
+                || self.status_modules.shows_module(MiddleModule::Commits)
+            {
+                (now_ms / 10_000).hash(&mut hasher);
+            }
 
             // Git state & Diff summary (version covers content changes, not just file counts)
             self.git_version.hash(&mut hasher);
@@ -1922,30 +2000,39 @@ impl App {
         let cloud_status = self.cloud_client.as_ref().map(|c| c.status());
         let pr_scope = self.pr_action_scope();
         let flow_exact_width = self.flow.frame_exact_width() == rect.map(|r| r.width);
-        self.status_bar_renderer.draw(
+        let module_data = ModuleData {
+            session_stats: &self.session_stats,
+            git_state: &self.git_state,
+            diff_summary: &self.diff_summary,
+            recap_state: self.recap_manager.state(),
+            recap_history: self.recap_manager.history(),
+            terminal_title: self.display_title.as_deref(),
+            title_history: &self.title_history,
+            prs: self.pr_tracker.prs(),
+            slack_threads: self.pr_tracker.slack_threads(),
+            ports: self.port_monitor.ports(),
+            ports_loading: self.port_monitor.loading(),
+            issues: self.issue_tracker.issues(),
+            ide: self.ide,
+            cwd: &self.cwd,
+            session_mark: self.session_mark,
+            now_ms,
+        };
+        self.status_bar_renderer.draw_with_modules(
             &mut stdout,
             &layout,
-            &self.session_stats,
-            &self.git_state,
+            &self.status_modules,
+            &module_data,
             self.git_version,
-            &self.diff_summary,
             self.diff_version,
-            self.display_title.as_deref(),
-            self.pr_tracker.slack_threads(),
-            self.ide,
-            &self.cwd,
             cloud_status.as_ref(),
             &self.pairing_state,
             &self.update_state,
-            self.recap_manager.state(),
             recap_toast_visible,
-            self.pr_tracker.prs(),
             &pr_scope,
             cursor_position,
             &child_attrs,
             &self.cooldowns,
-            now_ms,
-            self.session_mark,
             self.attach_clients > 0,
             self.flow.view(),
             self.flow.frame_cells(),
@@ -2331,6 +2418,7 @@ impl App {
     fn on_conversation_switched(&mut self) {
         self.pr_tracker.reset_conversation();
         self.pr_tracker.resolve_current_branch(&self.cwd);
+        self.issue_tracker.reset();
         self.transcript_scan_cursor = None;
         self.send_cloud_prs_event();
         self.send_cloud_slack_threads_event();
@@ -2347,6 +2435,12 @@ impl App {
         let old_effective_state = self.session_stats.effective_state();
         let old_last_updated = self.session_stats.platform_stats.last_updated;
         let old_context = self.session_stats.platform_stats.context;
+        let old_usage_hash = self
+            .session_stats
+            .platform_stats
+            .usage
+            .as_ref()
+            .map(|u| u.content_hash());
         let old_transcript = self.session_stats.platform_stats.transcript_path.clone();
         self.session_stats
             .refresh_platform_stats(self.platform.as_ref(), &self.stats_cwd.to_string_lossy());
@@ -2355,6 +2449,13 @@ impl App {
         let new_effective_state = self.session_stats.effective_state();
         let new_last_updated = self.session_stats.platform_stats.last_updated;
         let context_changed = self.session_stats.platform_stats.context != old_context;
+        let usage_changed = self
+            .session_stats
+            .platform_stats
+            .usage
+            .as_ref()
+            .map(|u| u.content_hash())
+            != old_usage_hash;
         self.maybe_update_cwd(true);
         let new_transcript = self.session_stats.platform_stats.transcript_path.as_deref();
         if old_transcript.is_some()
@@ -2429,6 +2530,13 @@ impl App {
             self.send_cloud_prs_event();
         }
 
+        let issues_changed = self.issue_tracker.poll();
+        let ports_changed = self.port_monitor.poll(
+            self.status_modules.shows_module(MiddleModule::Ports),
+            self.platform_pty.child_pid(),
+            &self.cwd,
+        );
+
         // A Codex recap carries the title generated by the same LLM call.
         self.refresh_display_title();
 
@@ -2446,7 +2554,9 @@ impl App {
                 *last_status_draw = Instant::now();
             }
             // If PTY is busy, status_draw_interval will catch this soon
-        } else if context_changed && self.can_draw_status(last_pty_output) {
+        } else if (context_changed || usage_changed || issues_changed || ports_changed)
+            && self.can_draw_status(last_pty_output)
+        {
             self.draw_status_bar()?;
             *last_status_draw = Instant::now();
         }
@@ -2546,7 +2656,7 @@ impl App {
 
     /// Forward a paste the way a local bracketed paste reaches the agent.
     fn inject_bracketed_paste(&mut self, text: &str) -> Result<()> {
-        if self.flow.picker_open() {
+        if self.flow.picker_open() || self.status_modules.picker_open() {
             return Ok(());
         }
         use crate::terminal::escape::{BRACKETED_PASTE_END, BRACKETED_PASTE_START};
@@ -2562,6 +2672,7 @@ impl App {
     }
 
     fn cycle_flow(&mut self) -> Result<()> {
+        self.status_modules.close_picker();
         if let Some(preferences) = self.flow.cycle_preferences() {
             match save_flow_preferences(&preferences) {
                 Ok(preferences) => self.flow.apply_preferences(preferences),
@@ -2574,6 +2685,35 @@ impl App {
         self.mirror_publisher.set_flow_scene(self.flow.scene());
         self.send_cloud_flow();
         self.last_status_bar_hash = None;
+        self.last_layout_input_hash = None;
+        self.draw_status_bar()
+    }
+
+    fn cycle_stats_module(&mut self) -> Result<()> {
+        self.flow.close_picker();
+        let prefs = self.status_modules.cycle_stats();
+        if let Ok(saved) = save_module_preferences(&prefs) {
+            self.status_modules.apply_preferences(saved);
+        }
+        self.last_status_bar_hash = None;
+        self.last_layout_input_hash = None;
+        self.draw_status_bar()
+    }
+
+    fn cycle_middle_module(&mut self, slot: MiddleSlot) -> Result<()> {
+        self.flow.close_picker();
+        if let Some(prefs) = self.status_modules.cycle_middle(slot) {
+            match save_module_preferences(&prefs) {
+                Ok(saved) => self.status_modules.apply_preferences(saved),
+                Err(_) => self.status_modules.picker_save_failed(slot),
+            }
+        }
+        if self.status_modules.shows_module(MiddleModule::Ports) {
+            self.port_monitor
+                .poll(true, self.platform_pty.child_pid(), &self.cwd);
+        }
+        self.last_status_bar_hash = None;
+        self.last_layout_input_hash = None;
         self.draw_status_bar()
     }
 
@@ -2584,27 +2724,56 @@ impl App {
             return Ok(());
         }
 
-        // 0x1d is decoded as ctrl+5 without the kitty keyboard protocol.
-        let flow_shortcut = key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char(']') | KeyCode::Char('5'));
+        let shortcut = status_bar_shortcut(key);
+
         if self.flow.picker_open() {
-            if flow_shortcut {
-                return self.cycle_flow();
-            } else if let Some(preferences) = self.flow.picker_key(key) {
+            match shortcut {
+                Some(StatusShortcut::Flow) => return self.cycle_flow(),
+                Some(StatusShortcut::Stats) => return self.cycle_stats_module(),
+                Some(StatusShortcut::Left) => return self.cycle_middle_module(MiddleSlot::Left),
+                Some(StatusShortcut::Right) => return self.cycle_middle_module(MiddleSlot::Right),
+                None => {}
+            }
+            if let Some(preferences) = self.flow.picker_key(key) {
                 match save_flow_preferences(&preferences) {
                     Ok(preferences) => self.flow.apply_preferences(preferences),
                     Err(_) => self.flow.picker_save_failed(),
                 }
             }
             self.mirror_publisher.set_flow_scene(self.flow.scene());
-        self.send_cloud_flow();
+            self.send_cloud_flow();
             self.last_status_bar_hash = None;
             self.draw_status_bar()?;
             return Ok(());
         }
+
+        if let Some(open_slot) = self.status_modules.picker_slot() {
+            match shortcut {
+                Some(StatusShortcut::Stats) => return self.cycle_stats_module(),
+                Some(StatusShortcut::Left) => return self.cycle_middle_module(MiddleSlot::Left),
+                Some(StatusShortcut::Right) => return self.cycle_middle_module(MiddleSlot::Right),
+                Some(StatusShortcut::Flow) if self.flow.takes_key() => return self.cycle_flow(),
+                _ => {}
+            }
+            if let Some(prefs) = self.status_modules.picker_key(key) {
+                match save_module_preferences(&prefs) {
+                    Ok(saved) => self.status_modules.apply_preferences(saved),
+                    Err(_) => self.status_modules.picker_save_failed(open_slot),
+                }
+            }
+            if self.status_modules.shows_module(MiddleModule::Ports) {
+                self.port_monitor
+                    .poll(true, self.platform_pty.child_pid(), &self.cwd);
+            }
+            self.last_status_bar_hash = None;
+            self.last_layout_input_hash = None;
+            self.draw_status_bar()?;
+            return Ok(());
+        }
+
         // Codex's async question view uses ctrl+] to skip a question. Codex
         // logs nothing for a skip, so name the skipped question here.
-        if flow_shortcut
+        if shortcut == Some(StatusShortcut::Flow)
             && self.codex_question_prompt
                 == Some(crate::parsers::CodexQuestionPrompt::AsyncQuestion)
         {
@@ -2619,8 +2788,17 @@ impl App {
                 .write(&[escape::key::CTRL_RIGHT_BRACKET])?;
             return Ok(());
         }
-        if flow_shortcut && self.flow.takes_key() {
-            return self.cycle_flow();
+
+        match shortcut {
+            Some(StatusShortcut::Stats) => return self.cycle_stats_module(),
+            Some(StatusShortcut::Left) => return self.cycle_middle_module(MiddleSlot::Left),
+            Some(StatusShortcut::Right) => return self.cycle_middle_module(MiddleSlot::Right),
+            Some(StatusShortcut::Flow)
+                if self.flow.takes_key() || self.status_rows <= 1 =>
+            {
+                return self.cycle_flow();
+            }
+            _ => {}
         }
 
         self.platform.note_user_input();
@@ -2681,17 +2859,18 @@ impl App {
             self.recap_manager.enabled_toast_visible(),
             self.pr_tracker.prs(),
         );
-        let new_status_rows = compute_dynamic_status_rows(
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let data = self.module_data(now_ms);
+        let new_status_rows = compute_dynamic_status_rows_with_modules(
             self.total_rows,
             self.total_cols,
-            &self.session_stats,
-            &self.git_state,
-            &self.diff_summary,
-            self.display_title.as_deref(),
-            self.pr_tracker.prs(),
-            self.pr_tracker.slack_threads(),
+            &self.status_modules,
+            &data,
             new_handoff_rows,
-            self.flow.has_frame(),
+            self.flow.should_tick(),
         );
         self.status_rows = new_status_rows;
         self.pty_rows = self
@@ -2792,6 +2971,7 @@ impl App {
         };
         if update.reset && had_cursor {
             self.pr_tracker.restart_transcript_scan();
+            self.issue_tracker.reset();
         }
         let mut changed = update.reset;
         for turn in &update.turns {
@@ -2801,6 +2981,7 @@ impl App {
             changed |= self
                 .pr_tracker
                 .scan_transcript_turn(turn, &self.cwd, historical);
+            self.issue_tracker.scan_turn(turn);
         }
         if update.reset {
             self.pr_tracker.refresh_restored_prs();
@@ -3591,6 +3772,14 @@ fn save_flow_preferences(
     config.flow = FlowColumn::normalize_preferences(preferences.clone());
     config.save()?;
     Ok(config.flow)
+}
+
+/// Save rotatable status-bar module preferences (`[modules]` in config.toml).
+fn save_module_preferences(preferences: &ModulePreferences) -> Result<ModulePreferences> {
+    let mut config = Config::load()?;
+    config.modules = preferences.clone();
+    config.save()?;
+    Ok(config.modules)
 }
 
 /// Alias a session path under one of the session's other identifiers, so a

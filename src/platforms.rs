@@ -298,6 +298,9 @@ pub struct PlatformStats {
     /// How full the context window is, when the assistant reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
+    /// Rate limits, spend, token breakdown, and last API timestamp for the Usage module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::usage::SessionUsage>,
     /// Tool usage counts by tool name
     #[serde(default)]
     pub tools: HashMap<String, u32>,
