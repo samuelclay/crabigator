@@ -86,15 +86,15 @@ private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", 
         Caption("Time, projects and computer match the chips above. Change them in either place.")
     }
     ViewSection("Group by") {
-        // The PR board's rows are already in time bands and repositories, so it offers no project choice.
-        val current = if (list) p.groupBy else p.boardGroupBy
-        // Four tiles share one row on the List, so they carry a name only. The PR board's two have room for a second line.
-        TileRow(compact = list) {
-            (if (list) GroupBy.entries else GroupBy.board).forEach { by -> Tile(by.label, by == current, by.detail.takeUnless { list }, { update { if (list) it.grouped(by) else it.boardGrouped(by) } }, compact = list) { GroupThumbnail(by, if (list) 4 else 6) } }
+        val current = p.groupBy
+        TileRow(compact = true) {
+            GroupBy.entries.forEach { by -> Tile(by.label, by == current, onClick = { update { it.grouped(by) } }, compact = true) { GroupThumbnail(by, 4) } }
         }
         if (list && current.project) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             FieldLabel("Sort projects")
             Segments(listOf("Most recent first", "A to Z"), if (p.order == "alpha") 1 else 0, Modifier.weight(1f), label = "Sort projects") { n -> update { it.copy(order = if (n == 1) "alpha" else "recent") } }
+        } else if (!list) {
+            Caption("The PR board always groups by time band.")
         }
     }
     if (!list) ViewSection("Each block starts with") {
@@ -201,7 +201,7 @@ private object SampleRows {
         CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * p.boardFontSize / 14f), LocalBoardSpacing provides animatedBoardSpacing(p.density)) {
             Box(Modifier.padding(if (list) 8.dp else 4.dp)) {
                 if (list) SessionCard(remember { SampleRows.session(clock.longValue, board = false) }, false, clock, p, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
-                else BoardSessionBlock(remember { SampleRows.board(clock.longValue) }, false, false, clock, p.boardRowItems, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
+                else BoardSessionBlock(remember { SampleRows.board(clock.longValue) }, false, false, clock, p.boardRowItems, showMachine = !p.groupByComputer, showRepo = p.grouping != "project", flowWidth = sampleFlowWidth) {}
             }
         }
         Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} })

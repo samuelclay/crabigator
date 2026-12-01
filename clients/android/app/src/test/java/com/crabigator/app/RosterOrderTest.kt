@@ -188,7 +188,7 @@ class RosterOrderTest {
         val ended = b.copy(active = false)
         val live = update(cache, listOf(fresh, extraRepo, a, ended, book), 30)
         assertEquals(listOf("new", "extra", "a", "b", "book"), live.ids())
-        assertEquals(listOf("new", "a", "b", "extra", "book"), live.boardIds())
+        assertEquals(listOf("new", "extra", "a", "b", "book"), live.boardIds())
         assertEquals(listOf("new", "extra", "a", "book"), live.filtered(false, "").ids())
         assertEquals(listOf("new", "extra", "a", "b", "book"), live.filtered(true, "").ids())
         val removed = update(cache, listOf(fresh, extraRepo, ended, book), 40)
@@ -196,6 +196,7 @@ class RosterOrderTest {
         assertEquals(listOf("Studio", "Book"), removed.board.map { it.machine })
         val changedGrouping = update(cache, listOf(fresh, extraRepo, ended, book), 50, grouping = "project", order = "alpha")
         assertEquals(listOf("app", "other", "app"), changedGrouping.list.map { it.project })
+        assertEquals(listOf("new", "b", "extra", "book"), changedGrouping.boardIds())
     }
 
     @Test fun aNewSessionRefreshesBothViewsAndRestartsTheTenMinuteTimer() {

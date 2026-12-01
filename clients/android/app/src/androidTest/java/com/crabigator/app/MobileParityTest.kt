@@ -67,13 +67,13 @@ class MobileParityTest {
             compose.onNodeWithText("2").performScrollTo().performClick().assertIsSelected()
             compose.runOnIdle { assertEquals(Triple("relaxed", 15, 2), stored().let { Triple(it.density, it.boardFontSize, it.columns) }) }
             compose.onNodeWithText("Each block starts with").assertDoesNotExist()
-            // The PR board offers no project choice or columns, and keeps its own row set.
+            // The PR board shares all four Group by choices, omits Columns, and keeps its own row set.
             compose.runOnIdle { menu.value = "View PR board" }
             compose.onNodeWithText("View PR board").assertExists()
-            compose.onNodeWithText("Project").assertDoesNotExist()
+            compose.onNodeWithText("Project").assertExists()
             compose.onNodeWithText("Columns").assertDoesNotExist()
             compose.onNodeWithText("One list").performScrollTo().performClick().assertIsSelected()
-            compose.runOnIdle { assertEquals(false to "project", stored().let { it.groupByComputer to it.grouping }) }
+            compose.runOnIdle { assertEquals(false to "all", stored().let { it.groupByComputer to it.grouping }) }
             compose.onNodeWithText("The pull request").performScrollTo().performClick().assertIsSelected()
             compose.runOnIdle { assertEquals("prs", stored().boardGrouping) }
             compose.onNodeWithText("Git status").performScrollTo().assertIsOff()
@@ -154,11 +154,11 @@ class MobileParityTest {
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("PR board").performClick()
             compose.onNode(hasText("All projects") and hasStateDescription("Projects")).performClick()
-            compose.onNodeWithText("Group by project").assertDoesNotExist()
-            compose.onNode(hasText("All projects") and hasAnyAncestor(isPopup())).performClick()
+            compose.onNodeWithText("Group by project").assertIsSelected().performClick()
+            compose.runOnIdle { assertEquals(false to "all", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
             compose.onNode(hasText("Studio") and hasStateDescription("Computer")).performClick()
             compose.onNodeWithText("Group by computer").assertIsNotSelected().performClick()
-            compose.runOnIdle { assertEquals(true to "project", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
+            compose.runOnIdle { assertEquals(true to "all", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
             compose.onNodeWithText("View").performClick()
             compose.onNodeWithText("View PR board").assertExists()
             compose.onNodeWithText("Done").performClick()

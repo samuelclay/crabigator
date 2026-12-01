@@ -62,4 +62,24 @@ class PrBoardGroupsTest {
         assertTrue(prBoardGroups(listOf(a.copy(active = false)), emptyList(), listOf("Studio"), now, false, "").isEmpty())
         assertEquals(1, prBoardGroups(listOf(a.copy(active = false)), emptyList(), listOf("Studio"), now, true, "").single().sessions.size)
     }
+
+    @Test fun ungroupingByProjectMergesRepositoriesWithinTimeBandsInRecencyOrder() {
+        val a = session("a", "Studio", 90, "alpha")
+        val b = session("b", "Studio", 20, "beta")
+        val c = session("c", "Studio", 10, "alpha")
+        val grouped = prBoardGroups(listOf(a, b, c), emptyList(), listOf("Studio"), now, false, "", groupByProject = true).single()
+        assertEquals(listOf("alpha", "beta"), grouped.bands.single().repositories.map { it.repo })
+        assertEquals(listOf("c", "a", "b"), grouped.sessions.map { it.session.id })
+
+        val ungrouped = prBoardGroups(listOf(a, b, c), emptyList(), listOf("Studio"), now, false, "", groupByProject = false).single()
+        assertEquals(listOf(""), ungrouped.bands.single().repositories.map { it.repo })
+        assertEquals(listOf("c", "b", "a"), ungrouped.sessions.map { it.session.id })
+
+        val prA = PullRequest("acme/alpha#1", "PR A", "acme/alpha", 1, "OPEN", "", "", listOf(a), primary = true)
+        val prB = PullRequest("acme/beta#2", "PR B", "acme/beta", 2, "OPEN", "", "", listOf(b), primary = true)
+        val prSource = prBoardGroups(listOf(a, b), listOf(prA, prB), listOf("Studio"), now, false, "", groupByProject = false)
+        val prUngrouped = groupBoardByPullRequest(prSource, now, groupByProject = false).single()
+        assertEquals(listOf(""), prUngrouped.bands.single().repositories.map { it.repo })
+        assertEquals(listOf("acme/beta", "acme/alpha"), prUngrouped.bands.single().repositories.single().pullRequests.map { it.pr.repo })
+    }
 }

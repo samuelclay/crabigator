@@ -132,13 +132,15 @@ class ViewPreferencesTest {
         assertEquals(GroupBy.Computer, UiPreferences().groupBy)
     }
 
-    @Test fun prBoardGroupingSharesTheComputerChoiceAndLeavesProjectsAlone() {
-        assertEquals(listOf(GroupBy.OneList, GroupBy.Computer), GroupBy.board)
+    @Test fun prBoardGroupingSharesComputerAndProjectChoicesWithList() {
         val list = UiPreferences().grouped(GroupBy.ComputerThenProject)
-        assertEquals(GroupBy.Computer, list.boardGroupBy)
-        val board = list.boardGrouped(GroupBy.OneList)
-        assertEquals(GroupBy.OneList, board.boardGroupBy)
-        assertEquals("The PR board's choice also moves the List, which keeps its projects", GroupBy.Project, board.groupBy)
+        assertEquals(GroupBy.ComputerThenProject, list.boardGroupBy)
+        val board = list.boardGrouped(GroupBy.Project)
+        assertEquals(GroupBy.Project, board.boardGroupBy)
+        assertEquals(GroupBy.Project, board.groupBy)
+        val flat = board.boardGrouped(GroupBy.OneList)
+        assertEquals(GroupBy.OneList, flat.boardGroupBy)
+        assertEquals(GroupBy.OneList, flat.groupBy)
 
         // Quick menu toggles flip each dimension independently.
         val toggled = UiPreferences().toggleGroupByProject()

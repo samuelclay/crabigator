@@ -283,7 +283,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize()) {
             Spacer(Modifier.height(headerSpace))
             if (searching) OutlinedTextField(query, { query = it }, placeholder = { Text("Search") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-            BoardFilterBar(prefs, list, projects, computers, model::style, viewOpen, Modifier.padding(top = if (shareRow) 4.dp else if (searching) 8.dp else 0.dp, bottom = 8.dp), centerGap = if (shareRow) floatingWidth + 12.dp else 0.dp, view = view)
+            BoardFilterBar(prefs, projects, computers, model::style, viewOpen, Modifier.padding(top = if (shareRow) 4.dp else if (searching) 8.dp else 0.dp, bottom = 8.dp), centerGap = if (shareRow) floatingWidth + 12.dp else 0.dp, view = view)
             CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * prefs.boardFontSize / 14f), LocalBoardSpacing provides spacing) {
                 if (roster.isEmpty() && pullRequests.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     RosterPlaceholder(rosterStatus, model::retryRoster) { EmptyPairing(model) }

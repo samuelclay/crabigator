@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.sp
 ) {
     val spacing = LocalBoardSpacing.current
     val uri = LocalUriHandler.current
-    val displayGroups = if (prefs.boardGrouping == "prs") groupBoardByPullRequest(groups, clock.value, prefs::includesProject) { prefs.includesActivity(it, clock.value) } else groups
+    val displayGroups = if (prefs.boardGrouping == "prs") groupBoardByPullRequest(groups, clock.value, prefs::includesProject, groupByProject = prefs.grouping == "project") { prefs.includesActivity(it, clock.value) } else groups
     val order = remember(displayGroups) { displayGroups.flatMap { it.sessions }.map { it.session } }
     val rowItems = prefs.boardRowItems
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -66,22 +66,23 @@ import androidx.compose.ui.unit.sp
                             modifier = Modifier.semantics { heading() }.fillMaxWidth().background(color.copy(alpha = .13f), RoundedCornerShape(4.dp)).padding(horizontal = 10.dp, vertical = spacing.gap(5)))
                     }
                     band.repositories.forEach { repo ->
-                        item(key = "$prefix-${repo.repo}-repo", contentType = "repo") {
+                        val showRepo = prefs.grouping != "project"
+                        if (repo.repo.isNotEmpty()) item(key = "$prefix-${repo.repo}-repo", contentType = "repo") {
                             Text(repo.repo, color = CrabColors.Yellow, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.semantics { heading() }.padding(start = 10.dp, top = spacing.gap(10), bottom = spacing.gap(3)))
                         }
                         items(repo.pullRequests, key = { "pr-${machine.machine}-${it.pr.key}" }, contentType = { "pr-group" }) { block ->
                             Column(Modifier.padding(bottom = spacing.gap(5))) {
                                 val link = block.pr.url.takeIf { it.startsWith("https://") }
-                                BoardPrRow(block.pr, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier))
+                                BoardPrRow(block.pr, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier), showRepo = showRepo)
                                 block.sessions.forEach { entry ->
-                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
+                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = false, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
                                 }
                             }
                         }
                         items(repo.sessions, key = { "session-${it.session.id}" }, contentType = { "session" }) { entry ->
                             Column(Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(bottom = spacing.gap(5))) {
-                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
+                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = showRepo, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
                             }
                         }
                     }
@@ -106,7 +107,7 @@ import androidx.compose.ui.unit.sp
 @Composable internal fun BoardSessionBlock(
     entry: BoardSession, selected: Boolean, wide: Boolean, clock: State<Long>,
     items: Set<String> = setOf("promptRecency", "completionRecency", "flow"),
-    showMachine: Boolean = false, flowWidth: Dp = 0.dp, flowPaused: Boolean = false,
+    showMachine: Boolean = false, showRepo: Boolean = false, flowWidth: Dp = 0.dp, flowPaused: Boolean = false,
     open: () -> Unit,
 ) {
     val spacing = LocalBoardSpacing.current
@@ -130,7 +131,13 @@ import androidx.compose.ui.unit.sp
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
                             Text(session.title, color = if (session.active) CrabColors.Title else Muted, fontSize = 14.sp, lineHeight = spacing.lineHeight(19),
                                 maxLines = if (wide || spacing.tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.sessionTitleAlignment().animateContentSize(tween(300), alignment = Alignment.TopStart))
-                            if (showMachine) Text(session.machineGroup, color = CrabColors.computer(session.machine), fontSize = 11.sp)
+                            val repo = if (showRepo) entry.repo.takeUnless { it == "Sessions" }.orEmpty() else ""
+                            val machine = if (showMachine) session.machineGroup else ""
+                            if (repo.isNotEmpty() || machine.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (repo.isNotEmpty()) Text(repo, color = CrabColors.Yellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (repo.isNotEmpty() && machine.isNotEmpty()) Text("·", color = Muted, fontSize = 11.sp)
+                                if (machine.isNotEmpty()) Text(machine, color = CrabColors.computer(session.machine), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             if (!wide) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(session.branch, color = Muted, fontSize = 11.sp, lineHeight = spacing.lineHeight(15), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items, showStatus = true)
@@ -179,7 +186,7 @@ import androidx.compose.ui.unit.sp
     }
 }
 
-@Composable private fun BoardPrRow(pr: PullRequest, wide: Boolean, modifier: Modifier = Modifier) {
+@Composable private fun BoardPrRow(pr: PullRequest, wide: Boolean, modifier: Modifier = Modifier, showRepo: Boolean = false) {
     val spacing = LocalBoardSpacing.current
     val titleColor = if (pr.primary || pr.watched) CrabColors.Purple else Muted
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
@@ -191,6 +198,7 @@ import androidx.compose.ui.unit.sp
                 PrStatus(pr, Modifier.width(360.dp))
             }
         }
+        if (showRepo && pr.repo.isNotBlank()) Text(pr.repo, color = CrabColors.Yellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (!wide) {
             PrStatus(pr, Modifier.fillMaxWidth())
         }

@@ -48,7 +48,7 @@ private val PullRequest.attentionRank get() = when {
 }
 
 /** Match the CLI session board: work in flight uses now; completions never move a settled row. */
-internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machines: List<String>, now: Long, showEnded: Boolean, query: String, groupByComputer: Boolean = true): List<BoardMachine> {
+internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machines: List<String>, now: Long, showEnded: Boolean, query: String, groupByComputer: Boolean = true, groupByProject: Boolean = true): List<BoardMachine> {
     val prOrder = compareBy<PullRequest> { it.attentionRank }.thenByDescending { it.primary }.thenByDescending { it.lastMentionedAt }
     val bySession = prs.flatMap { pr -> pr.sessions.map { it.id to pr } }.groupBy({ it.first }, { it.second })
     val rows = (roster + prs.flatMap { it.sessions }).distinctBy { it.id }.filter { showEnded || it.active }.mapNotNull { session ->
@@ -63,9 +63,13 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
     return (if (groupByComputer) machines else listOf("")).mapNotNull { machine ->
         val sessions = rows[machine] ?: return@mapNotNull null
         val bands = sessions.groupBy { BoardAge.fromSeconds((now - it.activity).coerceAtLeast(0)) }.toSortedMap().map { (age, entries) ->
-            val repos = entries.groupBy { it.repo }.map { (repo, values) ->
-                BoardRepository(repo, values.sortedWith(compareByDescending<BoardSession> { it.activity }.thenBy { it.session.id }))
-            }.sortedByDescending { it.sessions.first().activity }
+            val repos = if (groupByProject) {
+                entries.groupBy { it.repo }.map { (repo, values) ->
+                    BoardRepository(repo, values.sortedWith(compareByDescending<BoardSession> { it.activity }.thenBy { it.session.id }))
+                }.sortedByDescending { it.sessions.first().activity }
+            } else {
+                listOf(BoardRepository("", entries.sortedWith(compareByDescending<BoardSession> { it.activity }.thenBy { it.session.id })))
+            }
             BoardBand(age, repos)
         }
         BoardMachine(machine, bands)
@@ -76,6 +80,7 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
 /** Each primary PR appears once per computer, with every visible touching session beneath it. */
 internal fun groupBoardByPullRequest(machines: List<BoardMachine>, now: Long,
     includesProject: (String) -> Boolean = { true },
+    groupByProject: Boolean = true,
     includesActivity: (Long) -> Boolean = { true }): List<BoardMachine> = machines.mapNotNull { machine ->
     val groups = linkedMapOf<String, BoardPRGroup>()
     val represented = mutableSetOf<String>()
@@ -89,11 +94,18 @@ internal fun groupBoardByPullRequest(machines: List<BoardMachine>, now: Long,
     val bands = BoardAge.entries.mapNotNull { age ->
         val loose = machine.bands.firstOrNull { it.age == age }?.repositories.orEmpty()
             .map { it.copy(sessions = it.sessions.filter { entry -> entry.session.id !in represented && includesProject(entry.session.projectKey) && includesActivity(entry.activity) }) }
-        val requests = groups.values.filter { includesActivity(it.activity) && BoardAge.fromSeconds((now - it.activity).coerceAtLeast(0)) == age }.groupBy { it.pr.repo }
-        val repos = (loose.map { it.repo } + requests.keys).distinct().mapNotNull { repo ->
-            val sessions = loose.firstOrNull { it.repo == repo }?.sessions.orEmpty()
-            val prs = requests[repo].orEmpty()
-            if (sessions.isEmpty() && prs.isEmpty()) null else BoardRepository(repo, sessions, prs)
+        val matchingPrs = groups.values.filter { includesActivity(it.activity) && BoardAge.fromSeconds((now - it.activity).coerceAtLeast(0)) == age }
+        val repos = if (groupByProject) {
+            val requests = matchingPrs.groupBy { it.pr.repo }
+            (loose.map { it.repo } + requests.keys).distinct().mapNotNull { repo ->
+                val sessions = loose.firstOrNull { it.repo == repo }?.sessions.orEmpty()
+                val prs = requests[repo].orEmpty()
+                if (sessions.isEmpty() && prs.isEmpty()) null else BoardRepository(repo, sessions, prs)
+            }
+        } else {
+            val sessions = loose.flatMap { it.sessions }.sortedWith(compareByDescending<BoardSession> { it.activity }.thenBy { it.session.id })
+            val prs = matchingPrs.sortedWith(compareByDescending<BoardPRGroup> { it.activity }.thenBy { it.pr.key })
+            if (sessions.isEmpty() && prs.isEmpty()) emptyList() else listOf(BoardRepository("", sessions, prs))
         }
         if (repos.isEmpty()) null else BoardBand(age, repos)
     }

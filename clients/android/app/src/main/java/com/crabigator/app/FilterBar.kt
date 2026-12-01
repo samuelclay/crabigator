@@ -136,12 +136,12 @@ internal object BoardFilters {
 }
 
 /** Sits under the board header. The chips scroll sideways when they do not fit; View stays at the trailing edge. */
-@Composable internal fun BoardFilterBar(p: UiPreferences, list: Boolean, projects: List<BoardFilters.ProjectOption>, computers: List<String>, update: ((UiPreferences) -> UiPreferences) -> Unit, viewOpen: Boolean, modifier: Modifier = Modifier, centerGap: Dp = 0.dp, view: (Rect) -> Unit) {
+@Composable internal fun BoardFilterBar(p: UiPreferences, projects: List<BoardFilters.ProjectOption>, computers: List<String>, update: ((UiPreferences) -> UiPreferences) -> Unit, viewOpen: Boolean, modifier: Modifier = Modifier, centerGap: Dp = 0.dp, view: (Rect) -> Unit) {
     var viewAnchor by remember { mutableStateOf(Rect.Zero) }
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterMenuChip(BoardFilters.short(p.boardAgeHours), "Activity", BoardFilters.hours.map(BoardFilters::long), BoardFilters.hours.indexOf(p.boardAgeHours), dot = BoardFilters.color(p.boardAgeHours)) { n -> update { it.copy(boardAgeHours = BoardFilters.hours[n]) } }
-            ProjectFilterMenuChip(p, list, projects, update)
+            ProjectFilterMenuChip(p, projects, update)
             FilterMenuChip(p.boardComputer.ifBlank { "All computers" }, "Computer", listOf("All computers") + computers, computers.indexOf(p.boardComputer) + 1,
                 color = if (p.boardComputer.isBlank()) PrimaryText else CrabColors.computer(p.boardComputer), optionColors = listOf(null) + computers.map(CrabColors::computer), dividerAfterFirst = computers.isNotEmpty(),
                 topToggle = "Group by computer" to p.groupByComputer, onTopToggle = { update { it.toggleGroupByComputer() } }) { n -> update { it.copy(boardComputer = if (n == 0) "" else computers[n - 1]) } }
@@ -155,7 +155,7 @@ internal object BoardFilters {
 }
 
 /** Multi-select chip for projects. Picking a project keeps the menu open so several can be checked. */
-@Composable private fun ProjectFilterMenuChip(p: UiPreferences, list: Boolean, projects: List<BoardFilters.ProjectOption>, update: ((UiPreferences) -> UiPreferences) -> Unit) {
+@Composable private fun ProjectFilterMenuChip(p: UiPreferences, projects: List<BoardFilters.ProjectOption>, update: ((UiPreferences) -> UiPreferences) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val active = p.boardProjects.isNotEmpty()
     val label = BoardFilters.projectLabel(p.boardProjects, projects)
@@ -167,16 +167,14 @@ internal object BoardFilters {
             Icon(painterResource(R.drawable.ic_chevron_down), null, tint = MutedText, modifier = Modifier.size(12.dp))
         }
         DropdownMenu(expanded, { expanded = false }) {
-            if (list) {
-                val grouped = p.grouping == "project"
-                DropdownMenuItem(
-                    text = { Text("Group by project", color = PrimaryText, fontWeight = if (grouped) FontWeight.SemiBold else FontWeight.Normal) },
-                    trailingIcon = { if (grouped) Icon(painterResource(R.drawable.ic_check), null, tint = CrabColors.Cyan, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.semantics { selected = grouped },
-                    onClick = { update { it.toggleGroupByProject() }; expanded = false },
-                )
-                HorizontalDivider(color = Hairline)
-            }
+            val grouped = p.grouping == "project"
+            DropdownMenuItem(
+                text = { Text("Group by project", color = PrimaryText, fontWeight = if (grouped) FontWeight.SemiBold else FontWeight.Normal) },
+                trailingIcon = { if (grouped) Icon(painterResource(R.drawable.ic_check), null, tint = CrabColors.Cyan, modifier = Modifier.size(18.dp)) },
+                modifier = Modifier.semantics { selected = grouped },
+                onClick = { update { it.toggleGroupByProject() }; expanded = false },
+            )
+            HorizontalDivider(color = Hairline)
             DropdownMenuItem(
                 text = { Text("All projects", color = PrimaryText, fontWeight = if (!active) FontWeight.SemiBold else FontWeight.Normal) },
                 trailingIcon = { if (!active) Icon(painterResource(R.drawable.ic_check), null, tint = CrabColors.Cyan, modifier = Modifier.size(18.dp)) },

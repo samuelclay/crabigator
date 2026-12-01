@@ -16,7 +16,7 @@ internal class RosterOrder {
         val sessions = roster.sortedWith(compareByDescending<Session> { groupByComputer && it.attention }
             .thenByDescending { it.activityAt }.thenBy { it.id })
         val list = sessionListGroups(sessions, machines, grouping, order, groupByComputer)
-        val board = prBoardGroups(roster, prs, machines, now, true, "", groupByComputer)
+        val board = prBoardGroups(roster, prs, machines, now, true, "", groupByComputer, grouping == "project")
         val watched = prs.filter { it.sessions.isEmpty() }
         val machineRanks = machines.withIndex().associate { it.value to it.index }
         layout = if (reset) RosterLayout(list, board, watched) else RosterLayout(

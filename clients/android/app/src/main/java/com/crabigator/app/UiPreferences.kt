@@ -105,12 +105,11 @@ data class UiPreferences(
     fun toggleSessionStat(key: String) = copy(sessionStats = sessionStatItems.flip(key))
     private fun Set<String>.flip(key: String) = if (key in this) this - key else this + key
 
-    /** The one Group by choice, read from and written to the two saved preferences behind it. */
+    /** The shared Group by choice for both the List and the PR board. */
     val groupBy: GroupBy get() = GroupBy.entries.first { it.computer == groupByComputer && it.project == (grouping == "project") }
     fun grouped(by: GroupBy) = copy(groupByComputer = by.computer, grouping = if (by.project) "project" else "all")
-    /** The PR board shares the computer half of that choice and leaves the List's project grouping alone. */
-    val boardGroupBy: GroupBy get() = if (groupByComputer) GroupBy.Computer else GroupBy.OneList
-    fun boardGrouped(by: GroupBy) = copy(groupByComputer = by.computer)
+    val boardGroupBy: GroupBy get() = groupBy
+    fun boardGrouped(by: GroupBy) = grouped(by)
     fun toggleGroupByProject() = copy(grouping = if (grouping == "project") "all" else "project")
     fun toggleGroupByComputer() = copy(groupByComputer = !groupByComputer)
 
@@ -121,13 +120,11 @@ data class UiPreferences(
     }
 }
 
-/** The PR board always groups by time band and repository, so it offers only the choices without a project. */
 enum class GroupBy(val label: String, val detail: String, val computer: Boolean, val project: Boolean) {
     OneList("One list", "The computer is named on each row", false, false),
     Computer("Computer", "A section for each computer", true, false),
     Project("Project", "A section for each repository", false, true),
     ComputerThenProject("Computer, then project", "Repositories inside each computer", true, true);
-    companion object { val board = listOf(OneList, Computer) }
 }
 
 class PreferenceStore(context: Context) {
