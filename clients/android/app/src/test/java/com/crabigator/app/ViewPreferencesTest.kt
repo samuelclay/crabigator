@@ -124,6 +124,12 @@ class ViewPreferencesTest {
         val board = list.boardGrouped(GroupBy.OneList)
         assertEquals(GroupBy.OneList, board.boardGroupBy)
         assertEquals("The PR board's choice also moves the List, which keeps its projects", GroupBy.Project, board.groupBy)
+
+        // Quick menu toggles flip each dimension independently.
+        val toggled = UiPreferences().toggleGroupByProject()
+        assertEquals(GroupBy.ComputerThenProject, toggled.groupBy)
+        assertEquals(GroupBy.Project, toggled.toggleGroupByComputer().groupBy)
+        assertEquals(GroupBy.OneList, toggled.toggleGroupByComputer().toggleGroupByProject().groupBy)
     }
 
     @Test fun filterChipsNameTheSavedFilters() {

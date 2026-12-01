@@ -92,6 +92,8 @@ data class UiPreferences(
     /** The PR board shares the computer half of that choice and leaves the List's project grouping alone. */
     val boardGroupBy: GroupBy get() = if (groupByComputer) GroupBy.Computer else GroupBy.OneList
     fun boardGrouped(by: GroupBy) = copy(groupByComputer = by.computer)
+    fun toggleGroupByProject() = copy(grouping = if (grouping == "project") "all" else "project")
+    fun toggleGroupByComputer() = copy(groupByComputer = !groupByComputer)
 
     companion object {
         /** Stats most people never need start hidden, even in settings saved before they existed. */

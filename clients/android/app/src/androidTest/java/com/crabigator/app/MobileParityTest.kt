@@ -128,14 +128,22 @@ class MobileParityTest {
             compose.onNodeWithText("24h").performClick()
             compose.onNodeWithText("Last hour").performClick()
             compose.onNodeWithText("1h").assertExists()
-            compose.onNodeWithText("All projects").performClick()
-            compose.onNodeWithText("project").performClick()
+            compose.onNode(hasText("All projects") and hasStateDescription("Projects")).performClick()
+            compose.onNodeWithText("Group by project").assertIsNotSelected().performClick()
+            compose.runOnIdle { assertEquals(true to "project", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
+            compose.onNode(hasText("All projects") and hasStateDescription("Projects")).performClick()
+            compose.onNodeWithText("Group by project").assertIsSelected()
+            compose.onNode(hasText("project") and hasAnyAncestor(isPopup())).performClick()
             compose.runOnIdle { assertEquals(setOf("project"), PreferenceStore(context).load().boardProjects) }
             // The multi-select menu stays open after toggling a project; All projects clears and closes it.
-            compose.onNodeWithText("All projects").performClick()
+            compose.onNode(hasText("All projects") and hasAnyAncestor(isPopup())).performClick()
             compose.runOnIdle { assertEquals(emptySet<String>(), PreferenceStore(context).load().boardProjects) }
-            compose.onNodeWithText("All computers").performClick()
-            compose.onNodeWithText("Studio").performClick()
+            compose.onNode(hasText("All computers") and hasStateDescription("Computer")).performClick()
+            compose.onNodeWithText("Group by computer").assertIsSelected().performClick()
+            compose.runOnIdle { assertEquals(false to "project", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
+            compose.onNode(hasText("All computers") and hasStateDescription("Computer")).performClick()
+            compose.onNodeWithText("Group by computer").assertIsNotSelected()
+            compose.onNode(hasText("Studio") and hasAnyAncestor(isPopup())).performClick()
             compose.runOnIdle { assertEquals(1 to "Studio", PreferenceStore(context).load().let { it.boardAgeHours to it.boardComputer }) }
             // View opens the panel for the mode on screen, and shows the same filters plus Ended sessions.
             compose.onNodeWithText("View").performClick()
@@ -145,6 +153,12 @@ class MobileParityTest {
             compose.runOnIdle { assertTrue(PreferenceStore(context).load().showEnded) }
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("PR board").performClick()
+            compose.onNode(hasText("All projects") and hasStateDescription("Projects")).performClick()
+            compose.onNodeWithText("Group by project").assertDoesNotExist()
+            compose.onNode(hasText("All projects") and hasAnyAncestor(isPopup())).performClick()
+            compose.onNode(hasText("Studio") and hasStateDescription("Computer")).performClick()
+            compose.onNodeWithText("Group by computer").assertIsNotSelected().performClick()
+            compose.runOnIdle { assertEquals(true to "project", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
             compose.onNodeWithText("View").performClick()
             compose.onNodeWithText("View PR board").assertExists()
             compose.onNodeWithText("Done").performClick()
