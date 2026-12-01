@@ -2,7 +2,7 @@
 //! matching the web dashboard's `Commits` module.
 
 use crate::git::GitState;
-use crate::terminal::escape::{color, fg, RESET};
+use crate::terminal::escape::{color, fg, hyperlink, RESET};
 use crate::ui::pr_cells::truncate_to_width;
 use crate::ui::time::format_elapsed_age;
 use crate::ui::utils::strip_ansi_len;
@@ -112,7 +112,24 @@ pub(crate) fn render_commits_rows(
         } else {
             &commit.hash[..commit.hash.len().min(7)]
         };
-        let sha_styled = format!("{}{sha}{} ", fg(color::YELLOW), RESET);
+        let full_hash = if !commit.hash.is_empty() {
+            commit.hash.as_str()
+        } else {
+            sha
+        };
+        let sha_linked = if !git_state.repo_owner.is_empty()
+            && !git_state.repo_name.is_empty()
+            && !full_hash.is_empty()
+        {
+            let url = format!(
+                "https://github.com/{}/{}/commit/{}",
+                git_state.repo_owner, git_state.repo_name, full_hash
+            );
+            hyperlink(&url, sha)
+        } else {
+            sha.to_string()
+        };
+        let sha_styled = format!("{}{sha_linked}{} ", fg(color::YELLOW), RESET);
         let sha_w = strip_ansi_len(&sha_styled);
 
         let age = if commit.timestamp > 0 {
@@ -157,6 +174,8 @@ mod tests {
             .as_secs();
         let git = GitState {
             is_repo: true,
+            repo_owner: "samuelclay".into(),
+            repo_name: "crabigator".into(),
             branch: "feat/modules".into(),
             ahead: 2,
             behind: 1,
@@ -182,8 +201,10 @@ mod tests {
         assert!(rows[0].contains("feat/modules"));
         assert!(rows[0].contains("↑2"));
         assert!(rows[0].contains("↓1"));
+        assert!(rows[1].contains("https://github.com/samuelclay/crabigator/commit/a1b2c3d4e5"));
         assert!(rows[1].contains("a1b2c3d"));
         assert!(rows[1].contains("5m ago"));
+        assert!(rows[2].contains("https://github.com/samuelclay/crabigator/commit/f0e9d8c7b6"));
         assert!(rows[2].contains("f0e9d8c"));
         assert!(rows[2].contains("1h ago"));
         for row in &rows {

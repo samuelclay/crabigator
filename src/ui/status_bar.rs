@@ -3276,7 +3276,7 @@ mod tests {
             .collect();
         assert!(sep_line.contains("stats  ⌃)"), "sep={sep_line}");
         assert!(sep_line.contains("files  ⌃{"), "sep={sep_line}");
-        assert!(sep_line.contains("recaps  ⌃}"), "sep={sep_line}");
+        assert!(sep_line.contains("commits  ⌃}"), "sep={sep_line}");
         assert!(sep_line.contains("surf  ⌃]"), "sep={sep_line}");
 
         // 2. All four hidden collapses dynamic status rows to 1 and keeps restore pills.

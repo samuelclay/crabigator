@@ -685,18 +685,18 @@ mod tests {
         );
         assert_eq!(
             mods.slot_content(MiddleSlot::Right),
-            SlotContent::Module(MiddleModule::Recaps)
-        );
-
-        // Left starts on Files; next skips Recaps (currently on Right) -> Commits.
-        mods.cycle_middle(MiddleSlot::Left);
-        assert_eq!(
-            mods.slot_content(MiddleSlot::Left),
             SlotContent::Module(MiddleModule::Commits)
         );
 
+        // Left starts on Files; next advances to Recaps, then skips Commits (currently on Right).
+        mods.cycle_middle(MiddleSlot::Left);
+        assert_eq!(
+            mods.slot_content(MiddleSlot::Left),
+            SlotContent::Module(MiddleModule::Recaps)
+        );
+
         // Cycle through remaining modules until Settings, then Off, then back to Files.
-        let mut visited = vec![MiddleModule::Commits];
+        let mut visited = vec![MiddleModule::Recaps];
         loop {
             let saved = mods.cycle_middle(MiddleSlot::Left);
             match mods.slot_content(MiddleSlot::Left) {
@@ -711,11 +711,11 @@ mod tests {
                 SlotContent::Off => panic!("should hit Settings before Off"),
             }
         }
-        assert!(!visited.contains(&MiddleModule::Recaps));
+        assert!(!visited.contains(&MiddleModule::Commits));
         assert_eq!(
             visited,
             vec![
-                MiddleModule::Commits,
+                MiddleModule::Recaps,
                 MiddleModule::Usage,
                 MiddleModule::Ports,
                 MiddleModule::Issues,

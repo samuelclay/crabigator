@@ -164,7 +164,7 @@ impl MiddleSlotPreferences {
 
     pub fn for_right() -> Self {
         Self {
-            active: MiddleModule::Recaps,
+            active: MiddleModule::Commits,
             enabled: true,
             disabled: Vec::new(),
         }
@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(config.modules.stats, StatsMode::Full);
         assert_eq!(config.modules.left.active, MiddleModule::Files);
         assert!(config.modules.left.enabled);
-        assert_eq!(config.modules.right.active, MiddleModule::Recaps);
+        assert_eq!(config.modules.right.active, MiddleModule::Commits);
         assert!(config.modules.right.enabled);
 
         let mut edited = config;
