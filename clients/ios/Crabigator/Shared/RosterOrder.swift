@@ -122,8 +122,15 @@ final class RosterOrder {
                 if !rows.isEmpty { nextList.append(RosterSection(machine: machine, project: "", sessions: rows)) }
             } else {
                 let projects = Dictionary(grouping: rows, by: { $0.repo.isEmpty ? "Sessions" : $0.repo })
+                let projectOptions = BoardProjects.options(keys: Array(projects.keys), selected: [])
                 let keys = projects.keys.sorted { a, b in
-                    prefs.order == "alpha" ? a.localizedCaseInsensitiveCompare(b) == .orderedAscending : (projects[a]!.map(\.activityAt).max() ?? 0) > (projects[b]!.map(\.activityAt).max() ?? 0)
+                    if prefs.order == "alpha" {
+                        let la = BoardProjects.displayLabel(a, options: projectOptions)
+                        let lb = BoardProjects.displayLabel(b, options: projectOptions)
+                        let cmp = la.localizedCaseInsensitiveCompare(lb)
+                        return cmp == .orderedSame ? a.localizedCaseInsensitiveCompare(b) == .orderedAscending : cmp == .orderedAscending
+                    }
+                    return (projects[a]!.map(\.activityAt).max() ?? 0) > (projects[b]!.map(\.activityAt).max() ?? 0)
                 }
                 for project in keys { nextList.append(RosterSection(machine: machine, project: project, sessions: projects[project]!)) }
             }

@@ -260,6 +260,27 @@ final class CrabigatorTests: XCTestCase {
             ProjectFilterOption(key: "samuelclay/crabigator", label: "samuelclay/crabigator"),
         ])
         XCTAssertEqual(BoardProjects.chipLabel(selected: ["samuelclay/crabigator"], options: duplicate), "samuelclay/crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("samuelclay/crabigator", options: unique), "crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("samuelclay/NewsBlur", options: unique), "NewsBlur")
+        XCTAssertEqual(BoardProjects.displayLabel("notes", options: unique), "notes")
+        XCTAssertEqual(BoardProjects.displayLabel("samuelclay/crabigator", options: duplicate), "samuelclay/crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("other/crabigator", options: duplicate), "other/crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("samuelclay/NewsBlur", options: duplicate), "NewsBlur")
+        XCTAssertEqual(BoardProjects.displayLabel("example/mobile"), "mobile")
+        XCTAssertEqual(BoardProjects.displayLabel("Sessions", options: BoardProjects.options(keys: ["acme/Sessions"], selected: [])), "Sessions")
+        let mixedDup = BoardProjects.options(keys: ["crabigator", "samuelclay/crabigator", "other/crabigator"], selected: [])
+        XCTAssertEqual(BoardProjects.displayLabel("samuelclay/crabigator", options: mixedDup), "samuelclay/crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("other/crabigator", options: mixedDup), "other/crabigator")
+        XCTAssertEqual(BoardProjects.displayLabel("crabigator", options: mixedDup), "crabigator")
+
+        let order = RosterOrder()
+        var alphaPrefs = Preferences()
+        alphaPrefs.grouping = "project"
+        alphaPrefs.order = "alpha"
+        let sCrab = Session(["session_id": "sc", "repo_owner": "samuelclay", "repo_name": "crabigator", "device_name": "Studio", "active": true, "prompts_changed_at": 100])
+        let sApp = Session(["session_id": "sa", "repo_owner": "Tavus-Engineering", "repo_name": "app", "device_name": "Studio", "active": true, "prompts_changed_at": 50])
+        order.update([sCrab, sApp], prs: [], prefs: alphaPrefs, now: 200, elapsed: 10)
+        XCTAssertEqual(order.list.map(\.project), ["Tavus-Engineering/app", "samuelclay/crabigator"])
 
         var prefs = Preferences()
         XCTAssertTrue(prefs.boardProjects.isEmpty)

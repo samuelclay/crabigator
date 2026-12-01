@@ -247,6 +247,24 @@ enum BoardProjects {
         if labels.isEmpty { return "All projects" }
         return labels.count == 1 ? labels[0] : "\(labels.count) projects"
     }
+    /// Short repo or folder name for headings and rows; keeps owner/repo only when another
+    /// visible project shares the same short name.
+    static func displayLabel(_ key: String, options: [ProjectFilterOption] = []) -> String {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        let lower = clean.lowercased()
+        if let exact = options.first(where: { $0.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower }) {
+            return exact.label
+        }
+        guard clean.contains("/") else { return clean }
+        let short = shortName(clean)
+        let shortLower = short.lowercased()
+        let collides = options.contains { opt in
+            let optKey = opt.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            return optKey.lowercased() != lower && shortName(optKey).lowercased() == shortLower
+        }
+        return collides ? clean : short
+    }
 }
 
 struct Preferences: Codable, Equatable {

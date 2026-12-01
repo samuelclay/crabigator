@@ -119,6 +119,7 @@ struct BoardView: View {
     func boardContent(list: Bool, width: CGFloat, bottomInset: CGFloat) -> some View {
         let byPR = !list && model.preferences.boardGrouping == "prs"
         let now = Int(Date().timeIntervalSince1970)
+        let projectOptions = model.filterProjects(list: list, now: now)
         let filtered = sections(list, includeAge: !byPR, includeProject: !byPR)
         let sections = byPR
             ? groupBoardByPullRequest(filtered, prsBySession: model.ordering.prsBySession, now: now,
@@ -146,10 +147,10 @@ struct BoardView: View {
                                         if let age = group.age, groups.first(where: { $0.age == age })?.id == group.id {
                                             Text(age.label).boardFont(12, weight: .medium).foregroundStyle(Crab.color(age.palette)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, spacing.gap(6)).background(Crab.color(age.palette).opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
                                         }
-                                        if !group.project.isEmpty { Text(group.project).boardFont(12).foregroundStyle(Crab.yellow).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.top, spacing.gap(4)) }
+                                        if !group.project.isEmpty { Text(BoardProjects.displayLabel(group.project, options: projectOptions)).boardFont(12).foregroundStyle(Crab.yellow).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.top, spacing.gap(4)) }
                                         if list {
                                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), spacing: spacing.gap(8)) {
-                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, flowWidth: flowWidth, flowPaused: paused, order: order) }
+                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions) }
                                             }
                                         } else {
                                             ForEach(group.rows(group.pullRequests)) { row in
@@ -158,17 +159,17 @@ struct BoardView: View {
                                                 VStack(alignment: .leading, spacing: spacing.gap(4)) {
                                                     Group {
                                                         if let url = URL(string: block.pr.url), url.scheme == "https" {
-                                                            Link(destination: url) { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo) }.buttonStyle(.plain)
-                                                        } else { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo) }
+                                                            Link(destination: url) { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo, projectOptions: projectOptions) }.buttonStyle(.plain)
+                                                        } else { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo, projectOptions: projectOptions) }
                                                     }
                                                     .padding(.horizontal, 8)
                                                     // Match the session title's inset past its 38-point identity chip and 10-point gap.
                                                     .padding(.leading, wideRow ? 0 : 48)
                                                     .padding(.trailing, wideRow && flowWidth > 0 ? flowWidth + 10 : 0)
-                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, prs: [], showRepo: false) }
+                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, prs: [], showRepo: false, projectOptions: projectOptions) }
                                                 }
                                             }
-                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order) }
+                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions) }
                                         }
                                     }
                                 }
@@ -213,11 +214,11 @@ struct BoardView: View {
             }.refreshable { await model.refresh() }
         }.animation(spacingAnimation, value: model.preferences.density)
     }
-    func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil) -> some View {
+    func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil, projectOptions: [ProjectFilterOption] = []) -> some View {
         let selected = !(wide && expanded) && model.selectionID == session.id
         let shape = RoundedRectangle(cornerRadius: list ? 12 : 6)
         return Button { select(session, order) } label: {
-            SessionRow(session: session, prs: prs ?? model.ordering.prsBySession[session.id] ?? [], preferences: model.preferences, list: list, wide: full, flowWidth: flowWidth, flowPaused: flowPaused, showRepo: showRepo)
+            SessionRow(session: session, prs: prs ?? model.ordering.prsBySession[session.id] ?? [], preferences: model.preferences, list: list, wide: full, flowWidth: flowWidth, flowPaused: flowPaused, showRepo: showRepo, projectOptions: projectOptions)
                 // Rebuild the column layout when switching between full width
                 // and the sidebar, without retaining an animated wide layout.
                 .animation(spacingAnimation, value: model.preferences.density)
@@ -243,14 +244,16 @@ struct SessionRow: View {
     var flowWidth: CGFloat = 0
     var flowPaused = false
     var showRepo: Bool? = nil
+    var projectOptions: [ProjectFilterOption] = []
     @Environment(\.boardSpacing) private var spacing
     var body: some View {
         let shown = preferences.shown(list ? .listRow : .boardRow)
         let rowFlow = (flowWidth > 0 && session.active && shown.contains("flow")) ? session.flow : nil
         let reserveFlow = flowWidth > 0 && ((!list && wide) || rowFlow != nil)
-        let repo = (showRepo ?? (!list && preferences.grouping != "project"))
-            ? (prs.first(where: \.isOpenForBoard)?.repo ?? (session.repo.isEmpty ? (prs.first?.repo ?? "") : session.repo))
+        let rawRepo = (showRepo ?? (!list && preferences.grouping != "project"))
+            ? (prs.first(where: \.isOpenForBoard)?.repo ?? (session.repo.isEmpty ? (prs.first?.repo ?? session.projectKey) : session.repo))
             : ""
+        let repo = BoardProjects.displayLabel(rawRepo, options: projectOptions)
         let showMachine = !preferences.groupByComputer && !session.machine.isEmpty
         HStack(alignment: .sessionTitleCenter, spacing: 10) {
             IdentityChip(session: session)
@@ -309,8 +312,10 @@ struct SessionRow: View {
 struct PRRow: View {
     var pr: PullRequest, wide: Bool
     var showRepo = false
+    var projectOptions: [ProjectFilterOption] = []
     @Environment(\.boardSpacing) private var spacing
     var body: some View {
+        let repoLabel = showRepo ? BoardProjects.displayLabel(pr.repo, options: projectOptions) : ""
         VStack(alignment: .leading, spacing: spacing.gap(4)) {
             HStack(alignment: .top, spacing: 12) {
                 Text(verbatim: "#\(pr.number)  \(pr.title)").boardFont(13).foregroundStyle(pr.primary || pr.watched ? Crab.purple : Crab.muted).lineLimit(wide || spacing.tight ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
@@ -319,7 +324,7 @@ struct PRRow: View {
                     status.frame(width: 360)
                 }
             }
-            if showRepo && !pr.repo.isEmpty { Text(pr.repo).boardFont(11).foregroundStyle(Crab.yellow).lineLimit(1) }
+            if !repoLabel.isEmpty { Text(repoLabel).boardFont(11).foregroundStyle(Crab.yellow).lineLimit(1) }
             if !wide { status }
         }.fixedSize(horizontal: false, vertical: true)
     }
