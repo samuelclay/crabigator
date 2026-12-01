@@ -653,6 +653,109 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertGreaterThan(view.text.contentOffset.y, 0)
         XCTAssertEqual(view.text.contentOffset.y, view.text.contentSize.height - view.text.bounds.height, accuracy: 1)
     }
+    @MainActor func testScrollToBottomReachesEndWhenTextKitRefinesEstimatedHeight() async throws {
+        if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("Animation is disabled by Reduce Motion") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let rule = String(repeating: "─", count: 200)
+        let clippedTop = (0..<1000).map { _ in rule }.joined(separator: "\n") + "\n"
+        let shortLines = (0..<6000).map { "\($0)" }.joined(separator: "\n") + "\n"
+        let longHistory = clippedTop + shortLines
+        let screen = "❯ Final prompt at the very bottom\n  Final response line 1\n  Final response line 2\n  Final response line 3\n"
+
+        var pinned = true
+        let terminal = TerminalViewport(history: longHistory, screen: screen, preferences: Preferences(),
+                                        pinned: Binding(get: { pinned }, set: { pinned = $0 }))
+        let coordinator = terminal.makeCoordinator()
+        let view = TerminalScrollView(frame: window.bounds)
+        view.text.isEditable = false
+        view.text.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 16, right: 12)
+        view.text.delegate = coordinator
+        view.delegate = coordinator
+        controller.view.addSubview(view)
+        coordinator.view = view
+        coordinator.update()
+        for _ in 0..<200 where coordinator.appliedRevision != coordinator.revision {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(coordinator.appliedRevision, coordinator.revision)
+        try await Task.sleep(for: .milliseconds(200))
+        view.layoutIfNeeded()
+        view.text.layoutIfNeeded()
+        XCTAssertEqual(view.text.contentOffset.y, view.bottomOffset.y, accuracy: 2)
+
+        // Unpin, jump to top, and tap the floating bottom button.
+        pinned = false
+        coordinator.update()
+        view.text.setContentOffset(.zero, animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+
+        coordinator.jumpToBottom()
+        for _ in 0..<100 where view.isAnimatingScroll {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        view.layoutIfNeeded()
+        view.text.layoutIfNeeded()
+        XCTAssertEqual(view.text.contentOffset.y, view.bottomOffset.y, accuracy: 2)
+
+        // Shrinking the terminal height while pinned keeps the bottom visible.
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 420)
+        view.layoutIfNeeded()
+        view.text.layoutIfNeeded()
+        XCTAssertEqual(view.text.contentOffset.y, view.bottomOffset.y, accuracy: 2)
+    }
+
+    @MainActor func testSessionDetailButtonsReachBottomFromTopAndMiddle() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let model = SessionModel()
+        let stream = SessionStream()
+        let session = Session(["session_id": "repro-session", "title": "Repro", "device_name": "Mac", "state": "complete", "active": true])
+        stream.selected = session
+        let rule = String(repeating: "─", count: 160)
+        let topAndMiddle = (0..<1200).map { _ in rule }.joined(separator: "\n") + "\n"
+        let bottomWrapped = (0..<400).map {
+            "  \($0). " + Array(repeating: "wrapped prose words across many lines", count: 18).joined(separator: " ")
+        }.joined(separator: "\n") + "\n"
+        stream.history = topAndMiddle + bottomWrapped
+        stream.screen = "❯ Final prompt\n  Done.\n"
+        stream.historyLoaded = true
+        stream.screenLoaded = true
+
+        let hosting = UIHostingController(rootView: SessionDetail(model: model, stream: stream, wide: false, active: true, close: {}))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        try await Task.sleep(for: .milliseconds(600))
+        func findTerminal(_ root: UIView) -> TerminalScrollView? {
+            if let t = root as? TerminalScrollView { return t }
+            for sub in root.subviews { if let found = findTerminal(sub) { return found } }
+            return nil
+        }
+        let terminal = try XCTUnwrap(findTerminal(hosting.view))
+        let text = terminal.text
+        XCTAssertEqual(text.contentOffset.y, terminal.bottomOffset.y, accuracy: 2)
+
+        // Scroll to the middle, then tap the floating bottom button.
+        text.setContentOffset(CGPoint(x: 0, y: text.contentSize.height * 0.4), animated: false)
+        (text.delegate as? UIScrollViewDelegate)?.scrollViewWillBeginDragging?(text)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(terminal.bottomButton.isHidden)
+
+        terminal.bottomButton.sendActions(for: .touchUpInside)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(text.contentOffset.y, terminal.bottomOffset.y, accuracy: 2)
+        XCTAssertTrue(terminal.follow)
+    }
     func testAddingBoardTextSizePreservesSavedTerminalSettings() throws {
         let legacy = Data(#"{"fontSize":19,"lineSpacing":170,"columns":2,"terminalHeight":350,"wrap":false,"widgets":true,"sidebarRight":true,"showEnded":true,"grouping":"project","order":"alpha","density":"compact","hidden":["tools"]}"#.utf8)
         var prefs = try JSONDecoder().decode(Preferences.self, from: legacy)

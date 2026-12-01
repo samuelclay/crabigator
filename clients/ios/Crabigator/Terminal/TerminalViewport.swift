@@ -89,6 +89,7 @@ struct TerminalViewport: UIViewRepresentable {
             guard let view else { return }
             if parent.pinned && !wasPinned {
                 view.cancelScrollAnimation()
+                view.stopDecelerating()
                 view.animateNextFollow = true
             }
             if !parent.pinned {
@@ -158,6 +159,7 @@ struct TerminalViewport: UIViewRepresentable {
                     self.appliedHistory = history; self.appliedStyle = prefs; self.appliedRevision = revision
                     if selection.location <= result.length { text.selectedRange = NSRange(location: selection.location, length: min(selection.length, result.length - selection.location)) }
                     view.setNeedsLayout(); view.layoutIfNeeded()
+                    text.layoutIfNeeded()
                     if self.parent.pinned { view.followBottom() }
                     else if text.contentOffset != offset { text.setContentOffset(offset, animated: false) }
                     self.applyingFrame = false
@@ -240,6 +242,7 @@ struct TerminalViewport: UIViewRepresentable {
             view.follow = true
             wasPinned = true
             view.cancelScrollAnimation()
+            view.stopDecelerating()
             view.animateNextFollow = true
             view.followBottom()
             updatePills()
@@ -280,7 +283,9 @@ struct TerminalViewport: UIViewRepresentable {
         }
         func repin(_ scrollView: UIScrollView) {
             guard scrollView === view?.text else { return }
-            if scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 12 { parent.pinned = true; view?.follow = true }
+            if scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 12 {
+                wasPinned = true; parent.pinned = true; view?.follow = true
+            }
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view else { return false }
@@ -293,8 +298,16 @@ struct TerminalViewport: UIViewRepresentable {
         }
     }
 }
+final class TerminalTextView: UITextView {
+    var onLayout: (() -> Void)?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?()
+    }
+}
+
 final class TerminalScrollView: UIScrollView {
-    let text = UITextView(usingTextLayoutManager: true)
+    let text = TerminalTextView(usingTextLayoutManager: true)
     let previous = TerminalScrollView.promptButton(), nextPrompt = TerminalScrollView.promptButton()
     let bottomButton: UIButton = {
         let button = promptButton()
@@ -333,19 +346,31 @@ final class TerminalScrollView: UIScrollView {
     var follow = true
     var animateNextFollow = false
     private var displayLink: CADisplayLink?
+    private var lastTextSize = CGSize.zero
     private var startOffset = CGPoint.zero, endOffset = CGPoint.zero
     private var startTime: CFTimeInterval = 0
     var onScrollAnimationEnd: (() -> Void)?
     var isAnimatingScroll: Bool { displayLink != nil }
     var isUserScrolling: Bool { isDragging || isDecelerating || text.isDragging || text.isDecelerating }
-    override init(frame: CGRect) { super.init(frame: frame); addSubview(text); addSubview(previous); addSubview(nextPrompt); addSubview(bottomButton); alwaysBounceHorizontal = false; showsVerticalScrollIndicator = false }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(text); addSubview(previous); addSubview(nextPrompt); addSubview(bottomButton)
+        alwaysBounceHorizontal = false; showsVerticalScrollIndicator = false
+        text.onLayout = { [weak self] in self?.keepFollowingBottom() }
+    }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layoutSubviews() {
         super.layoutSubviews()
         let width = max(bounds.width, documentWidth)
         let frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+        let resized = lastTextSize != frame.size
         if text.frame != frame { text.frame = frame }
         if contentSize != frame.size { contentSize = frame.size }
+        lastTextSize = frame.size
+        if resized {
+            text.layoutIfNeeded()
+            keepFollowingBottom()
+        }
         bottomButton.frame = CGRect(x: bounds.maxX - 50, y: bounds.maxY - 50, width: 44, height: 44)
         for button in [previous, nextPrompt] where !button.isHidden {
             let size = button.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 48))
@@ -356,9 +381,23 @@ final class TerminalScrollView: UIScrollView {
                                   width: width, height: height)
         }
     }
+    var bottomOffset: CGPoint {
+        CGPoint(x: 0, y: max(-text.adjustedContentInset.top, text.contentSize.height - text.bounds.height + text.adjustedContentInset.bottom))
+    }
+    func stopDecelerating() {
+        if isDecelerating { setContentOffset(contentOffset, animated: false) }
+        if text.isDecelerating { text.setContentOffset(text.contentOffset, animated: false) }
+    }
+    private func keepFollowingBottom() {
+        guard follow, !isUserScrolling, !isAnimatingScroll, !animateNextFollow, bounds.height > 0 else { return }
+        let offset = bottomOffset
+        if abs(text.contentOffset.y - offset.y) > 0.5 || abs(text.contentOffset.x - offset.x) > 0.5 {
+            text.setContentOffset(offset, animated: false)
+        }
+    }
     func followBottom() {
         guard !isUserScrolling, !isAnimatingScroll else { return }
-        let offset = CGPoint(x: 0, y: max(-text.adjustedContentInset.top, text.contentSize.height - text.bounds.height + text.adjustedContentInset.bottom))
+        let offset = bottomOffset
         let animate = animateNextFollow
         animateNextFollow = false
         scroll(to: offset, animated: animate)
@@ -385,6 +424,9 @@ final class TerminalScrollView: UIScrollView {
         let progress = min(1, max(0, (link.targetTimestamp - startTime) / 0.35))
         let remaining = 1 - progress
         let eased = 1 - remaining * remaining * remaining
+        // TextKit 2 refines its estimated content height as distant lines enter
+        // layout during the scroll, so keep aiming at the live bottom.
+        if follow { endOffset = bottomOffset }
         text.setContentOffset(CGPoint(x: startOffset.x + (endOffset.x - startOffset.x) * eased,
                                       y: startOffset.y + (endOffset.y - startOffset.y) * eased), animated: false)
         if progress == 1 {
