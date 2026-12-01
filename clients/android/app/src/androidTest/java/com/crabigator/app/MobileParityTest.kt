@@ -23,7 +23,7 @@ class MobileParityTest {
     @get:Rule val compose = createComposeRule()
 
     private val panelAnchor = androidx.compose.ui.geometry.Rect(0f, 0f, 800f, 0f)
-    private fun studioSession() = Session.parse(JSONObject("""{"id":"settings-test","title":"Test session","active":true,"device_name":"Studio","cwd":"/tmp/project"}"""))
+    private fun studioSession() = Session.parse(JSONObject("""{"id":"settings-test","title":"Test session","active":true,"device_name":"Studio","cwd":"/tmp/project","prompts_changed_at":${System.currentTimeMillis() / 1000}}"""))
 
     @Test fun viewPanelSavesFiltersGroupingAndEachBoardsOwnRowSet() {
         val context = ApplicationProvider.getApplicationContext<Application>()
@@ -39,10 +39,15 @@ class MobileParityTest {
             compose.onNodeWithText("24h").assertIsSelected()
             compose.onNodeWithText("1h").performClick().assertIsSelected()
             compose.runOnIdle { assertEquals(1, stored().boardAgeHours) }
-            compose.onNodeWithText("Ended sessions").assertIsOff().performClick().assertIsOn()
-            compose.runOnIdle { assertTrue(stored().showEnded) }
+            compose.onNodeWithText("All projects").assertIsOn()
+            compose.onNodeWithText("project").performClick().assertIsOn()
+            compose.runOnIdle { assertEquals(setOf("project"), stored().boardProjects) }
+            compose.onNodeWithText("All projects").performClick().assertIsOn()
+            compose.runOnIdle { assertEquals(emptySet<String>(), stored().boardProjects) }
             compose.onNodeWithText("Studio").performClick().assertIsSelected()
             compose.runOnIdle { assertEquals("Studio", stored().boardComputer) }
+            compose.onNodeWithText("Ended sessions").performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle { assertTrue(stored().showEnded) }
             // One picker reads and writes group-by-computer and project grouping together.
             compose.onNodeWithText("Computer").assertIsSelected()
             compose.onNodeWithText("Sort projects").assertDoesNotExist()
@@ -119,19 +124,25 @@ class MobileParityTest {
             compose.onNode(hasText("Watch PR") and hasClickAction()).assertIsEnabled()
             compose.onNodeWithText("Done").performClick()
             // Each chip names its filter's value and changes the saved preference.
+            compose.onNodeWithText("Live").assertDoesNotExist()
             compose.onNodeWithText("24h").performClick()
             compose.onNodeWithText("Last hour").performClick()
             compose.onNodeWithText("1h").assertExists()
-            compose.onNodeWithText("Live").performClick()
-            compose.onNodeWithText("Live and ended").performClick()
-            compose.onNodeWithText("Live + ended").assertExists()
+            compose.onNodeWithText("All projects").performClick()
+            compose.onNodeWithText("project").performClick()
+            compose.runOnIdle { assertEquals(setOf("project"), PreferenceStore(context).load().boardProjects) }
+            // The multi-select menu stays open after toggling a project; All projects clears and closes it.
+            compose.onNodeWithText("All projects").performClick()
+            compose.runOnIdle { assertEquals(emptySet<String>(), PreferenceStore(context).load().boardProjects) }
             compose.onNodeWithText("All computers").performClick()
             compose.onNodeWithText("Studio").performClick()
-            compose.runOnIdle { assertEquals(Triple(1, true, "Studio"), PreferenceStore(context).load().let { Triple(it.boardAgeHours, it.showEnded, it.boardComputer) }) }
-            // View opens the panel for the mode on screen, and shows the same filters.
+            compose.runOnIdle { assertEquals(1 to "Studio", PreferenceStore(context).load().let { it.boardAgeHours to it.boardComputer }) }
+            // View opens the panel for the mode on screen, and shows the same filters plus Ended sessions.
             compose.onNodeWithText("View").performClick()
             compose.onNodeWithText("View List").assertExists()
             compose.onNodeWithText("1h").assertIsSelected()
+            compose.onNodeWithText("Ended sessions").performScrollTo().assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle { assertTrue(PreferenceStore(context).load().showEnded) }
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("PR board").performClick()
             compose.onNodeWithText("View").performClick()

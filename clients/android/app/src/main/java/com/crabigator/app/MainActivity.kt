@@ -259,7 +259,7 @@ class MainActivity : ComponentActivity() {
     val layout = remember(roster, pullRequests, machines, minute, prefs.grouping, prefs.order, prefs.groupByComputer) {
         ordering.update(roster, pullRequests, machines, now.value, android.os.SystemClock.elapsedRealtime() / 1000, prefs.grouping, prefs.order, prefs.groupByComputer)
     }
-    val visible = remember(layout, all, query, prefs.boardAgeHours, prefs.boardComputer, prefs.boardGrouping, minute) { layout.filtered(all, query, prefs, now.value) }
+    val visible = remember(layout, all, query, prefs.boardAgeHours, prefs.boardProjects, prefs.boardComputer, prefs.boardGrouping, minute) { layout.filtered(all, query, prefs, now.value) }
     fun select(session: Session, order: List<Session>) {
         val direction = if (order.indexOfFirst { it.id == session.id } < order.indexOfFirst { it.id == selectedId }) -1 else 1
         model.select(session, direction)
@@ -271,6 +271,9 @@ class MainActivity : ComponentActivity() {
     // A full-width tablet board floats its toolbar in the middle of the filter bar's row. Search gives the toolbar a row of its own.
     val shareRow = floating && !searching
     val headerSpace by animateDpAsState(if (shareRow) 0.dp else 60.dp, tween(360), label = "Board header space")
+    val projects = remember(roster, pullRequests, prefs.boardAgeHours, prefs.showEnded, prefs.boardComputer, prefs.boardProjects, list, minute) {
+        BoardFilters.projects(roster, pullRequests, prefs, list, now.value)
+    }
     val computers = remember(roster, prefs.boardComputer) { BoardFilters.computers(roster, prefs.boardComputer) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val floatingWidth = if (expanded != null && selectedId != null) 328.dp else 276.dp
@@ -278,7 +281,7 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize()) {
             Spacer(Modifier.height(headerSpace))
             if (searching) OutlinedTextField(query, { query = it }, placeholder = { Text("Search") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-            BoardFilterBar(prefs, computers, model::style, viewOpen, Modifier.padding(top = if (shareRow) 4.dp else if (searching) 8.dp else 0.dp, bottom = 8.dp), centerGap = if (shareRow) floatingWidth + 12.dp else 0.dp, view = view)
+            BoardFilterBar(prefs, projects, computers, model::style, viewOpen, Modifier.padding(top = if (shareRow) 4.dp else if (searching) 8.dp else 0.dp, bottom = 8.dp), centerGap = if (shareRow) floatingWidth + 12.dp else 0.dp, view = view)
             CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * prefs.boardFontSize / 14f), LocalBoardSpacing provides spacing) {
                 if (roster.isEmpty() && pullRequests.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     RosterPlaceholder(rosterStatus, model::retryRoster) { EmptyPairing(model) }
@@ -288,6 +291,9 @@ class MainActivity : ComponentActivity() {
                     val groups = visible.list
                     val order = remember(groups) { groups.flatMap { it.sessions } }
                     val counts = remember(groups) { groups.groupBy { it.machine }.mapValues { (_, sections) -> sections.sumOf { it.sessions.size } } }
+                    if (groups.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No sessions match your filters", color = Muted)
+                    }
                     LazyVerticalGrid(columns = GridCells.Fixed(count), state = gridState, contentPadding = PaddingValues(12.dp, 6.dp, 12.dp, 88.dp), verticalArrangement = Arrangement.spacedBy(spacing.gap(8)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         groups.forEachIndexed { index, group ->
                             if (prefs.groupByComputer && (index == 0 || groups[index - 1].machine != group.machine)) stickyHeader(key = "machine-${group.machine}", contentType = "machine") { headerIndex ->

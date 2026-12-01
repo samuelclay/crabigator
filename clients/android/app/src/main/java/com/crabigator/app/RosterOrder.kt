@@ -43,17 +43,23 @@ internal class RosterOrder {
 internal data class RosterLayout(val list: List<SessionListGroup>, val board: List<BoardMachine>, val watched: List<PullRequest>) {
     fun filtered(showEnded: Boolean, query: String, prefs: UiPreferences = UiPreferences(boardAgeHours = 0), now: Long = System.currentTimeMillis() / 1000): RosterLayout {
         val activity = board.flatMap { it.sessions }.associate { it.session.id to it.activity }
-        fun visible(session: Session, includeAge: Boolean = true) = (showEnded || session.active) &&
+        fun visible(session: Session, includeAge: Boolean = true, includeProject: Boolean = true) = (showEnded || session.active) &&
             (prefs.boardComputer.isBlank() || prefs.boardComputer == session.machineGroup) &&
+            (!includeProject || prefs.includesProject(session.projectKey)) &&
             (!includeAge || prefs.includesActivity(activity[session.id] ?: session.stats.promptAt, now))
         fun matches(session: Session) = "${session.title} ${session.repo} ${session.branch} ${session.machine}".contains(query, true)
         fun matches(pr: PullRequest) = "${pr.title} ${pr.repo} ${pr.number}".contains(query, true)
+        val byPr = prefs.boardGrouping == "prs"
         return RosterLayout(
             list.map { it.copy(sessions = it.sessions.filter { session -> visible(session) && matches(session) }) }.filter { it.sessions.isNotEmpty() },
             board.map { machine -> machine.copy(bands = machine.bands.map { band -> band.copy(repositories = band.repositories.map { repo ->
-                repo.copy(sessions = repo.sessions.filter { visible(it.session, prefs.boardGrouping != "prs") && (matches(it.session) || it.prs.any(::matches)) })
+                repo.copy(sessions = repo.sessions.filter {
+                    val openPrs = it.prs.filter { pr -> pr.visibleOnBoard(it.session.id) }
+                    val inProject = byPr || prefs.includesProject(it.session.projectKey) || openPrs.any { pr -> prefs.includesProject(pr.projectKey) }
+                    visible(it.session, includeAge = !byPr, includeProject = false) && inProject && (matches(it.session) || openPrs.any(::matches))
+                })
             }.filter { it.sessions.isNotEmpty() }) }.filter { it.repositories.isNotEmpty() }) }.filter { it.bands.isNotEmpty() },
-            watched.filter { matches(it) && prefs.includesActivity(maxOf(it.updatedAt, it.closedAt, it.lastMentionedAt), now) },
+            watched.filter { it.isOpenForBoard && matches(it) && prefs.includesProject(it.projectKey) && prefs.includesActivity(maxOf(it.updatedAt, it.closedAt, it.lastMentionedAt), now) },
         )
     }
 }

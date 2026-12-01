@@ -46,7 +46,18 @@ data class UiPreferences(
     val listRow: Set<String>? = null,
     val boardRow: Set<String>? = null,
     val sessionStats: Set<String>? = null,
+    val boardProjects: Set<String> = emptySet(),
 ) {
+    fun isProjectSelected(key: String): Boolean = boardProjects.any { BoardFilters.projectKeyMatches(key, it) }
+    fun includesProject(key: String): Boolean = boardProjects.isEmpty() || boardProjects.any { BoardFilters.projectKeyMatches(key, it) }
+    fun toggleProject(key: String): UiPreferences {
+        val clean = key.trim()
+        if (clean.isEmpty()) return this
+        val exists = boardProjects.any { BoardFilters.projectKeyMatches(clean, it) }
+        val next = if (exists) boardProjects.filterNot { BoardFilters.projectKeyMatches(clean, it) }.toSet() else boardProjects + clean
+        return copy(boardProjects = next)
+    }
+    fun clearProjects(): UiPreferences = if (boardProjects.isEmpty()) this else copy(boardProjects = emptySet())
     fun includesActivity(timestamp: Long, now: Long): Boolean =
         boardAgeHours == 0 || BoardAge.fromSeconds((now - timestamp).coerceAtLeast(0)) <=
             if (boardAgeHours == 24) BoardAge.Day else BoardAge.fromSeconds(boardAgeHours * 3600L - 1)
@@ -119,6 +130,7 @@ internal fun preferencesFromJson(j: JSONObject): UiPreferences {
         j.optBoolean("groupByComputer", true),
         strings("shown") ?: emptySet(),
         strings("listRow"), strings("boardRow"), strings("sessionStats"),
+        BoardFilters.normalizeProjects(strings("boardProjects").orEmpty()).toSet(),
     )
 }
 internal fun UiPreferences.toJson(): JSONObject {
@@ -127,6 +139,7 @@ internal fun UiPreferences.toJson(): JSONObject {
         .put("columns", p.columns).put("terminalHeight", p.terminalHeight)
         .put("modulesExpanded", p.widgets).put("grouping", p.grouping).put("order", p.order).put("density", p.density)
         .put("boardAgeHours", p.boardAgeHours).put("boardComputer", p.boardComputer)
+        .put("boardProjects", org.json.JSONArray(BoardFilters.normalizeProjects(p.boardProjects)))
         .put("boardRecaps", p.boardRecaps).put("boardGrouping", p.boardGrouping).put("groupByComputer", p.groupByComputer)
         .put("showEnded", p.showEnded).put("sidebarRight", p.sidebarRight).put("hidden", org.json.JSONArray(p.hidden.toList())).put("shown", org.json.JSONArray(p.shown.toList()))
     // Each set is written only once it has been changed; until then it follows the older choices.

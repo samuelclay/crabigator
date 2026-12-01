@@ -18,7 +18,7 @@ internal enum class BoardAge(val label: String, val palette: Int) {
 }
 
 internal data class BoardSession(val session: Session, val prs: List<PullRequest>, val activity: Long) {
-    val repo get() = prs.firstOrNull()?.repo ?: session.repo.ifBlank { "Sessions" }
+    val repo get() = prs.firstOrNull { it.isOpenForBoard }?.repo ?: session.repo.ifBlank { prs.firstOrNull()?.repo ?: "Sessions" }
 }
 internal data class BoardPRGroup(val pr: PullRequest, val sessions: List<BoardSession>) {
     val activity: Long get() {
@@ -54,7 +54,7 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
     val rows = (roster + prs.flatMap { it.sessions }).distinctBy { it.id }.filter { showEnded || it.active }.mapNotNull { session ->
         val local = bySession[session.id].orEmpty().distinctBy { it.key }.sortedWith(prOrder)
         if (!("${session.title} ${session.repo} ${session.branch} ${session.machine}".contains(query, true) ||
-                local.any { "${it.title} ${it.repo} ${it.number}".contains(query, true) })) return@mapNotNull null
+                local.any { it.visibleOnBoard(session.id) && "${it.title} ${it.repo} ${it.number}".contains(query, true) })) return@mapNotNull null
         val working = session.active && session.state in listOf("thinking", "question", "permission")
         val activity = if (working) now else session.stats.promptAt.takeIf { it > 0 }
             ?: local.maxOfOrNull { maxOf(it.updatedAt, it.closedAt, it.lastMentionedAt) } ?: 0
@@ -75,11 +75,12 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
 
 /** Each primary PR appears once per computer, with every visible touching session beneath it. */
 internal fun groupBoardByPullRequest(machines: List<BoardMachine>, now: Long,
+    includesProject: (String) -> Boolean = { true },
     includesActivity: (Long) -> Boolean = { true }): List<BoardMachine> = machines.mapNotNull { machine ->
     val groups = linkedMapOf<String, BoardPRGroup>()
     val represented = mutableSetOf<String>()
     machine.sessions.forEach { entry ->
-        entry.prs.filter { (it.primary || it.watched) && it.visibleOnBoard(entry.session.id) }.forEach { pr ->
+        entry.prs.filter { (it.primary || it.watched) && it.visibleOnBoard(entry.session.id) && includesProject(it.projectKey) }.forEach { pr ->
             represented.add(entry.session.id)
             val previous = groups[pr.key]
             groups[pr.key] = BoardPRGroup(pr, previous?.sessions.orEmpty() + entry)
@@ -87,7 +88,7 @@ internal fun groupBoardByPullRequest(machines: List<BoardMachine>, now: Long,
     }
     val bands = BoardAge.entries.mapNotNull { age ->
         val loose = machine.bands.firstOrNull { it.age == age }?.repositories.orEmpty()
-            .map { it.copy(sessions = it.sessions.filter { entry -> entry.session.id !in represented && includesActivity(entry.activity) }) }
+            .map { it.copy(sessions = it.sessions.filter { entry -> entry.session.id !in represented && includesProject(entry.session.projectKey) && includesActivity(entry.activity) }) }
         val requests = groups.values.filter { includesActivity(it.activity) && BoardAge.fromSeconds((now - it.activity).coerceAtLeast(0)) == age }.groupBy { it.pr.repo }
         val repos = (loose.map { it.repo } + requests.keys).distinct().mapNotNull { repo ->
             val sessions = loose.firstOrNull { it.repo == repo }?.sessions.orEmpty()

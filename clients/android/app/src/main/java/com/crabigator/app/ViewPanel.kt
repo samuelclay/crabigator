@@ -71,11 +71,19 @@ private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", 
     val state by model.state.collectAsStateWithLifecycle()
     val update = model::style
     val computers = remember(state.sessions, p.boardComputer) { BoardFilters.computers(state.sessions, p.boardComputer) }
+    val projects = remember(state.sessions, state.prs, p.boardAgeHours, p.showEnded, p.boardComputer, p.boardProjects, list) {
+        BoardFilters.projects(state.sessions, state.prs, p, list, System.currentTimeMillis() / 1000)
+    }
     ViewSection("Which sessions") {
         TimeRuler(p.boardAgeHours) { hours -> update { it.copy(boardAgeHours = hours) } }
-        SwitchRow("Ended sessions", p.showEnded) { update { it.copy(showEnded = !it.showEnded) } }
+        FieldLabel("Projects")
+        ToggleChips(
+            listOf("" to "All projects") + projects.map { it.key to it.label },
+            if (p.boardProjects.isEmpty()) setOf("") else projects.filter { p.isProjectSelected(it.key) }.map { it.key }.toSet(),
+        ) { key -> update { if (key.isEmpty()) it.clearProjects() else it.toggleProject(key) } }
         Segments(listOf("All computers") + computers, computers.indexOf(p.boardComputer) + 1, colors = listOf(null) + computers.map(CrabColors::computer), perRow = 3, fontSize = 13) { n -> update { it.copy(boardComputer = if (n == 0) "" else computers[n - 1]) } }
-        Caption("The same three filters as the chips above. Change them in either place.")
+        SwitchRow("Ended sessions", p.showEnded) { update { it.copy(showEnded = !it.showEnded) } }
+        Caption("Time, projects and computer match the chips above. Change them in either place.")
     }
     ViewSection("Group by") {
         // The PR board's rows are already in time bands and repositories, so it offers no project choice.

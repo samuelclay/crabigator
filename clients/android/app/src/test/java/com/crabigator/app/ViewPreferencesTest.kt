@@ -130,9 +130,75 @@ class ViewPreferencesTest {
         assertEquals(listOf("1h", "3h", "6h", "9h", "12h", "24h", "All"), BoardFilters.hours.map(BoardFilters::short))
         assertEquals(listOf("Last hour", "Last 3 hours", "Last 6 hours", "Last 9 hours", "Last 12 hours", "Last 24 hours", "All ages"), BoardFilters.hours.map(BoardFilters::long))
         assertEquals(listOf(51, 45, 39, 33, 27, 25, 245).map(TerminalText::palette), BoardFilters.hours.map(BoardFilters::color))
-        assertEquals("Live", BoardFilters.sessions(false)); assertEquals("Live + ended", BoardFilters.sessions(true))
         fun session(machine: String) = Session.parse(JSONObject().put("id", machine).put("device_name", machine))
         assertEquals(listOf("Book", "Gone", "Studio"), BoardFilters.computers(listOf(session("Studio"), session("Book"), session("Studio")), "Gone"))
+    }
+
+    @Test fun projectFilterUsesShortNamesDisambiguatesAndMatchesMultipleProjects() {
+        fun session(id: String, owner: String = "", repo: String = "", cwd: String = "") = Session.parse(
+            JSONObject().put("session_id", id).put("repo_owner", owner).put("repo_name", repo).put("cwd", cwd).put("device_name", "Studio").put("prompts_changed_at", 9_940)
+        )
+        val crab = session("a", "samuelclay", "crabigator", "/p/crabigator")
+        val news = session("b", "samuelclay", "NewsBlur", "/p/NewsBlur")
+        val folder = session("c", cwd = "/tmp/notes/")
+        assertEquals("notes", folder.projectKey)
+
+        val unique = BoardFilters.projects(listOf(crab, news, folder), emptyList(), UiPreferences(boardAgeHours = 24), true, 10_000)
+        assertEquals(listOf(
+            BoardFilters.ProjectOption("samuelclay/crabigator", "crabigator"),
+            BoardFilters.ProjectOption("samuelclay/NewsBlur", "NewsBlur"),
+            BoardFilters.ProjectOption("notes", "notes"),
+        ), unique)
+        assertEquals("All projects", BoardFilters.projectLabel(emptySet(), unique))
+        assertEquals("crabigator", BoardFilters.projectLabel(setOf("samuelclay/crabigator"), unique))
+        assertEquals("2 projects", BoardFilters.projectLabel(setOf("samuelclay/crabigator", "notes"), unique))
+
+        val otherCrab = PullRequest.parse(JSONObject("""{"owner":"other","repo":"crabigator","number":4,"pr":{"title":"Dup","state":"OPEN","watched":true,"updated_at":10000000}}"""))
+        val duplicate = BoardFilters.projects(listOf(crab, news), listOf(otherCrab), UiPreferences(boardAgeHours = 24, boardProjects = setOf("offline/app")), false, 10_000)
+        assertEquals(listOf(
+            BoardFilters.ProjectOption("offline/app", "app"),
+            BoardFilters.ProjectOption("samuelclay/NewsBlur", "NewsBlur"),
+            BoardFilters.ProjectOption("other/crabigator", "other/crabigator"),
+            BoardFilters.ProjectOption("samuelclay/crabigator", "samuelclay/crabigator"),
+        ), duplicate)
+        assertEquals("samuelclay/crabigator", BoardFilters.projectLabel(setOf("samuelclay/crabigator"), duplicate))
+
+        // Bare repo names fold into their unique owner/repo, and ended/old sessions stay out of the menu.
+        val bareNews = session("d", repo = "newsblur", cwd = "/p/newsblur")
+        val oldEnded = Session.parse(JSONObject("""{"session_id":"old","cwd":"/Users/sclay","device_name":"Studio","active":false,"prompts_changed_at":100}"""))
+        val deduped = BoardFilters.projects(listOf(bareNews, news, oldEnded), emptyList(), UiPreferences(boardAgeHours = 24, showEnded = false), true, 10_000)
+        assertEquals(listOf(BoardFilters.ProjectOption("samuelclay/NewsBlur", "NewsBlur")), deduped)
+        assertEquals("NewsBlur", BoardFilters.projectLabel(setOf("newsblur", "samuelclay/NewsBlur"), deduped))
+        assertTrue(UiPreferences(boardProjects = setOf("samuelclay/NewsBlur")).includesProject("newsblur"))
+        assertFalse(UiPreferences(boardProjects = setOf("samuelclay/NewsBlur")).includesProject("other/NewsBlur"))
+
+        var prefs = UiPreferences()
+        assertTrue(prefs.boardProjects.isEmpty())
+        assertTrue(prefs.includesProject("samuelclay/crabigator"))
+        prefs = prefs.toggleProject("samuelclay/crabigator").toggleProject("notes")
+        assertEquals(setOf("samuelclay/crabigator", "notes"), prefs.boardProjects)
+        assertTrue(prefs.includesProject("SAMUELCLAY/CRABIGATOR"))
+        assertFalse(prefs.includesProject("samuelclay/NewsBlur"))
+        val reloaded = preferencesFromJson(JSONObject(prefs.toJson().toString()))
+        assertEquals(prefs.boardProjects, reloaded.boardProjects)
+        prefs = prefs.toggleProject("SAMUELCLAY/CRABIGATOR")
+        assertEquals(setOf("notes"), prefs.boardProjects)
+        prefs = prefs.clearProjects()
+        assertTrue(prefs.boardProjects.isEmpty())
+
+        val prA = PullRequest.parse(JSONObject("""{"owner":"samuelclay","repo":"crabigator","number":1,"sessions":[{"session_id":"a","repo_owner":"samuelclay","repo_name":"crabigator","device_name":"Studio","prompts_changed_at":9940}],"pr":{"title":"PR A","state":"OPEN","primary":true,"updated_at":10000000}}"""))
+        val prB = PullRequest.parse(JSONObject("""{"owner":"samuelclay","repo":"NewsBlur","number":2,"sessions":[{"session_id":"a","repo_owner":"samuelclay","repo_name":"crabigator","device_name":"Studio","prompts_changed_at":9940},{"session_id":"b","repo_owner":"samuelclay","repo_name":"NewsBlur","device_name":"Studio","prompts_changed_at":9940}],"pr":{"title":"PR B","state":"OPEN","primary":true,"updated_at":10000000}}"""))
+        val watched = PullRequest.parse(JSONObject("""{"owner":"samuelclay","repo":"crabigator","number":9,"pr":{"title":"Watch","state":"OPEN","watched":true,"updated_at":10000000}}"""))
+        val otherWatch = PullRequest.parse(JSONObject("""{"owner":"samuelclay","repo":"NewsBlur","number":10,"pr":{"title":"Other","state":"OPEN","watched":true,"updated_at":10000000}}"""))
+        val layout = RosterOrder().update(listOf(crab, news, folder), listOf(prA, prB, watched, otherWatch), listOf("Studio"), 10_000, 10, "all", "recent", true)
+        val filtered = layout.filtered(true, "", UiPreferences(boardAgeHours = 24, boardProjects = setOf("samuelclay/crabigator", "notes")), 10_000)
+        assertEquals(listOf("a", "c"), filtered.list.flatMap { it.sessions }.map { it.id })
+        assertEquals(listOf("samuelclay/crabigator#9"), filtered.watched.map { it.key })
+
+        val prFiltered = layout.filtered(true, "", UiPreferences(boardAgeHours = 24, boardGrouping = "prs", boardProjects = setOf("samuelclay/crabigator")), 10_000)
+        val grouped = groupBoardByPullRequest(prFiltered.board, 10_000, { it.equals("samuelclay/crabigator", ignoreCase = true) }) { true }
+        assertEquals(listOf("samuelclay/crabigator#1"), grouped.flatMap { it.bands }.flatMap { it.repositories }.flatMap { it.pullRequests }.map { it.pr.key })
+        assertTrue(grouped.flatMap { it.bands }.flatMap { it.repositories }.flatMap { it.sessions }.isEmpty())
     }
 
     @Test fun boardSessionsCarryContextAndUncommittedWork() {

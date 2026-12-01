@@ -10,16 +10,24 @@ class PrBoardGroupsTest {
         Session.parse(JSONObject().put("id", id).put("device_name", machine).put("repo_name", repo)
             .put("prompts_changed_at", now - age).put("state", state))
 
-    @Test fun mergedSecondaryPrsHideOnlyForTheirSecondarySession() {
+    @Test fun mergedAndClosedPrsHideFromThePrBoard() {
         val merged = PullRequest.parse(JSONObject("""{"owner":"owner","repo":"repo","number":1,
             "pr":{"state":"MERGED","primary":true},
             "sessions":[{"session_id":"owner","pr_primary":true}],
             "touching":[{"session_id":"reader","pr_primary":false}]}"""))
-        assertTrue(merged.visibleOnBoard("owner"))
+        assertFalse(merged.visibleOnBoard("owner"))
         assertFalse(merged.visibleOnBoard("reader"))
+        assertFalse(merged.isOpenForBoard)
+        assertFalse(merged.copy(state = "CLOSED").visibleOnBoard("owner"))
+        assertFalse(merged.copy(watched = true).visibleOnBoard("reader"))
+        assertTrue(merged.copy(state = "OPEN").visibleOnBoard("owner"))
         assertTrue(merged.copy(state = "OPEN").visibleOnBoard("reader"))
-        assertTrue(merged.copy(watched = true).visibleOnBoard("reader"))
-        assertFalse(merged.copy(primary = false, primaryBySession = emptyMap()).visibleOnBoard("reader"))
+        val a = session("owner", "Studio", 10, "repo")
+        val b = session("reader", "Studio", 10, "repo")
+        val board = prBoardGroups(listOf(a, b), listOf(merged, merged.copy(key = "owner/repo#2", number = 2, state = "CLOSED")), listOf("Studio"), now, false, "")
+        val grouped = groupBoardByPullRequest(board, now)
+        assertTrue(grouped.flatMap { it.bands }.flatMap { it.repositories }.flatMap { it.pullRequests }.isEmpty())
+        assertEquals(listOf("owner", "reader"), grouped.flatMap { it.sessions }.map { it.session.id })
     }
     @Test fun machinesContainCliAgeBandsAndCompletionDoesNotReorderThem() {
         val oldButWorking = session("working", "Studio", 100_000, state = "thinking")

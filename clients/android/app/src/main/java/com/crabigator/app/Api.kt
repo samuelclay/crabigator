@@ -126,6 +126,7 @@ data class Session(val id: String, val title: String, val repo: String, val mach
     /** Files not committed in the session's working tree, and the lines added and removed across them. */
     val uncommitted: Int = 0, val additions: Int = 0, val deletions: Int = 0) {
     val attention get() = state == "question" || state == "permission"
+    val projectKey: String get() = repo.trim().ifEmpty { cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
     companion object {
         fun parse(j: JSONObject) = Session(j.text("session_id", j.text("id")), j.text("title").ifBlank { j.text("dir_name", "Session") }, listOf(j.text("repo_owner"), j.text("repo_name")).filter { it.isNotBlank() }.joinToString("/"), j.text("device_name"), j.text("state", "ready"), j.optBoolean("active", true), j.optJSONObject("session_mark")?.text("glyph", "◈") ?: "◈", j.optJSONObject("session_mark")?.text("fg_hex", "#FFAA77") ?: "#FFAA77", recapHeadline(j.optJSONObject("recap")?.text("headline").orEmpty()), j.text("platform"), j.text("branch"), j.optJSONObject("session_mark")?.text("bg_hex", "#352B25") ?: "#352B25", SessionStats.parse(j), j.text("cwd"), (j.optJSONObject("recap")?.optLong("generated_at") ?: 0) / 1000,
             j.optInt("uncommitted").coerceAtLeast(0), j.optInt("additions").coerceAtLeast(0), j.optInt("deletions").coerceAtLeast(0))
@@ -139,7 +140,10 @@ data class PullRequest(val key: String, val title: String, val repo: String, val
     val unresolvedComments: Int = 0, val reviewDismissed: Boolean = false,
     val primaryBySession: Map<String, Boolean> = emptyMap(),
 ) {
-    fun visibleOnBoard(sessionId: String) = state != "MERGED" || watched || (primaryBySession[sessionId] ?: primary)
+    val projectKey: String get() = repo.trim().trim('/')
+    /** Merged and closed pull requests live in each session's Pull requests drawer, not on the PR board. */
+    val isOpenForBoard: Boolean get() = state.uppercase().let { it != "MERGED" && it != "CLOSED" }
+    fun visibleOnBoard(sessionId: String) = isOpenForBoard
     companion object {
         fun parse(j: JSONObject): PullRequest {
             val p = j.optJSONObject("pr") ?: j

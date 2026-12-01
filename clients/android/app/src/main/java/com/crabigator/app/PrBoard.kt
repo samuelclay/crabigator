@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.sp
 ) {
     val spacing = LocalBoardSpacing.current
     val uri = LocalUriHandler.current
-    val displayGroups = if (prefs.boardGrouping == "prs") groupBoardByPullRequest(groups, clock.value) { prefs.includesActivity(it, clock.value) } else groups
+    val displayGroups = if (prefs.boardGrouping == "prs") groupBoardByPullRequest(groups, clock.value, prefs::includesProject) { prefs.includesActivity(it, clock.value) } else groups
     val order = remember(displayGroups) { displayGroups.flatMap { it.sessions }.map { it.session } }
     val rowItems = prefs.boardRowItems
     BoxWithConstraints(Modifier.fillMaxSize()) {
