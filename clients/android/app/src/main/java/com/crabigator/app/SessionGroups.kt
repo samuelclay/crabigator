@@ -19,8 +19,12 @@ internal fun sessionListGroups(sessions: List<Session>, machines: List<String>, 
         val rows = byMachine[machine] ?: return@flatMap emptyList()
         if (grouping != "project") listOf(SessionListGroup(machine, "", rows))
         else rows.groupBy { it.repo.ifBlank { "Sessions" } }.entries.let { projects ->
-            if (order == "alpha") projects.sortedBy { it.key.lowercase() }
-            else projects.sortedByDescending { entry -> entry.value.maxOf { it.activityAt } }
+            if (order == "alpha") {
+                val options = BoardFilters.projectOptions(projects.map { it.key }, emptySet())
+                projects.sortedWith(compareBy<Map.Entry<String, List<Session>>> {
+                    BoardFilters.projectDisplayLabel(it.key, options).lowercase()
+                }.thenBy { it.key.lowercase() })
+            } else projects.sortedByDescending { entry -> entry.value.maxOf { it.activityAt } }
         }.map { SessionListGroup(machine, it.key, it.value) }
     }
 }

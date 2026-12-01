@@ -185,6 +185,22 @@ class ViewPreferencesTest {
             BoardFilters.ProjectOption("samuelclay/crabigator", "samuelclay/crabigator"),
         ), duplicate)
         assertEquals("samuelclay/crabigator", BoardFilters.projectLabel(setOf("samuelclay/crabigator"), duplicate))
+        assertEquals("crabigator", BoardFilters.projectDisplayLabel("samuelclay/crabigator", unique))
+        assertEquals("NewsBlur", BoardFilters.projectDisplayLabel("samuelclay/NewsBlur", unique))
+        assertEquals("notes", BoardFilters.projectDisplayLabel("notes", unique))
+        assertEquals("samuelclay/crabigator", BoardFilters.projectDisplayLabel("samuelclay/crabigator", duplicate))
+        assertEquals("other/crabigator", BoardFilters.projectDisplayLabel("other/crabigator", duplicate))
+        assertEquals("NewsBlur", BoardFilters.projectDisplayLabel("samuelclay/NewsBlur", duplicate))
+        assertEquals("mobile", BoardFilters.projectDisplayLabel("example/mobile"))
+        assertEquals("Sessions", BoardFilters.projectDisplayLabel("Sessions", BoardFilters.projectOptions(listOf("acme/Sessions"), emptySet())))
+        val mixedDup = BoardFilters.projectOptions(listOf("crabigator", "samuelclay/crabigator", "other/crabigator"), emptySet())
+        assertEquals("samuelclay/crabigator", BoardFilters.projectDisplayLabel("samuelclay/crabigator", mixedDup))
+        assertEquals("other/crabigator", BoardFilters.projectDisplayLabel("other/crabigator", mixedDup))
+        assertEquals("crabigator", BoardFilters.projectDisplayLabel("crabigator", mixedDup))
+
+        val sApp = session("sa", "Tavus-Engineering", "app", "/p/app")
+        val alphaGroups = sessionListGroups(listOf(crab, sApp), listOf("Studio"), "project", "alpha")
+        assertEquals(listOf("Tavus-Engineering/app", "samuelclay/crabigator"), alphaGroups.map { it.project })
 
         // Bare repo names fold into their unique owner/repo, and ended/old sessions stay out of the menu.
         val bareNews = session("d", repo = "newsblur", cwd = "/p/newsblur")

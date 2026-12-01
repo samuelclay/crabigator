@@ -311,7 +311,7 @@ class MainActivity : ComponentActivity() {
                             }
                             if (prefs.groupByComputer && group.machine in collapsedMachines) return@forEachIndexed
                             if (group.project.isNotEmpty()) item(key = "project-${group.machine.length}:${group.machine}${group.project}", contentType = "group", span = { GridItemSpan(maxLineSpan) }) {
-                                Text(group.project, color = Muted, fontSize = 12.sp, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(vertical = spacing.gap(6)))
+                                Text(BoardFilters.projectDisplayLabel(group.project, projects), color = Muted, fontSize = 12.sp, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(vertical = spacing.gap(6)))
                             }
                             gridItems(group.sessions, key = { it.id }, contentType = { "session" }) { SessionCard(it, expanded != true && it.id == selectedId, now, prefs, showMachine = !prefs.groupByComputer, flowWidth = listFlowWidth, flowPaused = flowPaused, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180))) { select(it, order) } }
                         }
@@ -319,7 +319,7 @@ class MainActivity : ComponentActivity() {
                 }
                 else PrBoard(visible.board, visible.watched, now, query, selectedId.takeUnless { expanded == true }, collapsedMachines, boardState,
                     { machine -> collapsedMachines = if (machine in collapsedMachines) collapsedMachines - machine else collapsedMachines + machine },
-                    ::select, prefs, fullScreen = expanded != false, flowPaused = flowPaused)
+                    ::select, prefs, fullScreen = expanded != false, flowPaused = flowPaused, projectLabels = projects)
             }
         }
         Surface(modifier = Modifier.align(Alignment.TopCenter).width(toolbarWidth),

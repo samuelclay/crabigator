@@ -133,6 +133,21 @@ internal object BoardFilters {
         if (labels.isEmpty()) return "All projects"
         return if (labels.size == 1) labels[0] else "${labels.size} projects"
     }
+    /** Short repo or folder name for headings and rows; keeps owner/repo only when another visible project shares it. */
+    fun projectDisplayLabel(key: String, options: List<ProjectOption> = emptyList()): String {
+        val clean = key.trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase()
+        options.firstOrNull { it.key.trim().lowercase() == lower }?.let { return it.label }
+        if ('/' !in clean) return clean
+        val short = shortProjectName(clean)
+        val shortLower = short.lowercase()
+        val collides = options.any { opt ->
+            val optKey = opt.key.trim()
+            optKey.lowercase() != lower && shortProjectName(optKey).lowercase() == shortLower
+        }
+        return if (collides) clean else short
+    }
 }
 
 /** Sits under the board header. The chips scroll sideways when they do not fit; View stays at the trailing edge. */

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
     query: String, selectedId: String?, collapsed: List<String>, state: LazyListState, toggle: (String) -> Unit,
     select: (Session, List<Session>) -> Unit, prefs: UiPreferences = UiPreferences(),
     fullScreen: Boolean = true, flowPaused: Boolean = false,
+    projectLabels: List<BoardFilters.ProjectOption> = emptyList(),
 ) {
     val spacing = LocalBoardSpacing.current
     val uri = LocalUriHandler.current
@@ -68,21 +69,21 @@ import androidx.compose.ui.unit.sp
                     band.repositories.forEach { repo ->
                         val showRepo = prefs.grouping != "project"
                         if (repo.repo.isNotEmpty()) item(key = "$prefix-${repo.repo}-repo", contentType = "repo") {
-                            Text(repo.repo, color = CrabColors.Yellow, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            Text(BoardFilters.projectDisplayLabel(repo.repo, projectLabels), color = CrabColors.Yellow, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.semantics { heading() }.padding(start = 10.dp, top = spacing.gap(10), bottom = spacing.gap(3)))
                         }
                         items(repo.pullRequests, key = { "pr-${machine.machine}-${it.pr.key}" }, contentType = { "pr-group" }) { block ->
                             Column(Modifier.padding(bottom = spacing.gap(5))) {
                                 val link = block.pr.url.takeIf { it.startsWith("https://") }
-                                BoardPrRow(block.pr, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier), showRepo = showRepo)
+                                BoardPrRow(block.pr, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier), showRepo = showRepo, projectLabels = projectLabels)
                                 block.sessions.forEach { entry ->
-                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = false, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
+                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = false, flowWidth = flowWidth, flowPaused = flowPaused, projectLabels = projectLabels) { select(entry.session, order) }
                                 }
                             }
                         }
                         items(repo.sessions, key = { "session-${it.session.id}" }, contentType = { "session" }) { entry ->
                             Column(Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(bottom = spacing.gap(5))) {
-                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = showRepo, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
+                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, showRepo = showRepo, flowWidth = flowWidth, flowPaused = flowPaused, projectLabels = projectLabels) { select(entry.session, order) }
                             }
                         }
                     }
@@ -108,6 +109,7 @@ import androidx.compose.ui.unit.sp
     entry: BoardSession, selected: Boolean, wide: Boolean, clock: State<Long>,
     items: Set<String> = setOf("promptRecency", "completionRecency", "flow"),
     showMachine: Boolean = false, showRepo: Boolean = false, flowWidth: Dp = 0.dp, flowPaused: Boolean = false,
+    projectLabels: List<BoardFilters.ProjectOption> = emptyList(),
     open: () -> Unit,
 ) {
     val spacing = LocalBoardSpacing.current
@@ -131,7 +133,8 @@ import androidx.compose.ui.unit.sp
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
                             Text(session.title, color = if (session.active) CrabColors.Title else Muted, fontSize = 14.sp, lineHeight = spacing.lineHeight(19),
                                 maxLines = if (wide || spacing.tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.sessionTitleAlignment().animateContentSize(tween(300), alignment = Alignment.TopStart))
-                            val repo = if (showRepo) entry.repo.takeUnless { it == "Sessions" }.orEmpty() else ""
+                            val rawRepo = if (showRepo) entry.repo.takeUnless { it == "Sessions" } ?: session.projectKey else ""
+                            val repo = BoardFilters.projectDisplayLabel(rawRepo, projectLabels)
                             val machine = if (showMachine) session.machineGroup else ""
                             if (repo.isNotEmpty() || machine.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (repo.isNotEmpty()) Text(repo, color = CrabColors.Yellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -186,9 +189,10 @@ import androidx.compose.ui.unit.sp
     }
 }
 
-@Composable private fun BoardPrRow(pr: PullRequest, wide: Boolean, modifier: Modifier = Modifier, showRepo: Boolean = false) {
+@Composable private fun BoardPrRow(pr: PullRequest, wide: Boolean, modifier: Modifier = Modifier, showRepo: Boolean = false, projectLabels: List<BoardFilters.ProjectOption> = emptyList()) {
     val spacing = LocalBoardSpacing.current
     val titleColor = if (pr.primary || pr.watched) CrabColors.Purple else Muted
+    val repoLabel = if (showRepo) BoardFilters.projectDisplayLabel(pr.repo, projectLabels) else ""
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
             Text("#${pr.number}  ${pr.title}", color = titleColor, fontSize = 13.sp, lineHeight = spacing.lineHeight(18),
@@ -198,7 +202,7 @@ import androidx.compose.ui.unit.sp
                 PrStatus(pr, Modifier.width(360.dp))
             }
         }
-        if (showRepo && pr.repo.isNotBlank()) Text(pr.repo, color = CrabColors.Yellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (repoLabel.isNotEmpty()) Text(repoLabel, color = CrabColors.Yellow, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (!wide) {
             PrStatus(pr, Modifier.fillMaxWidth())
         }
