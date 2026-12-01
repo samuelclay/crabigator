@@ -179,6 +179,24 @@ export const viewPrefsJs = `
             if (matchedLabels.length === 1) return matchedLabels[0];
             return matchedLabels.length + ' projects';
         }
+        // Short repo or folder name for headings and rows; keeps owner/repo
+        // only when another visible project shares the same short name.
+        function projectDisplayLabel(key, options = []) {
+            const clean = String(key || '').trim();
+            if (!clean) return '';
+            const lower = clean.toLowerCase();
+            const list = options || [];
+            const exact = list.find(opt => String(opt.key || '').trim().toLowerCase() === lower);
+            if (exact) return exact.label;
+            if (!clean.includes('/')) return clean;
+            const short = shortProjectName(clean);
+            const shortLower = short.toLowerCase();
+            const collides = list.some(opt => {
+                const optKey = String(opt.key || '').trim();
+                return optKey.toLowerCase() !== lower && shortProjectName(optKey).toLowerCase() === shortLower;
+            });
+            return collides ? clean : short;
+        }
 
         // ── What a row shows ───────────────────────────────────────────
         // One chip per item, in this order. The List and the PR board each

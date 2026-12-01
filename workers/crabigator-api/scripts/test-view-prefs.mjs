@@ -11,7 +11,7 @@ function viewPrefs(stored = {}, oldStats = {}) {
         ({ viewSets, prBoardViewPrefs, toggleViewSetItem, deriveSessionStats, groupByChoice, groupByPrefs,
            viewBandIndex, terminalHeightLabel, bands: VIEW_BANDS,
            projectKeyFromPath, projectKeyFromSession, projectKeyFromPr, prVisibleOnBoard, shortProjectName, projectKeyMatches,
-           buildProjectOptions, projectMatches, isProjectSelected, toggleProjectSelection, projectChipLabel })`, {
+           buildProjectOptions, projectMatches, isProjectSelected, toggleProjectSelection, projectChipLabel, projectDisplayLabel })`, {
         localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
         sidebarVisibleStats: oldStats,
     });
@@ -161,7 +161,7 @@ test('the project filter matches one or more projects and keeps open terminals v
 });
 
 test('project options use short names when unique and owner/repo only to disambiguate', () => {
-    const { buildProjectOptions, projectChipLabel, toggleProjectSelection, projectKeyFromSession, projectKeyFromPr } = viewPrefs();
+    const { buildProjectOptions, projectChipLabel, projectDisplayLabel, toggleProjectSelection, projectKeyFromSession, projectKeyFromPr } = viewPrefs();
     assert.equal(projectKeyFromSession({ repo_owner: 'acme', repo_name: 'app', cwd: '/tmp/worktree' }), 'acme/app');
     assert.equal(projectKeyFromSession({ cwd: '/Users/sam/projects/scratch/' }), 'scratch');
     assert.equal(projectKeyFromPr({ owner: 'acme', repo: 'app' }), 'acme/app');
@@ -184,6 +184,18 @@ test('project options use short names when unique and owner/repo only to disambi
         { key: 'samuelclay/crabigator', label: 'samuelclay/crabigator' },
     ]);
     assert.equal(projectChipLabel(['samuelclay/crabigator'], dup), 'samuelclay/crabigator');
+    assert.equal(projectDisplayLabel('samuelclay/crabigator', unique), 'crabigator');
+    assert.equal(projectDisplayLabel('samuelclay/NewsBlur', unique), 'NewsBlur');
+    assert.equal(projectDisplayLabel('notes', unique), 'notes');
+    assert.equal(projectDisplayLabel('samuelclay/crabigator', dup), 'samuelclay/crabigator');
+    assert.equal(projectDisplayLabel('other/crabigator', dup), 'other/crabigator');
+    assert.equal(projectDisplayLabel('samuelclay/NewsBlur', dup), 'NewsBlur');
+    assert.equal(projectDisplayLabel('example/mobile'), 'mobile');
+    assert.equal(projectDisplayLabel('Sessions', buildProjectOptions(['acme/Sessions'])), 'Sessions');
+    const mixedDup = buildProjectOptions(['crabigator', 'samuelclay/crabigator', 'other/crabigator']);
+    assert.equal(projectDisplayLabel('samuelclay/crabigator', mixedDup), 'samuelclay/crabigator');
+    assert.equal(projectDisplayLabel('other/crabigator', mixedDup), 'other/crabigator');
+    assert.equal(projectDisplayLabel('crabigator', mixedDup), 'crabigator');
 
     let selected = [];
     selected = toggleProjectSelection(selected, 'samuelclay/crabigator');
@@ -439,4 +451,28 @@ test('PR board session labels show inline project name only when Group by projec
     const both = label(session, 'acme/app');
     assert.match(both, /class="prb-proj"> · acme\/app</);
     assert.match(both, /class="prb-machine"[^>]*> · Studio</);
+});
+
+test('PR board rows shorten repo names unless a disambiguated repoLabel is provided', () => {
+    const vp = viewPrefs();
+    const ctx = {
+        groupingMode: 'all',
+        groupByComputer: true,
+        prBoardSelected: null,
+        viewSets: { board: { recap: false } },
+        escapeHtml: s => String(s),
+        sessionMarkChipHtml: () => '',
+        prbSessionTitle: s => s.title,
+        prbDeviceLabel: s => s.device_name || '',
+        computerColor: () => '#5f87ff',
+        prbActivityHtml: () => '',
+        prbStatsCells: () => '',
+        prbSessionLinesHtml: () => '',
+        prbSessionRecapTailHtml: () => '',
+        projectDisplayLabel: vp.projectDisplayLabel,
+    };
+    const rowHtml = runInNewContext(functions(embedded('pr-board'), ['prbSessionRowHtml']) + '\nprbSessionRowHtml', ctx);
+    const session = { title: 'Work', branch: 'main', device_name: 'Studio' };
+    assert.match(rowHtml({ key: 'ws:1', session, repoName: 'samuelclay/crabigator', previews: [] }, 0, 100), /class="prb-proj"> · crabigator</);
+    assert.match(rowHtml({ key: 'ws:2', session, repoName: 'samuelclay/crabigator', repoLabel: 'samuelclay/crabigator', previews: [] }, 0, 100), /class="prb-proj"> · samuelclay\/crabigator</);
 });
