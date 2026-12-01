@@ -131,9 +131,9 @@ final class ViewPanelTests: XCTestCase {
         capture("prboard")
         let panel = openView("PR board")
         capture("prboard-view-1-which-sessions")
-        // The PR board groups by computer or not at all.
-        XCTAssertTrue(app.buttons["One list"].exists && app.buttons["Computer"].isSelected)
-        XCTAssertFalse(app.buttons["Project"].exists || app.buttons["Computer, then project"].exists)
+        // The PR board shares all four Group by tiles with the List.
+        for tile in ["One list", "Computer", "Project", "Computer, then project"] { XCTAssertTrue(app.buttons[tile].exists, tile) }
+        XCTAssertTrue(app.buttons["Computer"].isSelected)
         let lead = app.buttons["The pull request"]
         reveal(lead, in: panel)
         XCTAssertTrue(app.buttons["The session"].isSelected)
@@ -314,14 +314,18 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertTrue(app.buttons["Project"].isSelected)
         closeView()
 
-        // On the PR board, Project stays filter-only while Computer still toggles computer grouping.
+        // On the PR board, both Project and Computer menus toggle their shared grouping.
         app.buttons["PR board"].tap()
         waitUntilHittable(project)
         project.tap()
-        let allProjects = app.collectionViews.buttons["All projects"]
-        XCTAssertTrue(allProjects.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Group by project"].exists)
-        allProjects.tap()
+        let boardGroupProject = app.buttons["Group by project"]
+        XCTAssertTrue(boardGroupProject.waitForExistence(timeout: 5))
+        capture("prboard-project-menu")
+        boardGroupProject.tap()
+
+        _ = openView("PR board")
+        XCTAssertTrue(app.buttons["One list"].isSelected)
+        closeView()
 
         waitUntilHittable(computer)
         computer.tap()

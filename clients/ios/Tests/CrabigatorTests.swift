@@ -187,16 +187,39 @@ final class CrabigatorTests: XCTestCase {
             XCTAssertEqual(prefs.groupByComputer, computer, choice.rawValue)
             XCTAssertEqual(prefs.grouping, grouping, choice.rawValue)
             XCTAssertEqual(prefs.listGroupBy, choice)
-            XCTAssertEqual(prefs.boardGroupBy, computer ? .computer : .one, "The PR board shares the computer grouping")
+            XCTAssertEqual(prefs.boardGroupBy, choice, "The PR board shares computer and project grouping")
         }
-        // The PR board's choice changes only that shared grouping.
+        // Changing Group by on the PR board updates both views while preserving project sort order.
         prefs.order = "alpha"
-        prefs.boardGroupBy = .one
+        prefs.boardGroupBy = .project
         XCTAssertEqual(prefs.listGroupBy, .project)
         XCTAssertEqual(prefs.order, "alpha")
-        prefs.boardGroupBy = .computer
+        prefs.boardGroupBy = .one
+        XCTAssertEqual(prefs.listGroupBy, .one)
+        prefs.boardGroupBy = .both
         XCTAssertEqual(prefs.listGroupBy, .both)
         XCTAssertEqual(GroupBy.allCases.map(\.label), ["One list", "Computer", "Project", "Computer, then project"])
+
+        // Ungrouping by project on the PR board merges repos within each time band in recency order.
+        let now = 100_000
+        let a = Session(["session_id": "a", "repo_owner": "acme", "repo_name": "alpha", "device_name": "Studio", "active": true, "prompts_changed_at": now - 90])
+        let b = Session(["session_id": "b", "repo_owner": "acme", "repo_name": "beta", "device_name": "Studio", "active": true, "prompts_changed_at": now - 20])
+        let c = Session(["session_id": "c", "repo_owner": "acme", "repo_name": "alpha", "device_name": "Studio", "active": true, "prompts_changed_at": now - 10])
+        let order = RosterOrder()
+        prefs.listGroupBy = .both
+        order.update([a, b, c], prs: [], prefs: prefs, now: now, elapsed: 0)
+        XCTAssertEqual(order.board.map(\.project), ["acme/alpha", "acme/beta"])
+        XCTAssertEqual(order.board.flatMap(\.sessions).map(\.id), ["c", "a", "b"])
+        prefs.listGroupBy = .computer
+        order.update([a, b, c], prs: [], prefs: prefs, now: now, elapsed: 1)
+        XCTAssertEqual(order.board.map(\.project), [""])
+        XCTAssertEqual(order.board.flatMap(\.sessions).map(\.id), ["c", "b", "a"])
+
+        let prA = PullRequest(["owner": "acme", "repo": "alpha", "number": 1, "pr": ["primary": true, "state": "OPEN"]])
+        let prB = PullRequest(["owner": "acme", "repo": "beta", "number": 2, "pr": ["primary": true, "state": "OPEN"]])
+        let ungroupedPrs = groupBoardByPullRequest(order.board, prsBySession: ["a": [prA], "b": [prB]], now: now, groupByProject: false)
+        XCTAssertEqual(ungroupedPrs.map(\.project), [""])
+        XCTAssertEqual(ungroupedPrs.first?.pullRequests.map(\.pr.repo), ["acme/beta", "acme/alpha"])
     }
 
     func testBoardSessionsCarryGitStatusContextAndTimeBands() {

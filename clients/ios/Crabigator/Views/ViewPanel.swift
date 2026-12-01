@@ -62,13 +62,11 @@ struct BoardFilterBar: View {
                     } label: { FilterChip(text: age, dot: Crab.color(Preferences.agePalette(hours))) }
                         .accessibilityLabel(age).accessibilityIdentifier("Time filter")
                     Menu {
-                        if list {
-                            let byProject = model.preferences.grouping == "project"
-                            Button { model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project" } label: {
-                                if byProject { Label("Group by project", systemImage: "checkmark") } else { Text("Group by project") }
-                            }.menuActionDismissBehavior(.enabled)
-                            Divider()
-                        }
+                        let byProject = model.preferences.grouping == "project"
+                        Button { model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project" } label: {
+                            if byProject { Label("Group by project", systemImage: "checkmark") } else { Text("Group by project") }
+                        }.menuActionDismissBehavior(.enabled)
+                        Divider()
                         Button { model.preferences.clearProjects() } label: {
                             if !projectActive { Label("All projects", systemImage: "checkmark") } else { Text("All projects") }
                         }.menuActionDismissBehavior(.enabled)
@@ -145,20 +143,14 @@ struct BoardViewPanel: View {
                     PanelNote("Time, projects and computer match the chips above. Change them in either place.")
                 }
                 PanelSection(title: "Group by") {
-                    if list {
-                        HStack(alignment: .top, spacing: 6) { ForEach(GroupBy.allCases, id: \.self) { group($0) } }.fixedSize(horizontal: false, vertical: true)
-                        if model.preferences.listGroupBy.byProject {
-                            HStack(spacing: 12) {
-                                Text("Sort projects").font(.system(size: 13)).foregroundStyle(Crab.soft).fixedSize()
-                                Segments(name: "Sort projects", options: [("recent", "Most recent first"), ("alpha", "A to Z")], selection: $model.preferences.order, size: 13)
-                            }
+                    HStack(alignment: .top, spacing: 6) { ForEach(GroupBy.allCases, id: \.self) { group($0) } }.fixedSize(horizontal: false, vertical: true)
+                    if list && model.preferences.listGroupBy.byProject {
+                        HStack(spacing: 12) {
+                            Text("Sort projects").font(.system(size: 13)).foregroundStyle(Crab.soft).fixedSize()
+                            Segments(name: "Sort projects", options: [("recent", "Most recent first"), ("alpha", "A to Z")], selection: $model.preferences.order, size: 13)
                         }
-                    } else {
-                        // Two tiles the size of the List's four; the note takes the other half.
-                        HStack(alignment: .top, spacing: 6) {
-                            HStack(alignment: .top, spacing: 6) { ForEach([GroupBy.one, .computer], id: \.self) { group($0) } }.frame(maxWidth: .infinity)
-                            PanelNote("The PR board always groups by time band and repository.").padding(.leading, 6).frame(maxWidth: .infinity, alignment: .leading)
-                        }.fixedSize(horizontal: false, vertical: true)
+                    } else if !list {
+                        PanelNote("The PR board always groups by time band.")
                     }
                 }
                 if !list {
@@ -224,7 +216,7 @@ struct BoardViewPanel: View {
 struct SampleRow {
     private let now = Int(Date().timeIntervalSince1970)
     func session(on machine: String?) -> Session {
-        Session(["session_id": "sample-row", "title": "Live updates for mobile", "device_name": machine ?? "Demo computer", "state": "complete", "active": true, "branch": "mobile-realtime",
+        Session(["session_id": "sample-row", "title": "Live updates for mobile", "repo_owner": "example", "repo_name": "mobile", "device_name": machine ?? "Demo computer", "state": "complete", "active": true, "branch": "mobile-realtime",
                  "session_mark": ["glyph": "◆", "fg_hex": "#AF87FF", "bg_hex": "#2A2440"], "recap": ["headline": "Stories now arrive live, with a pill for the new ones.", "generated_at": (now - 1440) * 1000],
                  "started_at": now - 8040, "prompts_changed_at": now - 1500, "completions_changed_at": now - 1440, "uncommitted": 3, "additions": 212, "deletions": 48,
                  "stats": ["work_seconds": 8040, "thinking_seconds": 2280, "tools": 212, "compressions": 3, "context_used": 186_000, "context_limit": 1_000_000],

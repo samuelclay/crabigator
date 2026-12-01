@@ -376,16 +376,14 @@ struct Preferences: Codable, Equatable {
     static func ageMenuLabel(_ hours: Int) -> String { hours == 0 ? "All ages" : hours == 1 ? "Last hour" : "Last \(hours) hours" }
     /// The board's colour for the time band a window reaches back to.
     static func agePalette(_ hours: Int) -> Int { BoardAge.allCases[ageChoices.firstIndex(of: hours) ?? 5].palette }
-    /// The List's "Group by" choice, stored in the two older settings.
+    /// The shared "Group by" choice for both the List and the PR board.
     var listGroupBy: GroupBy {
         get { GroupBy(computer: groupByComputer, project: grouping == "project") }
         set { groupByComputer = newValue.byComputer; grouping = newValue.byProject ? "project" : "all" }
     }
-    /// The PR board always groups by time band and repository, so its choice only sets the
-    /// computer grouping it shares with the List.
     var boardGroupBy: GroupBy {
-        get { groupByComputer ? .computer : .one }
-        set { groupByComputer = newValue.byComputer }
+        get { listGroupBy }
+        set { listGroupBy = newValue }
     }
     func isProjectSelected(_ key: String) -> Bool {
         boardProjects.contains { BoardProjects.matches(key, $0) }

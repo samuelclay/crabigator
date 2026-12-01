@@ -38,6 +38,7 @@ struct BoardPRGroup: Identifiable {
 }
 
 func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String: [PullRequest]], now: Int,
+                            groupByProject: Bool = true,
                             includesActivity: (Int) -> Bool = { _ in true },
                             includesProject: (String) -> Bool = { _ in true }) -> [RosterSection] {
     var machines: [String] = []
@@ -58,17 +59,29 @@ func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String:
             copy.sessions.removeAll { represented.contains($0.id) || !includesProject($0.projectKey) || !includesActivity($0.boardActivity(now, prs: prsBySession[$0.id] ?? [])) }
             return copy
         }
-        for group in groups {
+        func groupActivity(_ group: BoardPRGroup) -> Int {
             let prompted = group.sessions.map { session in
                 session.active && session.state == "thinking" ? now : session.promptAt
             }.max() ?? 0
-            let activity = prompted > 0 ? prompted : max(group.pr.updatedAt, group.pr.closedAt, group.pr.mentionedAt)
+            return prompted > 0 ? prompted : max(group.pr.updatedAt, group.pr.closedAt, group.pr.mentionedAt)
+        }
+        for group in groups {
+            let activity = groupActivity(group)
             guard includesActivity(activity) else { continue }
             let age = BoardAge.age(max(0, now - activity))
-            if let index = result.firstIndex(where: { $0.age == age && $0.project == group.pr.repo }) {
+            let project = groupByProject ? group.pr.repo : ""
+            if let index = result.firstIndex(where: { $0.age == age && $0.project == project }) {
                 result[index].pullRequests.append(group)
             } else {
-                result.append(RosterSection(machine: machine, project: group.pr.repo, age: age, sessions: [], pullRequests: [group]))
+                result.append(RosterSection(machine: machine, project: project, age: age, sessions: [], pullRequests: [group]))
+            }
+        }
+        if !groupByProject {
+            for index in result.indices {
+                result[index].pullRequests.sort { a, b in
+                    let aa = groupActivity(a), bb = groupActivity(b)
+                    return aa == bb ? a.id < b.id : aa > bb
+                }
             }
         }
         return BoardAge.allCases.flatMap { age in result.filter { $0.age == age && (!$0.sessions.isEmpty || !$0.pullRequests.isEmpty) } }
@@ -135,15 +148,19 @@ final class RosterOrder {
             }
             for age in BoardAge.allCases {
                 let band = rows.filter { BoardAge.age(max(0, now - activity($0))) == age }
-                var projects: [String] = []
-                for s in band {
-                    let repo = bySession[s.id]?.first(where: \.isOpenForBoard)?.repo ?? (s.repo.isEmpty ? (bySession[s.id]?.first?.repo ?? "Sessions") : s.repo)
-                    if !projects.contains(repo) { projects.append(repo) }
-                }
-                for project in projects {
-                    nextBoard.append(RosterSection(machine: machine, project: project, age: age, sessions: band.filter {
-                        (bySession[$0.id]?.first(where: \.isOpenForBoard)?.repo ?? ($0.repo.isEmpty ? (bySession[$0.id]?.first?.repo ?? "Sessions") : $0.repo)) == project
-                    }))
+                if prefs.grouping != "project" {
+                    if !band.isEmpty { nextBoard.append(RosterSection(machine: machine, project: "", age: age, sessions: band)) }
+                } else {
+                    var projects: [String] = []
+                    for s in band {
+                        let repo = bySession[s.id]?.first(where: \.isOpenForBoard)?.repo ?? (s.repo.isEmpty ? (bySession[s.id]?.first?.repo ?? "Sessions") : s.repo)
+                        if !projects.contains(repo) { projects.append(repo) }
+                    }
+                    for project in projects {
+                        nextBoard.append(RosterSection(machine: machine, project: project, age: age, sessions: band.filter {
+                            (bySession[$0.id]?.first(where: \.isOpenForBoard)?.repo ?? ($0.repo.isEmpty ? (bySession[$0.id]?.first?.repo ?? "Sessions") : $0.repo)) == project
+                        }))
+                    }
                 }
             }
         }
