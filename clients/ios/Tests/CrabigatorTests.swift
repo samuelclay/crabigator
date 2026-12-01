@@ -200,6 +200,74 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(Preferences.ageChoices.map(Preferences.agePalette), [51, 45, 39, 33, 27, 25, 245])
     }
 
+    func testProjectFilterUsesShortNamesDisambiguatesAndMatchesMultipleProjects() throws {
+        let unique = BoardProjects.options(keys: ["samuelclay/crabigator", "samuelclay/NewsBlur", "notes"], selected: [])
+        XCTAssertEqual(unique, [
+            ProjectFilterOption(key: "samuelclay/crabigator", label: "crabigator"),
+            ProjectFilterOption(key: "samuelclay/NewsBlur", label: "NewsBlur"),
+            ProjectFilterOption(key: "notes", label: "notes"),
+        ])
+        XCTAssertEqual(BoardProjects.chipLabel(selected: [], options: unique), "All projects")
+        XCTAssertEqual(BoardProjects.chipLabel(selected: ["samuelclay/crabigator"], options: unique), "crabigator")
+        XCTAssertEqual(BoardProjects.chipLabel(selected: ["samuelclay/crabigator", "notes"], options: unique), "2 projects")
+
+        let duplicate = BoardProjects.options(keys: ["samuelclay/crabigator", "other/crabigator", "samuelclay/NewsBlur"], selected: ["offline/app"])
+        XCTAssertEqual(duplicate, [
+            ProjectFilterOption(key: "offline/app", label: "app"),
+            ProjectFilterOption(key: "samuelclay/NewsBlur", label: "NewsBlur"),
+            ProjectFilterOption(key: "other/crabigator", label: "other/crabigator"),
+            ProjectFilterOption(key: "samuelclay/crabigator", label: "samuelclay/crabigator"),
+        ])
+        XCTAssertEqual(BoardProjects.chipLabel(selected: ["samuelclay/crabigator"], options: duplicate), "samuelclay/crabigator")
+
+        var prefs = Preferences()
+        XCTAssertTrue(prefs.boardProjects.isEmpty)
+        XCTAssertTrue(prefs.includesProject("samuelclay/crabigator"))
+        prefs.toggleProject("samuelclay/crabigator")
+        prefs.toggleProject("notes")
+        XCTAssertEqual(prefs.boardProjects, ["samuelclay/crabigator", "notes"])
+        XCTAssertTrue(prefs.includesProject("SAMUELCLAY/CRABIGATOR"))
+        XCTAssertTrue(prefs.includesProject("notes"))
+        XCTAssertFalse(prefs.includesProject("samuelclay/NewsBlur"))
+        let reloaded = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+        XCTAssertEqual(reloaded.boardProjects, ["samuelclay/crabigator", "notes"])
+        prefs.toggleProject("SAMUELCLAY/CRABIGATOR")
+        XCTAssertEqual(prefs.boardProjects, ["notes"])
+        prefs.clearProjects()
+        XCTAssertTrue(prefs.boardProjects.isEmpty)
+
+        let now = 10_000
+        let crab = Session(["session_id": "a", "repo_owner": "samuelclay", "repo_name": "crabigator", "cwd": "/p/crabigator", "device_name": "Studio", "active": true, "prompts_changed_at": now - 60])
+        let news = Session(["session_id": "b", "repo_owner": "samuelclay", "repo_name": "NewsBlur", "cwd": "/p/NewsBlur", "device_name": "Studio", "active": true, "prompts_changed_at": now - 60])
+        let folder = Session(["session_id": "c", "cwd": "/tmp/scratch/", "device_name": "Studio", "active": true, "prompts_changed_at": now - 60])
+        XCTAssertEqual(folder.projectKey, "scratch")
+        prefs.boardProjects = ["samuelclay/crabigator", "scratch"]
+        XCTAssertTrue(prefs.includesSession(crab, prs: [], now: now))
+        XCTAssertFalse(prefs.includesSession(news, prs: [], now: now))
+        XCTAssertTrue(prefs.includesSession(folder, prs: [], now: now))
+
+        let prA = PullRequest(["owner": "samuelclay", "repo": "crabigator", "number": 1, "pr": ["title": "PR A", "state": "OPEN", "primary": true, "updated_at": now * 1000]])
+        let prB = PullRequest(["owner": "samuelclay", "repo": "NewsBlur", "number": 2, "pr": ["title": "PR B", "state": "OPEN", "primary": true, "updated_at": now * 1000]])
+        let sections = [RosterSection(machine: "Studio", project: "samuelclay/crabigator", age: .hour, sessions: [crab, news])]
+        let grouped = groupBoardByPullRequest(sections, prsBySession: ["a": [prA, prB], "b": [prB]], now: now, includesProject: prefs.includesProject)
+        XCTAssertEqual(grouped.flatMap(\.pullRequests).map(\.id), ["samuelclay/crabigator#1"])
+        XCTAssertTrue(grouped.flatMap(\.sessions).isEmpty)
+
+        // Bare repo names fold into their unique owner/repo instead of duplicating entries.
+        let folded = BoardProjects.options(keys: ["newsblur", "samuelclay/NewsBlur", "samuelclay/crabigator"], selected: [])
+        XCTAssertEqual(folded, [
+            ProjectFilterOption(key: "samuelclay/crabigator", label: "crabigator"),
+            ProjectFilterOption(key: "samuelclay/NewsBlur", label: "NewsBlur"),
+        ])
+        XCTAssertEqual(BoardProjects.chipLabel(selected: ["newsblur", "samuelclay/NewsBlur"], options: folded), "NewsBlur")
+        prefs.boardProjects = ["samuelclay/NewsBlur"]
+        XCTAssertTrue(prefs.includesProject("newsblur"))
+        XCTAssertTrue(prefs.includesProject("samuelclay/NewsBlur"))
+        XCTAssertFalse(prefs.includesProject("other/NewsBlur"))
+        let fromAll = BoardProjects.options(keys: ["newsblur"], selected: [], allKeys: ["samuelclay/NewsBlur"])
+        XCTAssertEqual(fromAll, [ProjectFilterOption(key: "samuelclay/NewsBlur", label: "NewsBlur")])
+    }
+
     func testComputerColorsMatchEveryClient() {
         for (name, palette) in [("claybook", 220), ("claybook-m4", 208), ("claymac-studio", 69), ("claybook-tavus", 115), (" ClayMac-Studio.LOCAL ", 69), ("ClayMac Studio", 69), ("ClayBook M4", 208), ("ClayBook Tavus", 115)] {
             XCTAssertEqual(Crab.computerPalette(name), palette, name)
@@ -768,24 +836,28 @@ final class CrabigatorTests: XCTestCase {
         let oldPrompt = [RosterSection(machine: "Mac", project: "repo", age: .three, sessions: [session("never", prompt: now - 7200)])]
         XCTAssertTrue(groupBoardByPullRequest(oldPrompt, prsBySession: [never.id: [primary]], now: now) { prefs.includesActivity($0, now: now) }.isEmpty)
     }
-    func testMergedSecondaryPRsHideOnlyForTheirSecondarySession() {
+    func testMergedAndClosedPRsHideFromThePRBoard() {
         let merged = PullRequest(["owner": "owner", "repo": "repo", "number": 1,
             "pr": ["state": "MERGED", "primary": true],
             "sessions": [["session_id": "owner", "pr_primary": true]],
             "touching": [["session_id": "reader", "pr_primary": false]]])
-        XCTAssertTrue(merged.visibleOnBoard(for: "owner"))
+        XCTAssertFalse(merged.visibleOnBoard(for: "owner"))
         XCTAssertFalse(merged.visibleOnBoard(for: "reader"))
-        var open = merged; open.state = "OPEN"
-        XCTAssertTrue(open.visibleOnBoard(for: "reader"))
+        XCTAssertFalse(merged.isOpenForBoard)
+        var closed = merged; closed.state = "CLOSED"
+        XCTAssertFalse(closed.visibleOnBoard(for: "owner"))
+        XCTAssertFalse(closed.isOpenForBoard)
         var watched = merged; watched.watched = true
-        XCTAssertTrue(watched.visibleOnBoard(for: "reader"))
-        let secondary = PullRequest(["pr": ["state": "MERGED", "primary": false]])
-        XCTAssertFalse(secondary.visibleOnBoard(for: "reader"))
+        XCTAssertFalse(watched.visibleOnBoard(for: "reader"))
+        var open = merged; open.state = "OPEN"
+        XCTAssertTrue(open.visibleOnBoard(for: "owner"))
+        XCTAssertTrue(open.visibleOnBoard(for: "reader"))
+        XCTAssertTrue(open.isOpenForBoard)
         let source = [RosterSection(machine: "Mac", project: "owner/repo", age: .hour,
             sessions: [session("owner", prompt: 100), session("reader", prompt: 100)])]
-        let groups = groupBoardByPullRequest(source, prsBySession: ["owner": [merged], "reader": [merged]], now: 100)
-        XCTAssertEqual(groups.flatMap(\.pullRequests).flatMap(\.sessions).map(\.id), ["owner"])
-        XCTAssertEqual(groups.flatMap(\.sessions).map(\.id), ["reader"])
+        let groups = groupBoardByPullRequest(source, prsBySession: ["owner": [merged], "reader": [closed]], now: 100)
+        XCTAssertTrue(groups.flatMap(\.pullRequests).isEmpty, "Merged and closed PRs stay off the PR board")
+        XCTAssertEqual(groups.flatMap(\.sessions).map(\.id), ["owner", "reader"], "Active sessions stay on the board without merged PR rows")
     }
     func testWatchTargetsAndNewWatchRecency() {
         XCTAssertEqual(BoardActions.watchTarget("owner/repo#12")?.int("number"), 12)

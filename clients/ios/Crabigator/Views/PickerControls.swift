@@ -138,6 +138,7 @@ struct PickerTile<Art: View>: View {
 struct ToggleChip: View {
     var label: String, on: Bool
     var tone: Color?
+    var identifier: String?
     var action: () -> Void
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10), box = RoundedRectangle(cornerRadius: 4)
@@ -149,7 +150,7 @@ struct ToggleChip: View {
             }.padding(.horizontal, 11).frame(minHeight: panelTouch)
                 .background { ZStack { shape.fill(Crab.tile.opacity(on ? 1 : 0)); shape.fill(Crab.cyan.opacity(on ? 0.13 : 0)) } }
                 .overlay { shape.strokeBorder(on ? Crab.cyan : Crab.line, lineWidth: 2) }.contentShape(shape)
-        }.buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier(label)
+        }.buttonStyle(.plain).accessibilityLabel(label).accessibilityIdentifier(identifier ?? label)
             .accessibilityValue(on ? "On" : "Off").accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 }

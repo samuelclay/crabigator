@@ -100,13 +100,16 @@ struct BoardView: View {
             #endif
     }
     var footer: some View { BrowserModeControl(model: model, wide: wide) }
-    func sections(_ list: Bool, includeAge: Bool = true) -> [RosterSection] {
+    func sections(_ list: Bool, includeAge: Bool = true, includeProject: Bool = true) -> [RosterSection] {
         var preferences = model.preferences
         if !includeAge { preferences.boardAgeHours = 0 }
         return (list ? model.ordering.list : model.ordering.board).compactMap { section in
             var copy = section
             copy.sessions = section.sessions.filter { session in
-                (preferences.includesSession(session, prs: model.ordering.prsBySession[session.id] ?? [], now: Int(Date().timeIntervalSince1970))) && (session.matches(query) || (!list && (model.ordering.prsBySession[session.id] ?? []).contains { $0.matches(query) }))
+                let prs = model.ordering.prsBySession[session.id] ?? []
+                let boardPrs = prs.filter { $0.visibleOnBoard(for: session.id) }
+                return preferences.includesSession(session, prs: boardPrs, now: Int(Date().timeIntervalSince1970), includeProject: includeProject, matchPrProjects: !list)
+                    && (session.matches(query) || (!list && boardPrs.contains { $0.matches(query) }))
             }
             return copy.sessions.isEmpty ? nil : copy
         }
@@ -114,9 +117,11 @@ struct BoardView: View {
     func boardContent(list: Bool, width: CGFloat, bottomInset: CGFloat) -> some View {
         let byPR = !list && model.preferences.boardGrouping == "prs"
         let now = Int(Date().timeIntervalSince1970)
-        let filtered = sections(list, includeAge: !byPR)
+        let filtered = sections(list, includeAge: !byPR, includeProject: !byPR)
         let sections = byPR
-            ? groupBoardByPullRequest(filtered, prsBySession: model.ordering.prsBySession, now: now) { model.preferences.includesActivity($0, now: now) } : filtered
+            ? groupBoardByPullRequest(filtered, prsBySession: model.ordering.prsBySession, now: now,
+                                      includesActivity: { model.preferences.includesActivity($0, now: now) },
+                                      includesProject: model.preferences.includesProject) : filtered
         var seen = Set<String>()
         let order = sections.flatMap { $0.pullRequests.flatMap(\.sessions) + $0.sessions }.filter { seen.insert($0.id).inserted }
         let fit = max(1, Int(width / 320)), maximum = max(1, Int(width / 280))
@@ -170,7 +175,7 @@ struct BoardView: View {
                         }
                     }
                     if !list {
-                        let watched = model.ordering.watched.filter { $0.matches(query) && model.preferences.includesActivity(max($0.updatedAt, $0.closedAt, $0.mentionedAt), now: Int(Date().timeIntervalSince1970)) }
+                        let watched = model.ordering.watched.filter { $0.isOpenForBoard && $0.matches(query) && model.preferences.includesProject($0.projectKey) && model.preferences.includesActivity(max($0.updatedAt, $0.closedAt, $0.mentionedAt), now: Int(Date().timeIntervalSince1970)) }
                         if !watched.isEmpty {
                             Section {
                                 if !collapsed.contains("\u{0}watched") { ForEach(watched) { pr in
@@ -186,7 +191,7 @@ struct BoardView: View {
                             }
                         }
                     }
-                    if sections.isEmpty && (list || !model.ordering.watched.contains { $0.matches(query) && model.preferences.includesActivity(max($0.updatedAt, $0.closedAt, $0.mentionedAt), now: Int(Date().timeIntervalSince1970)) }) { Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24) }
+                    if sections.isEmpty && (list || !model.ordering.watched.contains { $0.isOpenForBoard && $0.matches(query) && model.preferences.includesProject($0.projectKey) && model.preferences.includesActivity(max($0.updatedAt, $0.closedAt, $0.mentionedAt), now: Int(Date().timeIntervalSince1970)) }) { Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24) }
                 // Lazy rows must discard cached wide/narrow geometry in both directions.
                 }.id(!list && width >= 840).transition(.identity)
                     .padding(.horizontal, 12).padding(.bottom, bottomInset)

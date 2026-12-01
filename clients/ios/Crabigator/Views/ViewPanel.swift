@@ -3,10 +3,43 @@ import SwiftUI
 extension SessionModel {
     /// Every computer the board can filter to, including a saved choice that is offline now.
     var filterComputers: [String] { Array(Set(ordering.machines + [preferences.boardComputer])).filter { !$0.isEmpty }.sorted() }
+    /// Projects present under the active age, computer and ended filters (plus saved selections).
+    /// All known sessions and PRs still seed canonical owner/repo folding for bare names.
+    func filterProjects(list: Bool, now: Int = Int(Date().timeIntervalSince1970)) -> [ProjectFilterOption] {
+        let allKeys = sessions.map(\.projectKey) + prs.map(\.projectKey)
+        var base = preferences
+        base.clearProjects()
+        var visibleKeys: [String] = []
+        for session in sessions {
+            let sessionPrs = ordering.prsBySession[session.id] ?? []
+            guard base.includesSession(session, prs: sessionPrs, now: now, includeProject: false) else { continue }
+            let key = session.projectKey
+            if list {
+                visibleKeys.append(key)
+            } else {
+                let boardPrs = sessionPrs.filter { $0.visibleOnBoard(for: session.id) }
+                if !key.isEmpty && (key.contains("/") || boardPrs.isEmpty) { visibleKeys.append(key) }
+                for pr in boardPrs { visibleKeys.append(pr.projectKey) }
+            }
+        }
+        if !list {
+            for pr in prs where pr.isOpenForBoard {
+                let matching = pr.sessions.filter { (base.showEnded || $0.active) && (base.boardComputer.isEmpty || base.boardComputer == $0.machine) }
+                if pr.watched && pr.sessions.isEmpty {
+                    if base.includesActivity(max(pr.updatedAt, pr.closedAt, pr.mentionedAt), now: now) { visibleKeys.append(pr.projectKey) }
+                } else if !matching.isEmpty && (pr.primary || pr.watched) {
+                    let prompted = matching.map { $0.active && $0.state == "thinking" ? now : $0.promptAt }.max() ?? 0
+                    let activity = prompted > 0 ? prompted : max(pr.updatedAt, pr.closedAt, pr.mentionedAt)
+                    if base.includesActivity(activity, now: now) { visibleKeys.append(pr.projectKey) }
+                }
+            }
+        }
+        return BoardProjects.options(keys: visibleKeys, selected: preferences.boardProjects, allKeys: allKeys)
+    }
 }
 
-/// The row under the board's header: three filter chips and the View button. Narrow, the
-/// chips scroll sideways and View stays at the trailing edge.
+/// The row under the board's header: three filter chips (age, project, computer) and the View
+/// button. Narrow, the chips scroll sideways and View stays at the trailing edge.
 struct BoardFilterBar: View {
     @ObservedObject var model: SessionModel
     var list: Bool, wide: Bool
@@ -17,7 +50,10 @@ struct BoardFilterBar: View {
     @State private var room: CGFloat = 0
     var body: some View {
         let hours = model.preferences.boardAgeHours, computer = model.preferences.boardComputer
-        let age = Preferences.ageLabel(hours), sessions = model.preferences.showEnded ? "Live + ended" : "Live", computerName = computer.isEmpty ? "All computers" : computer
+        let projects = model.filterProjects(list: list), projectActive = !model.preferences.boardProjects.isEmpty
+        let age = Preferences.ageLabel(hours)
+        let projectName = BoardProjects.chipLabel(selected: model.preferences.boardProjects, options: projects)
+        let computerName = computer.isEmpty ? "All computers" : computer
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -26,11 +62,32 @@ struct BoardFilterBar: View {
                     } label: { FilterChip(text: age, dot: Crab.color(Preferences.agePalette(hours))) }
                         .accessibilityLabel(age).accessibilityIdentifier("Time filter")
                     Menu {
-                        Picker("Sessions", selection: $model.preferences.showEnded) { Text("Live").tag(false); Text("Live and ended").tag(true) }
-                    } label: { FilterChip(text: sessions) }
-                        .accessibilityLabel(sessions).accessibilityIdentifier("Sessions filter")
+                        Button { model.preferences.clearProjects() } label: {
+                            if !projectActive { Label("All projects", systemImage: "checkmark") } else { Text("All projects") }
+                        }.menuActionDismissBehavior(.enabled)
+                        if !projects.isEmpty {
+                            Divider()
+                            ForEach(projects) { project in
+                                let on = model.preferences.isProjectSelected(project.key)
+                                Button { model.preferences.toggleProject(project.key) } label: {
+                                    if on { Label(project.label, systemImage: "checkmark") } else { Text(project.label) }
+                                }.menuActionDismissBehavior(.disabled)
+                            }
+                        }
+                    } label: { FilterChip(text: projectName, color: projectActive ? Crab.yellow : Crab.text) }
+                        .accessibilityLabel(projectName).accessibilityIdentifier("Project filter")
                     Menu {
-                        Picker("Computers", selection: $model.preferences.boardComputer) { Text("All computers").tag(""); ForEach(model.filterComputers, id: \.self) { Text($0).tag($0) } }
+                        Button { model.preferences.boardComputer = "" } label: {
+                            if computer.isEmpty { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
+                        }
+                        if !model.filterComputers.isEmpty {
+                            Divider()
+                            ForEach(model.filterComputers, id: \.self) { name in
+                                Button { model.preferences.boardComputer = name } label: {
+                                    if computer == name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                                }
+                            }
+                        }
                     } label: { FilterChip(text: computerName, color: computer.isEmpty ? Crab.text : Crab.computer(computer)) }
                         .accessibilityLabel(computerName).accessibilityIdentifier("Computer filter")
                 }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { content = $0 }
@@ -63,9 +120,16 @@ struct BoardViewPanel: View {
             VStack(alignment: .leading, spacing: 16) {
                 PanelSection(title: "Which sessions") {
                     TimeRuler(hours: $model.preferences.boardAgeHours)
-                    Toggle("Ended sessions", isOn: $model.preferences.showEnded).font(.system(size: 15)).tint(Crab.cyan).frame(minHeight: panelTouch)
+                    Text("Projects").font(.system(size: 13)).foregroundStyle(Crab.soft)
+                    FlowLayout(spacing: 8) {
+                        ToggleChip(label: "All projects", on: model.preferences.boardProjects.isEmpty, identifier: "Project All projects") { model.preferences.clearProjects() }
+                        ForEach(model.filterProjects(list: list)) { project in
+                            ToggleChip(label: project.label, on: model.preferences.isProjectSelected(project.key), identifier: "Project " + project.label) { model.preferences.toggleProject(project.key) }
+                        }
+                    }
                     Segments(name: "Computer", options: [("", "All computers")] + model.filterComputers.map { ($0, $0) }, selection: $model.preferences.boardComputer, size: 13, color: { $0.isEmpty ? nil : Crab.computer($0) }, scrolls: true)
-                    PanelNote("The same three filters as the chips above. Change them in either place.")
+                    Toggle("Ended sessions", isOn: $model.preferences.showEnded).font(.system(size: 15)).tint(Crab.cyan).frame(minHeight: panelTouch)
+                    PanelNote("Time, projects and computer match the chips above. Change them in either place.")
                 }
                 PanelSection(title: "Group by") {
                     if list {

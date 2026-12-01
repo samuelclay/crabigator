@@ -14,6 +14,9 @@ final class ViewPanelTests: XCTestCase {
         // A chip and the panel's ruler edit the same activity window.
         let time = app.buttons["Time filter"]
         XCTAssertEqual(time.label, "24h")
+        XCTAssertFalse(app.buttons["Sessions filter"].exists, "Ended sessions moved into the View panel")
+        let project = app.buttons["Project filter"]
+        XCTAssertEqual(project.label, "All projects")
         time.tap()
         XCTAssertTrue(app.buttons["Last 3 hours"].waitForExistence(timeout: 5))
         for choice in ["Last hour", "Last 6 hours", "Last 9 hours", "Last 12 hours", "Last 24 hours", "All ages"] { XCTAssertTrue(app.buttons[choice].exists, choice) }
@@ -25,12 +28,20 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertTrue(app.buttons["Ruler 3h"].isSelected)
         app.buttons["Ruler 24h"].tap()
         XCTAssertTrue(app.buttons["Ruler 24h"].isSelected)
+        XCTAssertTrue(app.buttons["Project All projects"].isSelected)
+        app.buttons["Project mobile"].tap()
+        XCTAssertTrue(app.buttons["Project mobile"].isSelected)
+        XCTAssertFalse(app.buttons["Project All projects"].isSelected)
+        app.buttons["Project app"].tap()
+        XCTAssertTrue(app.buttons["Project app"].isSelected)
+        app.buttons["Project All projects"].tap()
+        XCTAssertTrue(app.buttons["Project All projects"].isSelected)
+        XCTAssertTrue(app.buttons["Computer All computers"].isSelected)
+        XCTAssertTrue(app.buttons["Computer Laptop"].exists && app.buttons["Computer Studio Mac"].exists)
         let ended = app.switches["Ended sessions"]
         XCTAssertEqual(ended.value as? String, "0")
         ended.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(ended.value as? String, "1")
-        XCTAssertTrue(app.buttons["Computer All computers"].isSelected)
-        XCTAssertTrue(app.buttons["Computer Laptop"].exists && app.buttons["Computer Studio Mac"].exists)
         capture("list-view-1-which-sessions")
 
         // Group by is one picker over the two older settings.
@@ -83,7 +94,8 @@ final class ViewPanelTests: XCTestCase {
 
         // The board and the chips follow what the panel changed.
         expect(time, label: "24h")
-        XCTAssertEqual(app.buttons["Sessions filter"].label, "Live + ended")
+        expect(project, label: "All projects")
+        XCTAssertTrue(app.buttons["Session sample-notes"].waitForExistence(timeout: 5), "Ended sessions switch reveals ended sessions")
         let row = app.buttons["Session sample-live"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertTrue(row.label.contains("3 files not committed"), row.label)

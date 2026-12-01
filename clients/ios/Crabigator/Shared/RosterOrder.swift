@@ -38,7 +38,8 @@ struct BoardPRGroup: Identifiable {
 }
 
 func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String: [PullRequest]], now: Int,
-                            includesActivity: (Int) -> Bool = { _ in true }) -> [RosterSection] {
+                            includesActivity: (Int) -> Bool = { _ in true },
+                            includesProject: (String) -> Bool = { _ in true }) -> [RosterSection] {
     var machines: [String] = []
     for section in sections where !machines.contains(section.machine) { machines.append(section.machine) }
     return machines.flatMap { machine -> [RosterSection] in
@@ -46,7 +47,7 @@ func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String:
         var groups: [BoardPRGroup] = []
         var represented = Set<String>()
         for session in source.flatMap(\.sessions) {
-            for pr in prsBySession[session.id] ?? [] where (pr.primary || pr.watched) && pr.visibleOnBoard(for: session.id) {
+            for pr in prsBySession[session.id] ?? [] where (pr.primary || pr.watched) && pr.visibleOnBoard(for: session.id) && includesProject(pr.projectKey) {
                 represented.insert(session.id)
                 if let index = groups.firstIndex(where: { $0.id == pr.id }) { groups[index].sessions.append(session) }
                 else { groups.append(BoardPRGroup(pr: pr, sessions: [session])) }
@@ -54,7 +55,7 @@ func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String:
         }
         var result = source.map { section -> RosterSection in
             var copy = section
-            copy.sessions.removeAll { represented.contains($0.id) || !includesActivity($0.boardActivity(now, prs: prsBySession[$0.id] ?? [])) }
+            copy.sessions.removeAll { represented.contains($0.id) || !includesProject($0.projectKey) || !includesActivity($0.boardActivity(now, prs: prsBySession[$0.id] ?? [])) }
             return copy
         }
         for group in groups {
@@ -136,12 +137,12 @@ final class RosterOrder {
                 let band = rows.filter { BoardAge.age(max(0, now - activity($0))) == age }
                 var projects: [String] = []
                 for s in band {
-                    let repo = bySession[s.id]?.first?.repo ?? (s.repo.isEmpty ? "Sessions" : s.repo)
+                    let repo = bySession[s.id]?.first(where: \.isOpenForBoard)?.repo ?? (s.repo.isEmpty ? (bySession[s.id]?.first?.repo ?? "Sessions") : s.repo)
                     if !projects.contains(repo) { projects.append(repo) }
                 }
                 for project in projects {
                     nextBoard.append(RosterSection(machine: machine, project: project, age: age, sessions: band.filter {
-                        (bySession[$0.id]?.first?.repo ?? ($0.repo.isEmpty ? "Sessions" : $0.repo)) == project
+                        (bySession[$0.id]?.first(where: \.isOpenForBoard)?.repo ?? ($0.repo.isEmpty ? (bySession[$0.id]?.first?.repo ?? "Sessions") : $0.repo)) == project
                     }))
                 }
             }

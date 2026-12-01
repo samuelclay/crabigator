@@ -2,7 +2,7 @@
 
 A native SwiftUI app with a read-only UIKit terminal. Requires iOS 17 or later. The Android app's final behavior is the reference; see [the commit-by-commit port log](docs/parity.md).
 
-Each screen has its own **View** button. On the List and the PR board it ends the filter bar, after three chips: the activity window, live or ended sessions, and the computer. The View panel repeats those three filters, then draws every other choice: how sessions are grouped, what a row shows, and its size and spacing. A sample row, drawn by the real row view, follows each change. On a session, View holds the terminal text, long lines, the terminal's height, the details drawer and the stats strip. A panel opens as a popover on an iPad and as a sheet on an iPhone.
+Each screen has its own **View** button. On the List and the PR board it ends the filter bar, after three chips: the activity window, projects, and the computer. The View panel repeats those three filters alongside the Ended sessions switch, then draws every other choice: how sessions are grouped, what a row shows, and its size and spacing. A sample row, drawn by the real row view, follows each change. On a session, View holds the terminal text, long lines, the terminal's height, the details drawer and the stats strip. A panel opens as a popover on an iPad and as a sheet on an iPhone.
 
 **Group by** offers One list, Computer, Project, or Computer, then project on the List. The PR board offers One list or Computer, because it always groups by time band and repository. Grouping by computer applies to both views and is saved on this device. One list keeps computer names on session rows. Computer names use the same saved friendly names and colors across clients. Recaps share one blue color.
 

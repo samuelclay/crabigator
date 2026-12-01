@@ -19,6 +19,11 @@ struct Session: Identifiable, Equatable {
     var context: ContextUsage?
     var attention: Bool { active && ["question", "permission"].contains(state) }
     var activityAt: Int { max(promptAt, completionAt, startedAt) }
+    var projectKey: String {
+        let clean = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty { return clean }
+        return cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+    }
     init(_ j: JSON) {
         id = j.text("session_id", j.text("id"))
         title = j.text("title"); if title.isEmpty { title = j.text("dir_name", "Session") }
@@ -75,9 +80,15 @@ struct PullRequest: Identifiable, Equatable {
         var seen = Set<String>()
         sessions = (j.array("sessions") + j.array("touching")).map(Session.init).filter { seen.insert($0.id).inserted }
     }
-    func visibleOnBoard(for sessionID: String) -> Bool {
-        state != "MERGED" || watched || (primaryBySession[sessionID] ?? primary)
+    var projectKey: String {
+        repo.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
     }
+    /// Merged and closed pull requests live in each session's Pull requests drawer, not on the PR board.
+    var isOpenForBoard: Bool {
+        let upper = state.uppercased()
+        return upper != "MERGED" && upper != "CLOSED"
+    }
+    func visibleOnBoard(for sessionID: String) -> Bool { isOpenForBoard }
     var attentionRank: Int {
         if state.isEmpty { return 2 }; if state == "MERGED" { return 6 }; if state != "OPEN" { return 7 }
         if mergeable == "CONFLICTING" || checksFailed > 0 { return 0 }; if review == "CHANGES_REQUESTED" { return 1 }
@@ -135,11 +146,89 @@ struct NavigationState: Codable, Equatable {
     }
 }
 
+struct ProjectFilterOption: Identifiable, Equatable {
+    var key: String
+    var label: String
+    var id: String { key.lowercased() }
+}
+
+enum BoardProjects {
+    static func shortName(_ key: String) -> String {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let slash = clean.lastIndex(of: "/") else { return clean }
+        return String(clean[clean.index(after: slash)...])
+    }
+    static func normalize(_ keys: [String]) -> [String] {
+        var seen = Set<String>(), out: [String] = []
+        for raw in keys {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = clean.lowercased()
+            if !clean.isEmpty && seen.insert(lower).inserted { out.append(clean) }
+        }
+        return out
+    }
+    /// Two owner/repo keys must match both owner and repo; a bare name (missing repo_owner)
+    /// matches any key with the same short name.
+    static func matches(_ candidate: String, _ selectedKey: String) -> Bool {
+        let a = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let b = selectedKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        if a.contains("/") != b.contains("/") { return shortName(a) == shortName(b) }
+        return false
+    }
+    /// Folds bare names into their unique owner/repo (using allKeys when needed), then uses
+    /// short repo/folder names when unique and owner/repo only to disambiguate distinct repos.
+    static func options(keys: [String], selected: [String], allKeys: [String]? = nil) -> [ProjectFilterOption] {
+        var ownedByLower: [String: String] = [:]
+        var ownedByShort: [String: [String]] = [:]
+        for raw in keys + (allKeys ?? keys) + selected {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.contains("/") else { continue }
+            let lower = clean.lowercased()
+            if ownedByLower[lower] != nil { continue }
+            ownedByLower[lower] = clean
+            ownedByShort[shortName(clean).lowercased(), default: []].append(clean)
+        }
+        func canonical(_ raw: String) -> String {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return "" }
+            let lower = clean.lowercased()
+            if clean.contains("/") { return ownedByLower[lower] ?? clean }
+            if let owners = ownedByShort[lower], owners.count == 1 { return owners[0] }
+            return clean
+        }
+        let unique = normalize((keys + selected).map(canonical))
+        var counts: [String: Int] = [:]
+        for key in unique { counts[shortName(key).lowercased(), default: 0] += 1 }
+        return unique.map { key in
+            let short = shortName(key)
+            return ProjectFilterOption(key: key, label: (counts[short.lowercased()] ?? 0) > 1 ? key : short)
+        }.sorted { a, b in
+            let cmp = a.label.localizedCaseInsensitiveCompare(b.label)
+            return cmp == .orderedSame ? a.key.localizedCaseInsensitiveCompare(b.key) == .orderedAscending : cmp == .orderedAscending
+        }
+    }
+    static func chipLabel(selected: [String], options: [ProjectFilterOption]) -> String {
+        let list = normalize(selected)
+        if list.isEmpty { return "All projects" }
+        var seen = Set<String>(), labels: [String] = []
+        for item in list {
+            let found = options.first { matches($0.key, item) }
+            let id = (found?.key ?? item).lowercased()
+            if seen.insert(id).inserted { labels.append(found?.label ?? shortName(item)) }
+        }
+        if labels.isEmpty { return "All projects" }
+        return labels.count == 1 ? labels[0] : "\(labels.count) projects"
+    }
+}
+
 struct Preferences: Codable, Equatable {
     // Optional storage lets older saved preferences keep their existing values.
     private var boardFontSize: Int?
     private var savedBoardAgeHours: Int?
     private var savedBoardComputer: String?
+    private var savedBoardProjects: [String]?
     private var savedGroupByComputer: Bool?
     private var savedBoardRecaps: Bool?
     private var savedBoardGrouping: String?
@@ -154,6 +243,10 @@ struct Preferences: Codable, Equatable {
     var boardComputer: String {
         get { savedBoardComputer ?? "" }
         set { savedBoardComputer = newValue }
+    }
+    var boardProjects: [String] {
+        get { BoardProjects.normalize(savedBoardProjects ?? []) }
+        set { savedBoardProjects = BoardProjects.normalize(newValue) }
     }
     var boardRecaps: Bool {
         get { savedBoardRecaps ?? false }
@@ -233,14 +326,32 @@ struct Preferences: Codable, Equatable {
         get { groupByComputer ? .computer : .one }
         set { groupByComputer = newValue.byComputer }
     }
+    func isProjectSelected(_ key: String) -> Bool {
+        boardProjects.contains { BoardProjects.matches(key, $0) }
+    }
+    func includesProject(_ key: String) -> Bool {
+        let selected = boardProjects
+        if selected.isEmpty { return true }
+        return selected.contains { BoardProjects.matches(key, $0) }
+    }
+    mutating func toggleProject(_ key: String) {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var next = boardProjects
+        if next.contains(where: { BoardProjects.matches(clean, $0) }) { next.removeAll { BoardProjects.matches(clean, $0) } }
+        else { next.append(clean) }
+        boardProjects = next
+    }
+    mutating func clearProjects() { boardProjects = [] }
     func includesActivity(_ timestamp: Int, now: Int) -> Bool {
         guard boardAgeHours > 0 else { return true }
         let cutoff = boardAgeHours == 24 ? BoardAge.day : BoardAge.age(boardAgeHours * 3600 - 1)
         return BoardAge.age(max(0, now - timestamp)).rawValue <= cutoff.rawValue
     }
-    func includesSession(_ session: Session, prs: [PullRequest], now: Int) -> Bool {
-        (showEnded || session.active) && (boardComputer.isEmpty || boardComputer == session.machine)
-            && includesActivity(session.boardActivity(now, prs: prs), now: now)
+    func includesSession(_ session: Session, prs: [PullRequest], now: Int, includeProject: Bool = true, matchPrProjects: Bool = false) -> Bool {
+        let matchesProject = !includeProject || includesProject(session.projectKey) || (matchPrProjects && prs.contains { includesProject($0.projectKey) })
+        return (showEnded || session.active) && (boardComputer.isEmpty || boardComputer == session.machine)
+            && matchesProject && includesActivity(session.boardActivity(now, prs: prs), now: now)
     }
     func visible(_ key: String) -> Bool { Self.optInStats.contains(key) ? shownStats?.contains(key) ?? false : !hidden.contains(key) }
     mutating func toggle(_ key: String) {
