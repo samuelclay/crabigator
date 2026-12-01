@@ -1837,6 +1837,7 @@ export class SessionDO implements DurableObject {
                 attention_prompt_count: this.persistentState.attentionPromptCount ?? null,
                 desktop_connected: this.liveDesktopSocket() !== null,
                 disconnected_at: this.disconnectedAt,
+                flow: this.persistentState.lastFlow ?? null,
                 viewer_websockets: this.state.getWebSockets('viewer').length,
                 has_active_viewers: this.hasActiveViewers(),
             }),

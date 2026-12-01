@@ -1,7 +1,7 @@
 import { hasRecapContent } from '../recap';
-import { disconnectedSessions } from '../session-presence';
+import { sessionPresence } from '../session-presence';
 import type { Env } from '../types/env';
-import type { SessionPr } from '../types/session';
+import type { FlowEvent, SessionPr } from '../types/session';
 import { jsonResponse } from '../router';
 import { requireDeviceAuth, requireMobileAuth } from '../auth/middleware';
 import { watchedPrRows, watchedPlaceholderPr } from './watched-prs';
@@ -317,6 +317,8 @@ interface BoardEntry {
         device_name: string;
         /** The session's latest recap brief, when one was recorded. */
         recap: SessionRecapBrief | null;
+        /** The live session's current flow scene and dials, or null when ended or off. */
+        flow: FlowEvent | null;
     }[];
     /** Trackers that don't own this PR. Session view still groups them here. */
     touching: BoardEntry['sessions'];
@@ -441,6 +443,7 @@ function boardSession(row: BoardSessionRow, primary: boolean): BoardSession {
         deletions: row.deletions || 0,
         device_name: deviceLabel(row.device_name),
         recap: sessionRecap(row.recap),
+        flow: null,
     };
 }
 
@@ -823,9 +826,14 @@ async function buildPrBoard(env: Env, groupId: string): Promise<Response> {
     const candidates = new Map(markPool.filter(session => session.active).map(session => [session.session_id, {
         id: session.session_id, lastSeen: session.last_seen_at || session.started_at,
     }]));
-    const disconnected = await disconnectedSessions(env, [...candidates.values()]);
+    const { disconnected, flows } = await sessionPresence(env, [...candidates.values()]);
     for (const session of markPool) {
-        if (disconnected.has(session.session_id)) session.active = false;
+        if (disconnected.has(session.session_id)) {
+            session.active = false;
+            session.flow = null;
+        } else if (session.active) {
+            session.flow = flows.get(session.session_id) ?? null;
+        }
     }
     const marks = assignSessionMarks(markPool);
 

@@ -118,6 +118,17 @@ it('returns session statistics for standalone sessions and ended PR sessions', a
     desktop.send(JSON.stringify({ ...turn, prompts: 9, prompts_changed_at: 1900, completions: 8, completions_changed_at: 2000, context_used: 64000, context_limit: 200000 }));
     await expect.poll(liveStats).toMatchObject({ context_used: 64000, context_limit: 200000 });
 
+    // Live sessions carry their current flow scene onto the PR board; ended or off scenes return null.
+    const flowEvent = { type: 'flow', scene: 'train', seed: 737, hue: 210, level: 6.5, waiting: false, night: false, tint: 'normal', boost: 0 };
+    desktop.send(JSON.stringify(flowEvent));
+    await expect.poll(async () => (await read()).sessions.find((s: any) => s.session_id === 'stats-1').flow).toMatchObject(flowEvent);
+    const withFlow = await read();
+    expect(withFlow.prs[0].touching.find((s: any) => s.session_id === 'stats-1').flow).toMatchObject(flowEvent);
+    expect(withFlow.prs[0].sessions.find((s: any) => s.session_id === 'stats-0').flow).toBeNull();
+    // Turning flow off on desktop clears it on the board.
+    desktop.send(JSON.stringify({ ...flowEvent, scene: null }));
+    await expect.poll(async () => (await read()).sessions.find((s: any) => s.session_id === 'stats-1').flow).toBeNull();
+
     // A dead desktop retains its last state in D1 until cleanup. Both the
     // standalone row and its PR sub-row must stop appearing live meanwhile.
     desktop.close();
