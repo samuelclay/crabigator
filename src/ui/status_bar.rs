@@ -469,6 +469,12 @@ impl StatusBarRenderer {
     pub fn invalidate(&mut self) {
         self.needs_full_clear = true;
         self.last_flow_cells = None;
+        self.last_flow_rows.clear();
+    }
+
+    /// True when the next draw must clear and repaint the full widget area.
+    pub fn needs_full_clear(&self) -> bool {
+        self.needs_full_clear
     }
 
     /// Repaint only changed cells of a scene's `Cells` grid directly into the
@@ -1855,5 +1861,219 @@ mod tests {
             now_ms,
             true,
         );
+    }
+
+    #[test]
+    fn child_erase_display_does_not_black_out_incremental_status_bar() {
+        use crate::git::FileStatus;
+        use crate::parsers::{ChangeNode, ChangeType, FileChanges, NodeKind};
+        use crate::platforms::SessionState;
+        use crate::terminal::{FilterAction, ScrollRegionFilter};
+        use std::path::Path;
+
+        let cols = 140u16;
+        let rows = 36u16;
+        let status_rows = 10u16;
+        let pty_rows = rows - status_rows;
+        let layout = Layout {
+            pty_rows,
+            total_cols: cols,
+            status_rows,
+            handoff_rows: 0,
+        };
+        let rect = flow_column_rect(&layout).unwrap();
+
+        let mut stats = SessionStats::new();
+        stats.platform_stats.state = SessionState::Thinking;
+        stats.platform_stats.prompts = 2;
+        let git = GitState {
+            is_repo: true,
+            branch: "main".to_string(),
+            files: vec![FileStatus {
+                path: "src/app.rs".to_string(),
+                status: "M".to_string(),
+                additions: 12,
+                deletions: 4,
+                is_folder: false,
+                file_count: 0,
+            }],
+            ..Default::default()
+        };
+        let diff = DiffSummary::from_files(vec![FileChanges {
+            path: "src/app.rs".to_string(),
+            language: "Rust".to_string(),
+            changes: vec![ChangeNode {
+                kind: NodeKind::Function,
+                name: "write_pty_output".to_string(),
+                scope: vec!["App".to_string()],
+                change_type: ChangeType::Modified,
+                additions: 12,
+                deletions: 4,
+                file_path: Some("src/app.rs".to_string()),
+                line_number: Some(1500),
+                children: Vec::new(),
+            }],
+        }]);
+        let pairing = PairingState::default();
+        let update = UpdateState::default();
+        let recap = RecapState::default();
+        let mark = SessionMark::from_seed("erase-regression-test");
+        let prefs = crate::config::FlowPreferences::default();
+        let mut flow_col = crate::flow::FlowColumn::new("erase-regression-test", mark, None, &prefs);
+        flow_col.set_geometry(Some(rect));
+        flow_col.sync_state(SessionState::Thinking);
+        flow_col.tick();
+        let cooldowns = Cooldowns::default();
+        let cwd = Path::new("/tmp/crabigator-test");
+        let now_ms = 1_700_000_000_000u64;
+
+        let mut host = vt100::Parser::new(rows, cols, 0);
+        let mut child = vt100::Parser::new(pty_rows, cols, 0);
+        let mut filter = ScrollRegionFilter::new(pty_rows).with_alt_screen_strip(true);
+        let mut renderer = StatusBarRenderer::new();
+
+        // Set scroll region and draw initial status bar (all 4 modules + Flow).
+        host.process(escape::scroll_region(1, pty_rows).as_bytes());
+        let mut init_out = Vec::new();
+        renderer
+            .draw(
+                &mut init_out,
+                &layout,
+                &stats,
+                &git,
+                1,
+                &diff,
+                1,
+                Some("Agy erase test"),
+                &[],
+                IdeKind::VsCode,
+                cwd,
+                None,
+                &pairing,
+                &update,
+                &recap,
+                false,
+                &[],
+                "",
+                Some((0, 0)),
+                b"",
+                &cooldowns,
+                now_ms,
+                mark,
+                false,
+                flow_col.view(),
+                flow_col.frame_cells(),
+                flow_col.frame_exact_width() == Some(rect.width),
+            )
+            .unwrap();
+        host.process(&init_out);
+
+        // Simulate Antigravity / Codex emitting CSI 2 J, CSI J, and an
+        // out-of-bounds cursor move while the status bar sits below pty_rows.
+        let child_stream =
+            b"\x1b[H\x1b[2Jhello\r\n\n\x1b[J\x1b[2Aworking...\r\n\x1b[32;1Hoverflow";
+        let filtered = filter.scan_actions(child_stream);
+        for action in filtered.actions {
+            match action {
+                FilterAction::Output(bytes) => {
+                    child.process(&bytes);
+                    host.process(&bytes);
+                }
+                FilterAction::EraseDisplay {
+                    kind,
+                    raw,
+                    origin_mode,
+                    region,
+                } => {
+                    child.process(&raw);
+                    let host_bytes =
+                        filter.erase_display_for_host(kind, origin_mode, region, child.screen());
+                    host.process(&host_bytes);
+                }
+                FilterAction::TerminalReset { kind, raw } => {
+                    child.process(&raw);
+                    let host_bytes = filter.terminal_reset_for_host(kind, &raw, child.screen());
+                    host.process(&host_bytes);
+                }
+            }
+        }
+
+        // Now perform an incremental Stats + Flow update (just like a throbber
+        // or token tick). Every module in the widget area must still be intact.
+        stats.platform_stats.prompts = 3;
+        flow_col.tick();
+        let mut inc_out = Vec::new();
+        renderer
+            .draw(
+                &mut inc_out,
+                &layout,
+                &stats,
+                &git,
+                1,
+                &diff,
+                1,
+                Some("Agy erase test"),
+                &[],
+                IdeKind::VsCode,
+                cwd,
+                None,
+                &pairing,
+                &update,
+                &recap,
+                false,
+                &[],
+                "",
+                Some(child.screen().cursor_position()),
+                &child.screen().attributes_formatted(),
+                &cooldowns,
+                now_ms + 500,
+                mark,
+                false,
+                flow_col.view(),
+                flow_col.frame_cells(),
+                flow_col.frame_exact_width() == Some(rect.width),
+            )
+            .unwrap();
+        host.process(&inc_out);
+
+        // Compare every cell in the status bar rows against a fresh full draw.
+        let mut full_out = Vec::new();
+        draw_status_bar(
+            &mut full_out,
+            &layout,
+            &stats,
+            &git,
+            &diff,
+            Some("Agy erase test"),
+            &[],
+            IdeKind::VsCode,
+            cwd,
+            None,
+            &pairing,
+            &update,
+            &recap,
+            false,
+            &[],
+            "",
+            Some(child.screen().cursor_position()),
+            &cooldowns,
+            now_ms + 500,
+            mark,
+            false,
+            flow_col.view(),
+        )
+        .unwrap();
+        let mut full_vt = vt100::Parser::new(rows, cols, 0);
+        full_vt.process(&full_out);
+
+        for r in pty_rows..rows {
+            for c in 0..cols {
+                assert_eq!(
+                    host.screen().cell(r, c),
+                    full_vt.screen().cell(r, c),
+                    "status bar cell ({r}, {c}) diverged after child ED 0/2"
+                );
+            }
+        }
     }
 }

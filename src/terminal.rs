@@ -27,4 +27,4 @@ pub use kitty::KittyKeyboardTracker;
 pub use osc::OscScanner;
 pub use pty::PlatformPty;
 pub use queries::QueryResponder;
-pub use redraw::ScrollRegionFilter;
+pub use redraw::{FilterAction, ScrollRegionFilter};

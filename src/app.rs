@@ -32,8 +32,9 @@ use crate::recap::RecapManager;
 use crate::session_mark::SessionMark;
 use crate::slack::SlackThread;
 use crate::terminal::{
-    escape, forward_key_to_pty, forward_mouse_to_pty, DsrChunk, DsrHandler, KittyKeyboardTracker,
-    OscScanner, OutputBoundary, PlatformPty, QueryResponder, ScrollRegionFilter,
+    escape, forward_key_to_pty, forward_mouse_to_pty, DsrChunk, DsrHandler, FilterAction,
+    KittyKeyboardTracker, OscScanner, OutputBoundary, PlatformPty, QueryResponder,
+    ScrollRegionFilter,
 };
 use crate::ui::cooldown::{self, Cooldowns};
 use crate::ui::{
@@ -1154,7 +1155,11 @@ impl App {
                     }
                     let quiet_for = last_pty_output.elapsed();
                     let since_draw = last_status_draw.elapsed();
-                    let draw_throttle = if is_idle { STATUS_DRAW_INTERVAL_IDLE } else { status_debounce };
+                    let draw_throttle = if is_idle && !self.status_bar_renderer.needs_full_clear() {
+                        STATUS_DRAW_INTERVAL_IDLE
+                    } else {
+                        status_debounce
+                    };
 
                     // Draw if the PTY allows AND debounce passed
                     if can_draw && !repainted && since_draw >= draw_throttle {
@@ -1357,7 +1362,9 @@ impl App {
                     }
                     if flow_unpainted.is_some() && self.can_draw_status(last_pty_output) {
                         flow_unpainted = None;
-                        if self.last_status_bar_hash.is_none() {
+                        if self.last_status_bar_hash.is_none()
+                            || self.status_bar_renderer.needs_full_clear()
+                        {
                             self.draw_status_bar()?;
                             last_status_draw = Instant::now();
                         } else {
@@ -1526,29 +1533,81 @@ impl App {
                     // its key reports change mode along with the child.
                     self.kitty_keyboard.scan(&passthrough);
 
-                    let scroll_region_result = self.scroll_region_filter.scan(&passthrough);
+                    let scroll_region_result = self.scroll_region_filter.scan_actions(&passthrough);
                     if scroll_region_result.needs_redraw {
                         self.last_status_bar_hash = None;
                         self.status_bar_renderer.invalidate();
                     }
-                    let terminal_output = scroll_region_result.output;
-                    if terminal_output.is_empty() {
+                    if scroll_region_result.actions.is_empty() {
                         continue;
                     }
-                    wrote_output = true;
-                    self.pty_output_seq = self.pty_output_seq.wrapping_add(1);
-
-                    // History and the live screen must see the same filtered
-                    // stream as the host, including alternate-screen handling.
-                    if let Err(e) = self.capture_manager.capture_output(&terminal_output) {
-                        eprintln!("Capture error: {}", e);
-                    }
-                    self.platform_pty.process_output(&terminal_output);
-                    self.output_boundary.scan(&terminal_output);
-                    self.flow.hear_output(terminal_output.len());
                     // Track autocomplete suggestions from raw PTY bytes
                     self.suggestion_tracker.process(&passthrough);
-                    stdout.write_all(&terminal_output)?;
+
+                    // History and the live screen stay in lockstep with the child
+                    // viewport, while display erases and resets are rewritten for
+                    // the host terminal so Crabigator's widgets below `pty_rows`
+                    // are never wiped.
+                    for action in scroll_region_result.actions {
+                        match action {
+                            FilterAction::Output(terminal_output) => {
+                                if terminal_output.is_empty() {
+                                    continue;
+                                }
+                                wrote_output = true;
+                                self.pty_output_seq = self.pty_output_seq.wrapping_add(1);
+                                if let Err(e) =
+                                    self.capture_manager.capture_output(&terminal_output)
+                                {
+                                    eprintln!("Capture error: {}", e);
+                                }
+                                self.platform_pty.process_output(&terminal_output);
+                                self.output_boundary.scan(&terminal_output);
+                                self.flow.hear_output(terminal_output.len());
+                                stdout.write_all(&terminal_output)?;
+                            }
+                            FilterAction::EraseDisplay {
+                                kind,
+                                raw,
+                                origin_mode,
+                                region,
+                            } => {
+                                wrote_output = true;
+                                self.pty_output_seq = self.pty_output_seq.wrapping_add(1);
+                                if let Err(e) = self.capture_manager.capture_output(&raw) {
+                                    eprintln!("Capture error: {}", e);
+                                }
+                                self.platform_pty.process_output(&raw);
+                                let host_bytes = self.scroll_region_filter.erase_display_for_host(
+                                    kind,
+                                    origin_mode,
+                                    region,
+                                    self.platform_pty.screen(),
+                                );
+                                self.output_boundary.scan(&host_bytes);
+                                self.flow.hear_output(raw.len());
+                                stdout.write_all(&host_bytes)?;
+                            }
+                            FilterAction::TerminalReset { kind, raw } => {
+                                wrote_output = true;
+                                self.pty_output_seq = self.pty_output_seq.wrapping_add(1);
+                                if let Err(e) = self.capture_manager.capture_output(&raw) {
+                                    eprintln!("Capture error: {}", e);
+                                }
+                                self.platform_pty.process_output(&raw);
+                                let host_bytes = self
+                                    .scroll_region_filter
+                                    .terminal_reset_for_host(
+                                        kind,
+                                        &raw,
+                                        self.platform_pty.screen(),
+                                    );
+                                self.output_boundary.scan(&host_bytes);
+                                self.flow.hear_output(raw.len());
+                                stdout.write_all(&host_bytes)?;
+                            }
+                        }
+                    }
                 }
                 DsrChunk::Request => {
                     // Respond with cursor position from our vt100 parser
@@ -1834,8 +1893,10 @@ impl App {
             hasher.finish()
         };
 
-        // Skip redraw if nothing changed
-        if self.last_status_bar_hash == Some(current_hash) {
+        // Skip redraw if nothing changed and no full repaint is pending
+        if !self.status_bar_renderer.needs_full_clear()
+            && self.last_status_bar_hash == Some(current_hash)
+        {
             return Ok(());
         }
         self.last_status_bar_hash = Some(current_hash);

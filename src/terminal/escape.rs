@@ -280,8 +280,23 @@ pub const WRAP_ON: &str = "\x1b[?7h";
 /// Clear from cursor to end of screen (ED mode 0)
 pub const CLEAR_TO_END: &str = "\x1b[J";
 
+/// Clear from cursor to end of current line (EL mode 0)
+pub const CLEAR_LINE_TO_END: &str = "\x1b[K";
+
 /// Clear the entire current line (EL mode 2)
 pub const CLEAR_LINE: &str = "\x1b[2K";
+
+/// Selective erase from cursor to end of current line (DECSEL mode 0)
+pub const CLEAR_LINE_TO_END_SELECTIVE: &str = "\x1b[?K";
+
+/// Selective erase of the entire current line (DECSEL mode 2)
+pub const CLEAR_LINE_SELECTIVE: &str = "\x1b[?2K";
+
+/// Disable origin mode (DECOM reset: cursor addressing is relative to full screen)
+pub const ORIGIN_MODE_OFF: &str = "\x1b[?6l";
+
+/// Enable origin mode (DECOM set: cursor addressing is relative to scroll margins)
+pub const ORIGIN_MODE_ON: &str = "\x1b[?6h";
 
 /// Clear entire screen
 #[allow(dead_code)]
