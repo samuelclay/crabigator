@@ -285,6 +285,12 @@ final class ViewPanelTests: XCTestCase {
         app.buttons["Return to session"].tap()
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["List"].value as? String, "Selected, sidebar")
+        let close = app.buttons["Close session"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        let fullWidth = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Selected, full width"), object: app.buttons["List"])
+        XCTAssertEqual(XCTWaiter.wait(for: [fullWidth], timeout: 5), .completed)
+        XCTAssertFalse(app.buttons["Return to session"].exists)
     }
 
     func testQuickMenuGroupingMatchesViewPanel() throws {

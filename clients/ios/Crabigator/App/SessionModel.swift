@@ -292,7 +292,7 @@ import OSLog
         restoreSelection = false; pendingOpen = id
         if foreground { await refresh() }
     }
-    func close() { pendingOpen = nil; restoreSelection = false; navigation.selectedID = nil; selectionID = nil; stream.close() }
+    func close() { pendingOpen = nil; restoreSelection = false; navigation.selectedID = nil; navigation.expanded = true; selectionID = nil; stream.close() }
     func pair(code: String, origin: String) async {
         guard !loading else { return }; loading = true; error = nil; defer { loading = false }
         do {

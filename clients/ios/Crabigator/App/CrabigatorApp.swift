@@ -156,15 +156,27 @@ struct RootView: View {
     }
     @ViewBuilder func detail(wide: Bool, width: CGFloat) -> some View {
         ZStack {
-            if model.selectionID == nil {
-                VStack(spacing: 12) { Image(systemName: "terminal").font(.system(size: 40)).opacity(0.4); Text("Select a session").font(.system(size: 14)) }.foregroundStyle(Crab.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.selectionID == nil && outgoing == nil {
+                if !model.navigation.expanded {
+                    VStack(spacing: 12) { Image(systemName: "terminal").font(.system(size: 40)).opacity(0.4); Text("Select a session").font(.system(size: 14)) }.foregroundStyle(Crab.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                SessionDetail(model: model, stream: model.stream, wide: wide, active: !wide || !model.navigation.expanded, close: close).offset(x: pageOffset)
+                if model.selectionID != nil {
+                    SessionDetail(model: model, stream: model.stream, wide: wide, active: !wide || !model.navigation.expanded, close: close).offset(x: pageOffset)
+                }
                 if let outgoing { SessionDetail(model: model, stream: outgoing, wide: wide, active: false, close: {}).allowsHitTesting(false).accessibilityHidden(true).offset(x: outgoingOffset) }
             }
         }.background(Crab.ink).clipped().accessibilityHidden(wide && model.navigation.expanded)
     }
-    func close() { withAnimation(.easeInOut(duration: 0.32)) { outgoing = nil; model.close(); pageOffset = 0 } }
+    func close() {
+        navigation += 1; let epoch = navigation
+        if let old = model.stream.selected {
+            let frozen = SessionStream(); frozen.selected = old; frozen.history = model.stream.history; frozen.screen = model.stream.screen; frozen.historyLoaded = true; frozen.screenLoaded = true; frozen.details = model.stream.details
+            outgoing = frozen; outgoingOffset = 0
+        }
+        withAnimation(.easeInOut(duration: 0.36)) { model.close(); pageOffset = 0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { if navigation == epoch { outgoing = nil } }
+    }
     func select(_ session: Session, order: [Session], width: CGFloat) {
         navigation += 1; let epoch = navigation
         if let old = model.stream.selected, old.id != session.id {
