@@ -69,7 +69,7 @@ export const sessionSwitcherHtml = `
         <div class="switch-stack">
             <div class="switch-page switch-board" data-page="board">
                 <div class="switch-board-head" aria-hidden="true">${iconCrabigator}<span>＋</span>${iconSearch}${iconPerson}</div>
-                <div class="switch-filters" aria-hidden="true"><span>24h ⌄</span><span>Live ⌄</span><span>All computers ⌄</span><b>${iconSliders} View</b></div>
+                <div class="switch-filters" aria-hidden="true"><span>24h ⌄</span><span>All projects ⌄</span><span>All computers ⌄</span><b>${iconSliders} View</b></div>
                 <div class="switch-roster">
                     <div class="switch-machine">${iconDesktop} ClayBook <small>2 sessions ﹀</small></div>
                     <div class="switch-age">Last hour</div>

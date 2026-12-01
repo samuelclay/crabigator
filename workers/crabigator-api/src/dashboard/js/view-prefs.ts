@@ -21,10 +21,24 @@ export const viewPrefsJs = `
         }
 
         // The filters and PR board choices, in the terminal board's
-        // [pr_board] keys. maxAgeHours null shows every age, and computer ''
-        // shows every computer. 'detail' is the old recap switch: it only
-        // seeds the PR board's row set the first time (see viewSets).
-        const PRB_VIEW_DEFAULTS = { detail: 0, maxAgeHours: 24, liveOnly: false, view: 'sessions', computer: '' };
+        // [pr_board] keys. maxAgeHours null shows every age, computer ''
+        // shows every computer, and projects [] shows every project.
+        // 'detail' is the old recap switch: it only seeds the PR board's
+        // row set the first time (see viewSets).
+        const PRB_VIEW_DEFAULTS = { detail: 0, maxAgeHours: 24, liveOnly: false, view: 'sessions', computer: '', projects: [] };
+        function normalizeProjectList(list) {
+            if (!Array.isArray(list)) return [];
+            const seen = new Set();
+            const out = [];
+            for (const raw of list) {
+                const value = typeof raw === 'string' ? raw.trim() : '';
+                const lower = value.toLowerCase();
+                if (!value || seen.has(lower)) continue;
+                seen.add(lower);
+                out.push(value);
+            }
+            return out;
+        }
         let prBoardViewPrefs = (() => {
             let stored = {};
             try {
@@ -34,10 +48,136 @@ export const viewPrefsJs = `
             const prefs = Object.assign({}, PRB_VIEW_DEFAULTS, stored);
             prefs.maxAgeHours = VIEW_BANDS[viewBandIndex(prefs.maxAgeHours)].hours;
             prefs.computer = typeof prefs.computer === 'string' ? prefs.computer : '';
+            prefs.projects = normalizeProjectList(prefs.projects);
             return prefs;
         })();
         function savePrBoardView() {
             try { localStorage.setItem('crabigatorPrBoardView', JSON.stringify(prBoardViewPrefs)); } catch (e) {}
+        }
+
+        // ── Projects ───────────────────────────────────────────────────
+        // Canonical project key: owner/repo when known, else repo or folder name.
+        function projectKeyFromPath(cwd) {
+            const parts = String(cwd || '').trim().split(/[\\/]+/).filter(Boolean);
+            return parts.length ? parts[parts.length - 1] : '';
+        }
+        function projectKeyFromSession(session) {
+            if (!session) return '';
+            const owner = String(session.repo_owner || session.repoOwner || '').trim();
+            const name = String(session.repo_name || session.repoName || '').trim();
+            if (owner && name) return owner + '/' + name;
+            if (name) return name;
+            const dir = String(session.dir_name || '').trim();
+            if (dir) return dir;
+            return projectKeyFromPath(session.cwd);
+        }
+        function projectKeyFromPr(pr) {
+            if (!pr) return '';
+            const owner = String(pr.owner || '').trim();
+            const repo = String(pr.repo || '').trim();
+            if (owner && repo) return owner + '/' + repo;
+            return repo || owner;
+        }
+        // Merged and closed PRs stay in each session's Pull requests drawer, not on the PR board.
+        function prVisibleOnBoard(pr) {
+            const state = String(pr?.state || '').toUpperCase();
+            return state !== 'MERGED' && state !== 'CLOSED';
+        }
+        function shortProjectName(key) {
+            const text = String(key || '').trim();
+            const slash = text.lastIndexOf('/');
+            return slash === -1 ? text : text.slice(slash + 1);
+        }
+        // Match a candidate project key against one selected key.
+        // Two owner/repo keys must match both owner and repo; a bare name
+        // (missing repo_owner) matches any key with the same short name.
+        function projectKeyMatches(candidate, selectedKey) {
+            const a = String(candidate || '').trim().toLowerCase();
+            const b = String(selectedKey || '').trim().toLowerCase();
+            if (!a || !b) return false;
+            if (a === b) return true;
+            if (a.includes('/') !== b.includes('/')) {
+                return shortProjectName(a) === shortProjectName(b);
+            }
+            return false;
+        }
+        // Build sorted project options. Bare repo names (no owner) fold into
+        // the unique owner/repo that shares their short name so sessions
+        // missing repo_owner never duplicate owner/repo entries. Short names
+        // are shown when unique; owner/repo appears only when two distinct
+        // projects still share a short name.
+        function buildProjectOptions(keys, selected = [], allKeys = keys) {
+            const ownedByLower = new Map();
+            const ownedByShort = new Map();
+            for (const raw of [...(keys || []), ...(allKeys || []), ...(selected || [])]) {
+                const value = String(raw || '').trim();
+                if (!value || !value.includes('/')) continue;
+                const lower = value.toLowerCase();
+                if (ownedByLower.has(lower)) continue;
+                ownedByLower.set(lower, value);
+                const shortLower = shortProjectName(value).toLowerCase();
+                if (!ownedByShort.has(shortLower)) ownedByShort.set(shortLower, []);
+                ownedByShort.get(shortLower).push(value);
+            }
+            const canonicalize = raw => {
+                const value = String(raw || '').trim();
+                if (!value) return '';
+                const lower = value.toLowerCase();
+                if (value.includes('/')) return ownedByLower.get(lower) || value;
+                const owners = ownedByShort.get(lower);
+                return owners && owners.length === 1 ? owners[0] : value;
+            };
+            const byLower = new Map();
+            for (const raw of [...(keys || []), ...(selected || [])]) {
+                const value = canonicalize(raw);
+                const lower = value.toLowerCase();
+                if (!value || byLower.has(lower)) continue;
+                byLower.set(lower, value);
+            }
+            const unique = [...byLower.values()];
+            const counts = new Map();
+            for (const key of unique) {
+                const shortLower = shortProjectName(key).toLowerCase();
+                counts.set(shortLower, (counts.get(shortLower) || 0) + 1);
+            }
+            return unique.map(key => {
+                const short = shortProjectName(key);
+                const label = counts.get(short.toLowerCase()) > 1 ? key : short;
+                return { key, label };
+            }).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })
+                || a.key.localeCompare(b.key, undefined, { sensitivity: 'base' }));
+        }
+        function projectMatches(key, selected) {
+            if (!selected || !selected.length) return true;
+            return selected.some(item => projectKeyMatches(key, item));
+        }
+        function isProjectSelected(key, selected) {
+            if (!selected || !selected.length) return false;
+            return selected.some(item => projectKeyMatches(key, item));
+        }
+        function toggleProjectSelection(selected, key) {
+            const clean = String(key || '').trim();
+            if (!clean) return [];
+            const current = normalizeProjectList(selected);
+            const exists = current.some(item => projectKeyMatches(clean, item));
+            return exists ? current.filter(item => !projectKeyMatches(clean, item)) : current.concat(clean);
+        }
+        function projectChipLabel(selected, options) {
+            const list = normalizeProjectList(selected);
+            if (!list.length) return 'All projects';
+            // Dedupe selected items that fold into the same canonical option.
+            const matchedLabels = [];
+            const seenKeys = new Set();
+            for (const item of list) {
+                const found = (options || []).find(opt => projectKeyMatches(opt.key, item));
+                const id = (found ? found.key : item).toLowerCase();
+                if (seenKeys.has(id)) continue;
+                seenKeys.add(id);
+                matchedLabels.push(found ? found.label : shortProjectName(item));
+            }
+            if (!matchedLabels.length) return 'All projects';
+            if (matchedLabels.length === 1) return matchedLabels[0];
+            return matchedLabels.length + ' projects';
         }
 
         // ── What a row shows ───────────────────────────────────────────
@@ -155,7 +295,25 @@ export const viewPrefsJs = `
         }
 
         // ── Which sessions the List shows ──────────────────────────────
-        // The filter bar's time window and computer, applied to the List.
+        // The filter bar's time window, projects and computer, applied to the List.
+
+        function listSessionProjectKey(sessionId) {
+            const live = sessions.get(sessionId) || {};
+            const fromGit = projectKeyFromSession(live.git);
+            if (fromGit) return fromGit;
+            const listed = allSessions.find(session => session.id === sessionId) || {};
+            const fromListed = projectKeyFromSession({
+                repo_owner: live.repoOwner || listed.repo_owner,
+                repo_name: live.repoName || listed.repo_name,
+            });
+            if (fromListed) return fromListed;
+            if (typeof prBoardSessions !== 'undefined' && Array.isArray(prBoardSessions)) {
+                const board = prBoardSessions.find(session => session.session_id === sessionId);
+                const fromBoard = projectKeyFromSession(board);
+                if (fromBoard) return fromBoard;
+            }
+            return projectKeyFromSession({ cwd: live.cwd || listed.cwd, dir_name: listed.dir_name });
+        }
 
         // When a List session last mattered, by the PR board's rule: now
         // while it works or waits on you, else its last prompt, else its start.
@@ -171,9 +329,13 @@ export const viewPrefsJs = `
         // An open terminal always stays on the List, so nothing you are
         // reading can vanish. A session that is working, or waiting on a
         // question or a permission, never leaves for being old: its freshness
-        // is "now". The computer filter still applies to it.
+        // is "now". The project and computer filters still apply to it.
         function sessionInFilter(sessionId, now) {
             if (isFocusedMode() || expandedSessions.has(sessionId)) return true;
+            const projects = prBoardViewPrefs.projects;
+            if (projects && projects.length && !projectMatches(listSessionProjectKey(sessionId), projects)) {
+                return false;
+            }
             const computer = prBoardViewPrefs.computer;
             if (computer) {
                 const listed = allSessions.find(session => session.id === sessionId) || {};

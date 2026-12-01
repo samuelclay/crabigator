@@ -531,8 +531,9 @@ export const styleJs = `
                         if (sessionTime > group.mostRecentTime) group.mostRecentTime = sessionTime;
                     }
 
-                    // Add empty groups for historical projects (only in single-device mode)
-                    if (!isFocusedMode() && allProjects && allProjects.length > 0) {
+                    // Add empty groups for historical projects (only in single-device mode
+                    // when no project or computer filter is active)
+                    if (!isFocusedMode() && !prBoardViewPrefs.projects.length && !prBoardViewPrefs.computer && allProjects && allProjects.length > 0) {
                         for (const project of allProjects) {
                             if (!groups.has(project.cwd)) {
                                 groups.set(project.cwd, { sessions: [], mostRecentTime: project.last_active || 0 });

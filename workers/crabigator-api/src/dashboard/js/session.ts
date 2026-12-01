@@ -167,6 +167,12 @@ export const sessionJs = `
                             if (session.cwd) {
                                 sessionData.cwd = session.cwd;
                             }
+                            if (session.repo_owner !== undefined) {
+                                sessionData.repoOwner = session.repo_owner || '';
+                            }
+                            if (session.repo_name !== undefined) {
+                                sessionData.repoName = session.repo_name || '';
+                            }
                             if (session.started_at) {
                                 sessionData.startedAt = session.started_at;
                             }
@@ -578,6 +584,8 @@ export const sessionJs = `
                 lastScrollTop: 0,
                 startedAt: session.started_at,
                 cwd: session.cwd,
+                repoOwner: previous?.repoOwner || session.repo_owner || '',
+                repoName: previous?.repoName || session.repo_name || '',
                 platform: null,
                 deviceName: session.device_name || null,
                 lastActivityAt: getSessionActivityTime(session),

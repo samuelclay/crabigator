@@ -1568,12 +1568,15 @@ export const prBoardJs = `
             // that ended render stale so the live ones stand out.
             // Session-less PRs (watches) stay PR blocks in both views.
             const prView = prBoardViewPrefs.view === 'prs';
-            // The filter bar's computer: only that computer's sessions count.
+            // The filter bar's computer and projects: only matching sessions and PRs count.
             const onComputer = s => !prBoardViewPrefs.computer || prbDeviceLabel(s) === prBoardViewPrefs.computer;
+            const selectedProjects = prBoardViewPrefs.projects || [];
+            const onProject = key => projectMatches(key, selectedProjects);
             prbObserveBoard();
             const entries = [];
             const sessBlocks = new Map();
             for (const e of prBoardEntries) {
+                if (!prVisibleOnBoard(e.pr)) continue;
                 const disposition = prDisposition(e.pr);
                 if (disposition === 'dismissed') continue;
                 const primary = disposition === 'primary';
@@ -1591,6 +1594,7 @@ export const prBoardJs = `
                     && prbContributorSessions(e).length && !e.pr.watched) continue;
                 if (prView || !contributors.length) {
                     if (prView && !primary && !e.pr.watched) continue;
+                    if (!onProject(projectKeyFromPr(e))) continue;
                     const ordered = sessions.slice().sort((a, b) =>
                         (a.active ? 0 : 1) - (b.active ? 0 : 1)
                         || prbSessionFreshness(b, now) - prbSessionFreshness(a, now));
@@ -1633,6 +1637,10 @@ export const prBoardJs = `
                 }
             }
             for (const block of sessBlocks.values()) {
+                if (!onProject(projectKeyFromSession(block.session))
+                    && !block.prs.some(sub => onProject(projectKeyFromPr(sub.entry)))) {
+                    continue;
+                }
                 // The block's PRs in the board's attention order; the lead
                 // PR's repository is where the block sits on the board.
                 block.prs.sort((a, b) => prbAttentionRank(a.entry.pr) - prbAttentionRank(b.entry.pr)
@@ -1661,11 +1669,13 @@ export const prBoardJs = `
             // session-id match counts.
             const workspaces = [];
             for (const s of prBoardSessions) {
-                if (!s.active || !onComputer(s)) continue;
+                if (!s.active || !onComputer(s) || !onProject(projectKeyFromSession(s))) continue;
                 const sessKey = s.session_id || s.dir_name;
                 if (!prView && sessBlocks.has(sessKey)) continue;
                 const represented = !!s.session_id && prBoardEntries.some(e =>
-                    (e.sessions || []).some(es => es.session_id === s.session_id));
+                    prVisibleOnBoard(e.pr)
+                    && (!prView || onProject(projectKeyFromPr(e)))
+                    && (e.sessions || []).some(es => es.session_id === s.session_id));
                 if (represented) continue;
                 workspaces.push({
                     kind: 'session',

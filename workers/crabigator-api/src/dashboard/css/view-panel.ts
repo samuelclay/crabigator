@@ -82,6 +82,7 @@ export const viewPanelCss = `
     flex: none;
     white-space: nowrap;
 }
+.filter-chip > span:not(.chip-dot) { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .filter-chip .icon-chevron-down { color: var(--vp-muted); flex: none; }
 .filter-chip[aria-expanded="true"] { border-color: var(--vp-accent); }
 .chip-dot { display: block; width: 8px; height: 8px; border-radius: 4px; flex: none; }
@@ -147,6 +148,9 @@ export const viewPanelCss = `
     .chip-menu-item[aria-checked="true"]:hover { background: var(--vp-accent-tint); }
 }
 .chip-menu-check { flex: none; width: 16px; color: var(--vp-accent); font-weight: 700; }
+.chip-menu-box { display: block; flex: none; width: 14px; height: 14px; border-radius: 4px; border: 2px solid #6B7684; }
+.chip-menu-item[aria-checked="true"] .chip-menu-box { border-color: var(--vp-accent); background: var(--vp-accent); }
+.chip-menu-sep { height: 1px; margin: 4px 6px; background: var(--vp-line); flex: none; }
 
 /* Sessions the filters hide are counted under the List, never dropped silently. */
 .filter-note { padding: 0 20px 24px; }

@@ -234,7 +234,21 @@ export const eventsJs = `
                     break;
                 case 'git':
                     if (sessionData) {
+                        const prevProject = projectKeyFromSession(sessionData.git)
+                            || projectKeyFromSession({ repo_owner: sessionData.repoOwner, repo_name: sessionData.repoName });
                         sessionData.git = event;
+                        if (event.repo_owner !== undefined) sessionData.repoOwner = event.repo_owner || '';
+                        if (event.repo_name !== undefined) sessionData.repoName = event.repo_name || '';
+                        const listSession = allSessions.find(session => session.id === sessionId);
+                        if (listSession) {
+                            if (event.repo_owner !== undefined) listSession.repo_owner = event.repo_owner || '';
+                            if (event.repo_name !== undefined) listSession.repo_name = event.repo_name || '';
+                        }
+                        if (projectKeyFromSession(event) !== prevProject) {
+                            refreshListFilter();
+                            renderFilterBar();
+                            renderViewPanel();
+                        }
                         updateSessionSummary(sessionId, sessionData);
                         if (sessionData.prs?.length) {
                             updatePrList(sessionId, sessionData.prs);

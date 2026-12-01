@@ -8,7 +8,9 @@ function viewPrefs(stored = {}, oldStats = {}) {
     const storage = new Map(Object.entries(stored));
     const api = runInNewContext(embedded('view-prefs') + `
         ({ viewSets, prBoardViewPrefs, toggleViewSetItem, deriveSessionStats, groupByChoice, groupByPrefs,
-           viewBandIndex, terminalHeightLabel, bands: VIEW_BANDS })`, {
+           viewBandIndex, terminalHeightLabel, bands: VIEW_BANDS,
+           projectKeyFromPath, projectKeyFromSession, projectKeyFromPr, prVisibleOnBoard, shortProjectName, projectKeyMatches,
+           buildProjectOptions, projectMatches, isProjectSelected, toggleProjectSelection, projectChipLabel })`, {
         localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
         sidebarVisibleStats: oldStats,
     });
@@ -93,7 +95,7 @@ function listFilter(prefs, rows, open = []) {
     const hour = 3600, now = 1000 * hour;
     const max = [1, 3, 6, 9, 12, 24].map(hours => hours * hour);
     const context = {
-        prBoardViewPrefs: { maxAgeHours: 24, computer: '', ...prefs },
+        prBoardViewPrefs: { maxAgeHours: 24, computer: '', projects: [], ...prefs },
         allSessions: rows.map(row => ({ ...row, prompts_changed_at: row.prompted ? now - row.prompted * hour : 0,
             started_at: now - (row.started ?? 100) * hour })),
         sessions: new Map(rows.map(row => [row.id, {}])), expandedSessions: new Set(open),
@@ -101,7 +103,11 @@ function listFilter(prefs, rows, open = []) {
         prbBucketIndex: age => { const index = max.findIndex(limit => age < limit); return index === -1 ? max.length : index; },
     };
     const inFilter = runInNewContext(
-        functions(embedded('view-prefs'), ['viewBandIndex', 'listSessionFreshness', 'sessionInFilter'])
+        functions(embedded('view-prefs'), [
+            'viewBandIndex', 'projectKeyFromPath', 'projectKeyFromSession', 'shortProjectName',
+            'projectKeyMatches', 'projectMatches',
+            'listSessionProjectKey', 'listSessionFreshness', 'sessionInFilter',
+        ])
         + functions(embedded('pr-board'), ['prbDeviceLabel'])
         + '\nconst VIEW_BANDS = [1, 3, 6, 9, 12, 24, null].map(hours => ({ hours }));\nsessionInFilter', context);
     return rows.filter(row => inFilter(row.id, now)).map(row => row.id);
@@ -138,6 +144,77 @@ test('the computer filter matches a name however its spaces and .local are writt
     assert.deepEqual(listFilter({ computer: '' }, rows), ['studio', 'book', 'book-question', 'unnamed']);
 });
 
+test('the project filter matches one or more projects and keeps open terminals visible', () => {
+    const rows = [
+        { id: 'crab', state: 'complete', prompted: 1, repo_owner: 'samuelclay', repo_name: 'crabigator', cwd: '/p/crabigator' },
+        { id: 'worktree', state: 'complete', prompted: 1, repo_owner: 'SamuelClay', repo_name: 'Crabigator', cwd: '/p/crabigator/.worktrees/feat' },
+        { id: 'news', state: 'complete', prompted: 1, repo_owner: 'samuelclay', repo_name: 'NewsBlur', cwd: '/p/NewsBlur' },
+        { id: 'notes', state: 'complete', prompted: 1, cwd: '/tmp/notes/' },
+        { id: 'news-open', state: 'complete', prompted: 90, repo_owner: 'samuelclay', repo_name: 'NewsBlur', cwd: '/p/NewsBlur' },
+    ];
+    assert.deepEqual(listFilter({ projects: ['samuelclay/crabigator'] }, rows), ['crab', 'worktree']);
+    assert.deepEqual(listFilter({ projects: ['samuelclay/crabigator', 'notes'] }, rows), ['crab', 'worktree', 'notes']);
+    assert.deepEqual(listFilter({ projects: ['samuelclay/crabigator'] }, rows, ['news-open']), ['crab', 'worktree', 'news-open'],
+        'An open terminal stays whichever projects are chosen');
+    assert.deepEqual(listFilter({ projects: [] }, rows), ['crab', 'worktree', 'news', 'notes']);
+});
+
+test('project options use short names when unique and owner/repo only to disambiguate', () => {
+    const { buildProjectOptions, projectChipLabel, toggleProjectSelection, projectKeyFromSession, projectKeyFromPr } = viewPrefs();
+    assert.equal(projectKeyFromSession({ repo_owner: 'acme', repo_name: 'app', cwd: '/tmp/worktree' }), 'acme/app');
+    assert.equal(projectKeyFromSession({ cwd: '/Users/sam/projects/scratch/' }), 'scratch');
+    assert.equal(projectKeyFromPr({ owner: 'acme', repo: 'app' }), 'acme/app');
+
+    const unique = buildProjectOptions(['samuelclay/crabigator', 'samuelclay/NewsBlur', 'notes']);
+    assert.deepEqual(plain(unique), [
+        { key: 'samuelclay/crabigator', label: 'crabigator' },
+        { key: 'samuelclay/NewsBlur', label: 'NewsBlur' },
+        { key: 'notes', label: 'notes' },
+    ]);
+    assert.equal(projectChipLabel([], unique), 'All projects');
+    assert.equal(projectChipLabel(['samuelclay/crabigator'], unique), 'crabigator');
+    assert.equal(projectChipLabel(['samuelclay/crabigator', 'notes'], unique), '2 projects');
+
+    const dup = buildProjectOptions(['samuelclay/crabigator', 'other/crabigator', 'samuelclay/NewsBlur'], ['offline/app']);
+    assert.deepEqual(plain(dup), [
+        { key: 'offline/app', label: 'app' },
+        { key: 'samuelclay/NewsBlur', label: 'NewsBlur' },
+        { key: 'other/crabigator', label: 'other/crabigator' },
+        { key: 'samuelclay/crabigator', label: 'samuelclay/crabigator' },
+    ]);
+    assert.equal(projectChipLabel(['samuelclay/crabigator'], dup), 'samuelclay/crabigator');
+
+    let selected = [];
+    selected = toggleProjectSelection(selected, 'samuelclay/crabigator');
+    selected = toggleProjectSelection(selected, 'samuelclay/NewsBlur');
+    assert.deepEqual(plain(selected), ['samuelclay/crabigator', 'samuelclay/NewsBlur']);
+    selected = toggleProjectSelection(selected, 'SAMUELCLAY/CRABIGATOR');
+    assert.deepEqual(plain(selected), ['samuelclay/NewsBlur']);
+    selected = toggleProjectSelection(selected, '');
+    assert.deepEqual(plain(selected), []);
+
+    // Bare repo names fold into their unique owner/repo instead of creating duplicates.
+    const folded = buildProjectOptions(['newsblur', 'samuelclay/NewsBlur', 'samuelclay/crabigator']);
+    assert.deepEqual(plain(folded), [
+        { key: 'samuelclay/crabigator', label: 'crabigator' },
+        { key: 'samuelclay/NewsBlur', label: 'NewsBlur' },
+    ]);
+    assert.equal(projectChipLabel(['newsblur', 'samuelclay/NewsBlur'], folded), 'NewsBlur');
+    assert.equal(viewPrefs().projectMatches('newsblur', ['samuelclay/NewsBlur']), true);
+    assert.equal(viewPrefs().projectMatches('other/crabigator', ['samuelclay/crabigator']), false);
+    // An older/allKeys owner/repo still canonicalizes a visible bare name.
+    const fromAll = buildProjectOptions(['newsblur'], [], ['samuelclay/NewsBlur']);
+    assert.deepEqual(plain(fromAll), [{ key: 'samuelclay/NewsBlur', label: 'NewsBlur' }]);
+
+    // Merged and closed PRs are excluded from the PR board.
+    const { prVisibleOnBoard } = viewPrefs();
+    assert.equal(prVisibleOnBoard({ state: 'OPEN' }), true);
+    assert.equal(prVisibleOnBoard({ state: '' }), true);
+    assert.equal(prVisibleOnBoard({ state: 'MERGED' }), false);
+    assert.equal(prVisibleOnBoard({ state: 'CLOSED' }), false);
+    assert.equal(prVisibleOnBoard({ state: 'merged' }), false);
+});
+
 test('a saved set wins outright, and one change saves only that set', () => {
     const { viewSets, toggleViewSetItem, storage } = viewPrefs({
         crabigatorPrBoardView: JSON.stringify({ detail: 1 }),
@@ -171,11 +248,12 @@ test('the time window keeps its stored hours, and anything else means every age'
     assert.equal(viewBandIndex(24), 5);
     for (const all of [null, 0, undefined, 48]) assert.equal(viewBandIndex(all), 6);
     assert.equal(viewPrefs().prBoardViewPrefs.maxAgeHours, 24, 'The board opens on 24 hours');
-    const saved = viewPrefs({ crabigatorPrBoardView: JSON.stringify({ maxAgeHours: 0, liveOnly: true, view: 'prs' }) }).prBoardViewPrefs;
+    const saved = viewPrefs({ crabigatorPrBoardView: JSON.stringify({ maxAgeHours: 0, liveOnly: true, view: 'prs', projects: ['acme/app', 'ACME/APP', ''] }) }).prBoardViewPrefs;
     assert.equal(saved.maxAgeHours, null);
     assert.equal(saved.liveOnly, true);
     assert.equal(saved.view, 'prs');
     assert.equal(saved.computer, '', 'Every computer until one is chosen');
+    assert.deepEqual(plain(saved.projects), ['acme/app'], 'Saved projects dedupe case-insensitively');
 });
 
 test('each stored terminal height has a name beside its pixels', () => {

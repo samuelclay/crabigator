@@ -49,6 +49,67 @@ export const viewPanelJs = `
             return [...names].sort((a, b) => a.localeCompare(b));
         }
 
+        // Projects present under the active time, computer and ended filters
+        // (plus any currently selected projects). All known sessions/PRs still
+        // seed canonical owner/repo folding so bare names never duplicate them.
+        function knownProjects(scope = boardScope()) {
+            const now = Math.floor(Date.now() / 1000);
+            const maxBucket = viewBandIndex(prBoardViewPrefs.maxAgeHours);
+            const computer = prBoardViewPrefs.computer;
+            const onComputer = s => !computer || prbDeviceLabel(s) === computer;
+            const allKeys = [];
+            for (const session of allSessions) allKeys.push(listSessionProjectKey(session.id) || projectKeyFromSession(session));
+            for (const session of prBoardSessions) allKeys.push(projectKeyFromSession(session));
+            for (const entry of prBoardEntries) {
+                allKeys.push(projectKeyFromPr(entry));
+                for (const session of prbContributorSessions(entry)) allKeys.push(projectKeyFromSession(session));
+            }
+            const visibleKeys = [];
+            if (scope === 'board') {
+                const activeRepos = new Set();
+                for (const s of prBoardSessions) {
+                    if (s.active && s.repo_name) {
+                        activeRepos.add(((s.repo_owner || '') + '/' + s.repo_name).toLowerCase());
+                    }
+                }
+                for (const e of prBoardEntries) {
+                    if (!prVisibleOnBoard(e.pr)) continue;
+                    if (prDisposition(e.pr) === 'dismissed') continue;
+                    const notDismissed = s => prbSessionDisposition(e.pr, s) !== 'dismissed';
+                    const contributors = prbContributorSessions(e).filter(notDismissed).filter(onComputer);
+                    if (computer && !contributors.length && prbContributorSessions(e).length && !e.pr.watched) continue;
+                    const live = e.pr.watched
+                        || contributors.some(s => s.active)
+                        || activeRepos.has((e.owner + '/' + e.repo).toLowerCase());
+                    if (prBoardViewPrefs.liveOnly && !live) continue;
+                    const activity = prbEntryRecency(e, contributors, now);
+                    if (prbBucketIndex(now - activity) > maxBucket) continue;
+                    visibleKeys.push(projectKeyFromPr(e));
+                }
+                for (const s of prBoardSessions) {
+                    if (!s.active || !onComputer(s)) continue;
+                    if (prbBucketIndex(now - prbSessionFreshness(s, now)) > maxBucket) continue;
+                    const represented = !!s.session_id && prBoardEntries.some(e =>
+                        prVisibleOnBoard(e.pr)
+                        && prDisposition(e.pr) !== 'dismissed'
+                        && prbContributorSessions(e).some(es => es.session_id === s.session_id && prbSessionDisposition(e.pr, es) !== 'dismissed'));
+                    const key = projectKeyFromSession(s);
+                    if (key && (key.includes('/') || !represented)) visibleKeys.push(key);
+                }
+            } else {
+                for (const [id] of sessions) {
+                    const listed = allSessions.find(session => session.id === id) || {};
+                    const name = (sessions.get(id) || {}).deviceName || listed.device_name;
+                    if (!expandedSessions.has(id)) {
+                        if (computer && prbDeviceLabel({ device_name: name }) !== computer) continue;
+                        if (prbBucketIndex(now - listSessionFreshness(id, now)) > maxBucket) continue;
+                    }
+                    visibleKeys.push(listSessionProjectKey(id));
+                }
+            }
+            return buildProjectOptions(visibleKeys, prBoardViewPrefs.projects, allKeys);
+        }
+
         // Redraw the List only when a session crossed into or out of the filters.
         let lastListFilterSignature = null;
         function refreshListFilter() {
@@ -89,20 +150,29 @@ export const viewPanelJs = `
         function setBoardLiveOnly(liveOnly) {
             setBoardFilters({ liveOnly });
         }
+        function toggleBoardProject(key) {
+            setBoardFilters({ projects: toggleProjectSelection(prBoardViewPrefs.projects, key) });
+        }
+        function clearBoardProjects() {
+            if (!prBoardViewPrefs.projects.length) return;
+            setBoardFilters({ projects: [] });
+        }
         function setBoardComputer(name) {
             setBoardFilters({ computer: name });
         }
         function clearBoardFilters() {
-            setBoardFilters({ maxAgeHours: null, computer: '' });
+            setBoardFilters({ maxAgeHours: null, projects: [], computer: '' });
         }
         // Save the changed filters, then redraw everything that shows them.
         function setBoardFilters(changes) {
             Object.assign(prBoardViewPrefs, changes);
+            prBoardViewPrefs.projects = normalizeProjectList(prBoardViewPrefs.projects);
             savePrBoardView();
             refreshListFilter();
             renderFilterBar();
             updateSidebarContent();
             if (prBoardVisible) renderPrBoardBody();
+            if (chipMenuName === 'project') renderChipMenu('project');
             renderViewPanel();
         }
 
@@ -129,16 +199,22 @@ export const viewPanelJs = `
             }
             const onBoard = scope === 'board';
             const band = VIEW_BANDS[viewBandIndex(prBoardViewPrefs.maxAgeHours)];
+            const projects = prBoardViewPrefs.projects;
+            const projectOptions = knownProjects();
+            const projectLabel = projectChipLabel(projects, projectOptions);
+            const projectTitle = projects.length
+                ? 'Projects: ' + projects.map(key => {
+                    const found = projectOptions.find(opt => projectKeyMatches(opt.key, key));
+                    return found ? found.label : shortProjectName(key);
+                }).filter((v, i, arr) => arr.indexOf(v) === i).join(', ')
+                : 'Filter by project';
             const computer = prBoardViewPrefs.computer;
             let html = filterChipHtml('time',
                 '<span class="chip-dot" style="background:' + band.color + '"></span><span>' + band.label + '</span>',
                 'Show sessions active in this time' + (onBoard ? ' (a)' : ''));
-            // Only the PR board keeps ended sessions; the List holds live ones.
-            if (onBoard) {
-                html += filterChipHtml('sessions',
-                    '<span>' + (prBoardViewPrefs.liveOnly ? 'Live' : 'Live + ended') + '</span>',
-                    'Show live sessions only, or ended ones too (l)');
-            }
+            html += filterChipHtml('project', projects.length
+                ? '<span style="color:#ffd700">' + escapeHtml(projectLabel) + '</span>'
+                : '<span>All projects</span>', escapeHtml(projectTitle));
             html += filterChipHtml('computer', computer
                 ? '<span style="color:' + computerColor(computer) + '">' + escapeHtml(computer) + '</span>'
                 : '<span>All computers</span>', 'Show sessions on this computer');
@@ -157,17 +233,52 @@ export const viewPanelJs = `
                     on: band.hours === prBoardViewPrefs.maxAgeHours, dot: band.color,
                 }));
             }
-            if (name === 'sessions') {
-                return [
-                    { value: 'live', label: 'Live', on: prBoardViewPrefs.liveOnly },
-                    { value: 'all', label: 'Live and ended', on: !prBoardViewPrefs.liveOnly },
-                ];
+            if (name === 'project') {
+                const selected = prBoardViewPrefs.projects;
+                const options = knownProjects();
+                const items = [{ value: '', label: 'All projects', on: !selected.length, role: 'menuitemradio' }];
+                if (options.length) items.push({ separator: true });
+                for (const opt of options) {
+                    items.push({
+                        value: opt.key, label: opt.label,
+                        on: isProjectSelected(opt.key, selected),
+                        role: 'menuitemcheckbox', checkbox: true,
+                    });
+                }
+                return items;
             }
-            return [{ value: '', label: 'All computers', on: !prBoardViewPrefs.computer }]
-                .concat(knownComputers().map(computer => ({
+            const computers = knownComputers();
+            const items = [{ value: '', label: 'All computers', on: !prBoardViewPrefs.computer }];
+            if (computers.length) items.push({ separator: true });
+            for (const computer of computers) {
+                items.push({
                     value: computer, label: computer, on: computer === prBoardViewPrefs.computer,
                     color: computerColor(computer),
-                })));
+                });
+            }
+            return items;
+        }
+
+        function renderChipMenu(name) {
+            const menu = document.getElementById('chip-menu');
+            if (!menu) return;
+            const focusedValue = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
+            menu.innerHTML = chipMenuItems(name).map(item => {
+                if (item.separator) return '<div class="chip-menu-sep" role="separator"></div>';
+                const role = item.role || 'menuitemradio';
+                const indicator = item.checkbox
+                    ? '<span class="chip-menu-box" aria-hidden="true"></span>'
+                    : '<span class="chip-menu-check" aria-hidden="true">' + (item.on ? '✓' : '') + '</span>';
+                return '<button type="button" class="chip-menu-item" role="' + role + '" aria-checked="' + item.on
+                    + '" data-value="' + escapeHtml(item.value) + '">' + indicator
+                    + (item.dot ? '<span class="chip-dot" style="background:' + item.dot + '"></span>' : '')
+                    + '<span' + (item.color ? ' style="color:' + item.color + '"' : '') + '>' + escapeHtml(item.label) + '</span>'
+                    + '</button>';
+            }).join('');
+            if (focusedValue !== null) {
+                const match = [...menu.querySelectorAll('.chip-menu-item')].find(el => el.dataset.value === focusedValue);
+                match?.focus();
+            }
         }
 
         function openChipMenu(name) {
@@ -178,14 +289,8 @@ export const viewPanelJs = `
             closeViewPanel();
             closeSettingsPopover();
             chipMenuName = name;
-            menu.setAttribute('aria-label', { time: 'Time', sessions: 'Sessions', computer: 'Computer' }[name]);
-            menu.innerHTML = chipMenuItems(name).map(item =>
-                '<button type="button" class="chip-menu-item" role="menuitemradio" aria-checked="' + item.on
-                + '" data-value="' + escapeHtml(item.value) + '">'
-                + '<span class="chip-menu-check" aria-hidden="true">' + (item.on ? '✓' : '') + '</span>'
-                + (item.dot ? '<span class="chip-dot" style="background:' + item.dot + '"></span>' : '')
-                + '<span' + (item.color ? ' style="color:' + item.color + '"' : '') + '>' + escapeHtml(item.label) + '</span>'
-                + '</button>').join('');
+            menu.setAttribute('aria-label', { time: 'Time', project: 'Projects', computer: 'Computer' }[name]);
+            renderChipMenu(name);
             menu.hidden = false;
             const rect = chip.getBoundingClientRect();
             menu.style.top = (rect.bottom + 6) + 'px';
@@ -206,9 +311,16 @@ export const viewPanelJs = `
 
         function pickChipMenuItem(value) {
             const name = chipMenuName;
+            if (name === 'project' && value) {
+                toggleBoardProject(value);
+                const menu = document.getElementById('chip-menu');
+                const match = menu && [...menu.querySelectorAll('.chip-menu-item')].find(el => el.dataset.value === value);
+                match?.focus();
+                return;
+            }
             closeChipMenu();
             if (name === 'time') setBoardWindow(value === 'all' ? null : Number(value));
-            else if (name === 'sessions') setBoardLiveOnly(value === 'live');
+            else if (name === 'project') clearBoardProjects();
             else if (name === 'computer') setBoardComputer(value);
             document.getElementById('chip-' + name)?.focus();
         }
@@ -261,7 +373,7 @@ export const viewPanelJs = `
                 + items.map(([key, label]) => '<button type="button" class="vp-chip" aria-pressed="' + !!set[key] + '"'
                     + vpAttrs(action, key) + '><span class="vp-check" aria-hidden="true"></span>'
                     + (tones[key] ? '<span class="vp-tone" style="background:' + tones[key] + '" aria-hidden="true"></span>' : '')
-                    + '<span>' + label + '</span></button>').join('') + '</div>';
+                    + '<span>' + escapeHtml(label) + '</span></button>').join('') + '</div>';
         }
         function vpSwitch(action, on, label) {
             const id = 'vp-switch-' + action;
@@ -289,14 +401,23 @@ export const viewPanelJs = `
                 + '" title="' + band.menu + '"' + vpAttrs('window', band.hours === null ? 'all' : band.hours) + '>'
                 + '<span class="vp-band-bar" style="background:' + (index <= selected ? band.color : '#2A323D') + '"></span>'
                 + '<span class="vp-band-label">' + band.label + '</span></button>').join('') + '</div>';
+            const selectedProjects = prBoardViewPrefs.projects;
+            const projectOptions = knownProjects(scope);
+            const projectItems = [['', 'All projects']].concat(projectOptions.map(opt => [opt.key, opt.label]));
+            const projectSet = { '': !selectedProjects.length };
+            for (const opt of projectOptions) {
+                projectSet[opt.key] = isProjectSelected(opt.key, selectedProjects);
+            }
             const computers = [['', 'All computers']]
                 .concat(knownComputers().map(computer => [computer, computer, computerColor(computer)]));
             const onBoard = scope === 'board';
             return vpSection('Which sessions', ruler
+                + '<span class="vp-label">Projects</span>'
+                + vpChips('project', projectItems, projectSet, 'Projects')
+                + vpSegments('computer', computers, prBoardViewPrefs.computer, 'Computer')
                 // The List only ever holds live sessions, so the switch is the PR board's.
                 + (onBoard ? vpSwitch('ended', !prBoardViewPrefs.liveOnly, 'Ended sessions') : '')
-                + vpSegments('computer', computers, prBoardViewPrefs.computer, 'Computer')
-                + vpNote('The same ' + (onBoard ? 'three' : 'two') + ' filters as the chips above. Change them in either place.'));
+                + vpNote('Time, projects and computer match the chips above. Change them in either place.'));
         }
 
         // ── View panel: the three scopes ───────────────────────────────
@@ -575,6 +696,7 @@ export const viewPanelJs = `
                 case 'close': closeViewPanel(true); return;
                 // The filters redraw the panel themselves.
                 case 'window': setBoardWindow(arg === 'all' ? null : Number(arg)); return;
+                case 'project': if (arg) toggleBoardProject(arg); else clearBoardProjects(); return;
                 case 'ended': setBoardLiveOnly(!prBoardViewPrefs.liveOnly); return;
                 case 'computer': setBoardComputer(arg); return;
                 case 'lead': setBoardLead(arg); return;

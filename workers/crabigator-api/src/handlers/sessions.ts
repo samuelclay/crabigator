@@ -182,7 +182,8 @@ export async function listSessions(
     const offset = parseInt(url.searchParams.get('offset') || '0', 10);
 
     let query = `
-        SELECT sessions.id, sessions.client_session_id, sessions.cwd, sessions.platform, sessions.pr_scope, sessions.state,
+        SELECT sessions.id, sessions.client_session_id, sessions.cwd, sessions.repo_owner, sessions.repo_name,
+               sessions.platform, sessions.pr_scope, sessions.state,
                sessions.started_at, sessions.ended_at, sessions.is_active, sessions.last_seen_at,
                sessions.prompts, sessions.completions, sessions.tool_calls, sessions.thinking_seconds,
                sessions.prompts_changed_at, sessions.completions_changed_at,
@@ -212,6 +213,8 @@ export async function listSessions(
         id: string;
         client_session_id: string;
         cwd: string;
+        repo_owner: string | null;
+        repo_name: string | null;
         platform: 'antigravity' | 'claude' | 'codex' | 'grok' | 'opencode';
         pr_scope: string | null;
         state: SessionState;
@@ -239,6 +242,8 @@ export async function listSessions(
             id: row.id,
             client_session_id: row.client_session_id,
             cwd: row.cwd,
+            repo_owner: row.repo_owner || undefined,
+            repo_name: row.repo_name || undefined,
             platform: row.platform,
             pr_scope: row.pr_scope || undefined,
             state: row.state,
