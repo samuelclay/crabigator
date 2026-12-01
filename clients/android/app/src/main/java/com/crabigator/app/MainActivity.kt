@@ -113,10 +113,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     val closing = s.selected != null && closingSession == s.selected?.id
-    val closeSession: () -> Unit = { closingSession = s.selected?.id }
     val preferences by model.preferences.collectAsStateWithLifecycle()
     if (!s.paired) { Pairing(s, model); return }
-    BackHandler(s.selected != null && !navigation.conductor, onBack = closeSession)
     BackHandler(navigation.conductor) { model.navigate { it.copy(conductor = false) } }
     val conductorState = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize()) {
@@ -124,6 +122,11 @@ class MainActivity : ComponentActivity() {
         if (s.error != null) Surface(color = Color(0xFF4D2C2C)) { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text(s.error!!, Modifier.weight(1f), fontSize = 13.sp); TextButton(onClick = model::dismissError) { Text("Dismiss") } } }
         BoxWithConstraints(Modifier.weight(1f)) {
             val wide = maxWidth >= 720.dp
+            val closeSession: () -> Unit = {
+                if (wide) model.navigate { it.copy(expanded = true) }
+                closingSession = s.selected?.id
+            }
+            BackHandler(s.selected != null && !navigation.conductor, onBack = closeSession)
             val detailWidth = maxWidth - 361.dp
             val fullBoard = wide && browserExpanded
             val focusManager = LocalFocusManager.current

@@ -184,6 +184,9 @@ class MobileParityTest {
             compose.onNodeWithContentDescription("Return to session").performClick()
             compose.runOnIdle { assertEquals(false, model.navigation.value.expanded); assertEquals(session.id, model.state.value.selected?.id) }
             row.assertIsSelected()
+            compose.onNodeWithContentDescription("Close session").performClick()
+            compose.runOnIdle { assertTrue(model.navigation.value.expanded); assertEquals(null, model.state.value.selected) }
+            row.assertIsNotSelected()
         } finally { model.navigate { savedNavigation } }
     }
 

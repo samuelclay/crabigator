@@ -133,7 +133,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
     }
     fun close() {
         restoreSelection = false
-        navigate { it.copy(selectedId = null) }
+        navigate { it.copy(selectedId = null, expanded = true) }
         selectionEpoch++; disconnect()
         state.update { it.copy(selected = null, prompt = null, screen = "", history = "", sending = false) }
     }
