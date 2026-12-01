@@ -160,6 +160,15 @@ export const viewPanelJs = `
         function setBoardComputer(name) {
             setBoardFilters({ computer: name });
         }
+        function toggleGroupByProject() {
+            const nextMode = groupingMode === 'project' ? 'all' : 'project';
+            setGroupBy(groupByChoice(groupByComputer, nextMode), 'list');
+            renderViewPanel();
+        }
+        function toggleGroupByComputer() {
+            setGroupBy(groupByChoice(!groupByComputer, groupingMode), boardScope());
+            renderViewPanel();
+        }
         function clearBoardFilters() {
             setBoardFilters({ maxAgeHours: null, projects: [], computer: '' });
         }
@@ -236,7 +245,12 @@ export const viewPanelJs = `
             if (name === 'project') {
                 const selected = prBoardViewPrefs.projects;
                 const options = knownProjects();
-                const items = [{ value: '', label: 'All projects', on: !selected.length, role: 'menuitemradio' }];
+                const items = [];
+                if (boardScope() === 'list') {
+                    items.push({ action: 'group-project', value: '', label: 'Group by project', on: groupingMode === 'project', role: 'menuitemcheckbox' });
+                    items.push({ separator: true });
+                }
+                items.push({ value: '', label: 'All projects', on: !selected.length, role: 'menuitemradio' });
                 if (options.length) items.push({ separator: true });
                 for (const opt of options) {
                     items.push({
@@ -248,7 +262,11 @@ export const viewPanelJs = `
                 return items;
             }
             const computers = knownComputers();
-            const items = [{ value: '', label: 'All computers', on: !prBoardViewPrefs.computer }];
+            const items = [
+                { action: 'group-computer', value: '', label: 'Group by computer', on: groupByComputer, role: 'menuitemcheckbox' },
+                { separator: true },
+                { value: '', label: 'All computers', on: !prBoardViewPrefs.computer },
+            ];
             if (computers.length) items.push({ separator: true });
             for (const computer of computers) {
                 items.push({
@@ -262,7 +280,9 @@ export const viewPanelJs = `
         function renderChipMenu(name) {
             const menu = document.getElementById('chip-menu');
             if (!menu) return;
-            const focusedValue = menu.contains(document.activeElement) ? document.activeElement.dataset.value : null;
+            const focused = menu.contains(document.activeElement) ? document.activeElement : null;
+            const focusedAction = focused ? (focused.dataset.action || '') : null;
+            const focusedValue = focused ? focused.dataset.value : null;
             menu.innerHTML = chipMenuItems(name).map(item => {
                 if (item.separator) return '<div class="chip-menu-sep" role="separator"></div>';
                 const role = item.role || 'menuitemradio';
@@ -270,13 +290,15 @@ export const viewPanelJs = `
                     ? '<span class="chip-menu-box" aria-hidden="true"></span>'
                     : '<span class="chip-menu-check" aria-hidden="true">' + (item.on ? '✓' : '') + '</span>';
                 return '<button type="button" class="chip-menu-item" role="' + role + '" aria-checked="' + item.on
-                    + '" data-value="' + escapeHtml(item.value) + '">' + indicator
+                    + '"' + (item.action ? ' data-action="' + escapeHtml(item.action) + '"' : '')
+                    + ' data-value="' + escapeHtml(item.value) + '">' + indicator
                     + (item.dot ? '<span class="chip-dot" style="background:' + item.dot + '"></span>' : '')
                     + '<span' + (item.color ? ' style="color:' + item.color + '"' : '') + '>' + escapeHtml(item.label) + '</span>'
                     + '</button>';
             }).join('');
             if (focusedValue !== null) {
-                const match = [...menu.querySelectorAll('.chip-menu-item')].find(el => el.dataset.value === focusedValue);
+                const match = [...menu.querySelectorAll('.chip-menu-item')].find(el =>
+                    (el.dataset.action || '') === focusedAction && el.dataset.value === focusedValue);
                 match?.focus();
             }
         }
@@ -309,12 +331,24 @@ export const viewPanelJs = `
             if (returnFocus) chip.focus();
         }
 
-        function pickChipMenuItem(value) {
+        function pickChipMenuItem(value, action = '') {
             const name = chipMenuName;
+            if (action === 'group-project') {
+                closeChipMenu();
+                toggleGroupByProject();
+                document.getElementById('chip-' + name)?.focus();
+                return;
+            }
+            if (action === 'group-computer') {
+                closeChipMenu();
+                toggleGroupByComputer();
+                document.getElementById('chip-' + name)?.focus();
+                return;
+            }
             if (name === 'project' && value) {
                 toggleBoardProject(value);
                 const menu = document.getElementById('chip-menu');
-                const match = menu && [...menu.querySelectorAll('.chip-menu-item')].find(el => el.dataset.value === value);
+                const match = menu && [...menu.querySelectorAll('.chip-menu-item')].find(el => !el.dataset.action && el.dataset.value === value);
                 match?.focus();
                 return;
             }
@@ -784,7 +818,7 @@ export const viewPanelJs = `
         });
         document.getElementById('chip-menu')?.addEventListener('click', event => {
             const item = event.target.closest('.chip-menu-item');
-            if (item) pickChipMenuItem(item.dataset.value);
+            if (item) pickChipMenuItem(item.dataset.value, item.dataset.action || '');
         });
         document.getElementById('chip-menu')?.addEventListener('keydown', chipMenuKey);
         document.getElementById('view-panel')?.addEventListener('click', onViewPanelClick);

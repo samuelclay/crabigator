@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -313,4 +314,99 @@ test('a live session counts from its start, and an ended one keeps its reported 
     assert.equal(seconds(false, 1000, 1500, 450, 1600), 450);
     assert.equal(seconds(false, 1000, 1500, null, 1600), 500, 'An ended session without a total runs to its end');
     assert.equal(seconds(true, 0, 0, null, 1600), null);
+});
+
+function viewPanelMenu(overrides = {}) {
+    const raw = readFileSync(new URL('../src/dashboard/js/view-panel.ts', import.meta.url), 'utf8')
+        .replace(/import\s*\{[\s\S]*?\}\s*from\s*'[^']+';\s*/, '')
+        .replace(/^export /m, '');
+    const stubs = Object.fromEntries([
+        'iconChevronDown', 'thumbGroupNone', 'thumbGroupComputer', 'thumbGroupProject', 'thumbGroupBoth',
+        'thumbLeadSession', 'thumbLeadPr', 'thumbWrap', 'thumbScroll', 'thumbSideLeft', 'thumbSideRight',
+    ].map(name => [name, '']));
+    const panelJs = runInNewContext(raw + '\nviewPanelJs', stubs);
+    const calls = [];
+    const ctx = {
+        VIEW_BANDS: [{ hours: 1, label: '1h', menu: 'Last hour', color: '#00ffff' }, { hours: null, label: 'All', menu: 'All ages', color: '#8a8a8a' }],
+        prBoardViewPrefs: { maxAgeHours: 1, projects: [], computer: '' },
+        groupByComputer: true,
+        groupingMode: 'all',
+        chipMenuName: null,
+        boardScope: () => 'list',
+        knownProjects: () => [{ key: 'acme/app', label: 'app' }],
+        knownComputers: () => ['Studio'],
+        computerColor: () => '#5f87ff',
+        closeChipMenu: () => calls.push(['close']),
+        renderViewPanel: () => calls.push(['renderViewPanel']),
+        setBoardWindow: hours => calls.push(['window', hours]),
+        clearBoardProjects: () => calls.push(['clearProjects']),
+        toggleBoardProject: key => calls.push(['toggleProject', key]),
+        setBoardComputer: name => calls.push(['computer', name]),
+        setGroupBy: (choice, scope) => {
+            calls.push(['group', choice, scope]);
+            const next = api.groupByPrefs(choice);
+            ctx.groupByComputer = next.byComputer;
+            if (scope !== 'board') ctx.groupingMode = next.projectMode;
+        },
+        document: { getElementById: () => null },
+        ...overrides,
+    };
+    const api = runInNewContext(
+        functions(embedded('view-prefs'), ['shortProjectName', 'projectKeyMatches', 'isProjectSelected', 'groupByChoice', 'groupByPrefs'])
+        + '\n' + functions(panelJs, ['toggleGroupByProject', 'toggleGroupByComputer', 'chipMenuItems', 'pickChipMenuItem'])
+        + '\n({ chipMenuItems, pickChipMenuItem, groupByPrefs })',
+        ctx,
+    );
+    return { api, ctx, calls };
+}
+
+test('quick bar menus include Group by project on List and Group by computer on both views', () => {
+    const { api, ctx, calls } = viewPanelMenu();
+
+    // List project menu starts with Group by project, a separator, All projects, then project items.
+    const listProjects = plain(api.chipMenuItems('project'));
+    assert.deepEqual(listProjects.slice(0, 3), [
+        { action: 'group-project', value: '', label: 'Group by project', on: false, role: 'menuitemcheckbox' },
+        { separator: true },
+        { value: '', label: 'All projects', on: true, role: 'menuitemradio' },
+    ]);
+
+    // Toggling Group by project turns project grouping on while keeping computer grouping.
+    ctx.chipMenuName = 'project';
+    api.pickChipMenuItem('', 'group-project');
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'both', 'list'], ['renderViewPanel']]);
+    assert.equal(ctx.groupingMode, 'project');
+    assert.equal(ctx.groupByComputer, true);
+    assert.equal(api.chipMenuItems('project')[0].on, true);
+
+    // Computer menu on List starts with Group by computer, a separator, All computers, then computers.
+    const listComputers = plain(api.chipMenuItems('computer'));
+    assert.deepEqual(listComputers.slice(0, 3), [
+        { action: 'group-computer', value: '', label: 'Group by computer', on: true, role: 'menuitemcheckbox' },
+        { separator: true },
+        { value: '', label: 'All computers', on: true },
+    ]);
+
+    // Toggling Group by computer preserves project grouping.
+    calls.length = 0;
+    ctx.chipMenuName = 'computer';
+    api.pickChipMenuItem('', 'group-computer');
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'project', 'list'], ['renderViewPanel']]);
+    assert.equal(ctx.groupByComputer, false);
+    assert.equal(ctx.groupingMode, 'project');
+    assert.equal(api.chipMenuItems('computer')[0].on, false);
+
+    // On the PR board, Project menu stays filter-only while Computer menu keeps Group by computer.
+    ctx.boardScope = () => 'board';
+    assert.equal(api.chipMenuItems('project')[0].label, 'All projects');
+    assert.equal(api.chipMenuItems('computer')[0].label, 'Group by computer');
+    calls.length = 0;
+    ctx.chipMenuName = 'computer';
+    api.pickChipMenuItem('', 'group-computer');
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'both', 'board'], ['renderViewPanel']]);
+    assert.equal(ctx.groupByComputer, true);
+    assert.equal(ctx.groupingMode, 'project');
+
+    // Time menu remains filter-only.
+    assert.deepEqual(plain(api.chipMenuItems('time')).map(item => item.label), ['Last hour', 'All ages']);
 });
