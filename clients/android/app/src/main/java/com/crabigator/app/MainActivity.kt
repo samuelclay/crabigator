@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -136,6 +137,7 @@ class MainActivity : ComponentActivity() {
                         else { model.navigate { it.copy(listMode = next) } }
                     }, if (wide) fullBoard else null, { model.navigate { it.copy(expanded = false) } },
                         viewOpen = menu == "View List" || menu == "View PR board",
+                        flowPaused = (!wide && s.selected != null) || navigation.conductor,
                         newSession = { menuAnchor = it; menu = "Create session" },
                         watch = { menuAnchor = it; menu = "Watch PR" },
                         account = { menuAnchor = it; menu = "Account" },
@@ -239,7 +241,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun Board(roster: List<Session>, pullRequests: List<PullRequest>, selectedId: String?, rosterStatus: RosterStatus, model: SessionModel,
-    list: Boolean, mode: (Boolean) -> Unit, expanded: Boolean?, selected: () -> Unit, viewOpen: Boolean, newSession: (Rect) -> Unit, watch: (Rect) -> Unit, account: (Rect) -> Unit, view: (Rect) -> Unit) {
+    list: Boolean, mode: (Boolean) -> Unit, expanded: Boolean?, selected: () -> Unit, viewOpen: Boolean, flowPaused: Boolean = false, newSession: (Rect) -> Unit, watch: (Rect) -> Unit, account: (Rect) -> Unit, view: (Rect) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }; var searching by rememberSaveable { mutableStateOf(false) }
     val now = remember { flow { while (true) { emit(System.currentTimeMillis() / 1000); delay(1000) } } }
         .collectAsStateWithLifecycle(initialValue = System.currentTimeMillis() / 1000)
@@ -288,6 +290,8 @@ class MainActivity : ComponentActivity() {
                 }
                 else if (list) BoxWithConstraints(Modifier.weight(1f)) {
                     val count = if (prefs.columns == 0) (maxWidth.value / 320).toInt().coerceAtLeast(1) else prefs.columns.coerceAtMost((maxWidth.value / 280).toInt().coerceAtLeast(1))
+                    val cardWidth = (maxWidth - 24.dp - 8.dp * (count - 1)) / count
+                    val listFlowWidth = if (expanded != false && "flow" in prefs.listRowItems) cardWidth * .15f else 0.dp
                     val groups = visible.list
                     val order = remember(groups) { groups.flatMap { it.sessions } }
                     val counts = remember(groups) { groups.groupBy { it.machine }.mapValues { (_, sections) -> sections.sumOf { it.sessions.size } } }
@@ -306,13 +310,13 @@ class MainActivity : ComponentActivity() {
                             if (group.project.isNotEmpty()) item(key = "project-${group.machine.length}:${group.machine}${group.project}", contentType = "group", span = { GridItemSpan(maxLineSpan) }) {
                                 Text(group.project, color = Muted, fontSize = 12.sp, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(vertical = spacing.gap(6)))
                             }
-                            gridItems(group.sessions, key = { it.id }, contentType = { "session" }) { SessionCard(it, expanded != true && it.id == selectedId, now, prefs, showMachine = !prefs.groupByComputer, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180))) { select(it, order) } }
+                            gridItems(group.sessions, key = { it.id }, contentType = { "session" }) { SessionCard(it, expanded != true && it.id == selectedId, now, prefs, showMachine = !prefs.groupByComputer, flowWidth = listFlowWidth, flowPaused = flowPaused, modifier = Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180))) { select(it, order) } }
                         }
                     }
                 }
                 else PrBoard(visible.board, visible.watched, now, query, selectedId.takeUnless { expanded == true }, collapsedMachines, boardState,
                     { machine -> collapsedMachines = if (machine in collapsedMachines) collapsedMachines - machine else collapsedMachines + machine },
-                    ::select, prefs)
+                    ::select, prefs, fullScreen = expanded != false, flowPaused = flowPaused)
             }
         }
         Surface(modifier = Modifier.align(Alignment.TopCenter).width(toolbarWidth),
@@ -361,18 +365,27 @@ class MainActivity : ComponentActivity() {
         Icon(painterResource(icon), contentDescription = label, tint = if (selected) Peach else Muted, modifier = Modifier.size(22.dp))
     }
 }
-@Composable internal fun SessionCard(session: Session, selected: Boolean, now: State<Long>? = null, prefs: UiPreferences = UiPreferences(), showMachine: Boolean = true, modifier: Modifier = Modifier, open: () -> Unit) {
+@Composable internal fun SessionCard(session: Session, selected: Boolean, now: State<Long>? = null, prefs: UiPreferences = UiPreferences(), showMachine: Boolean = true, flowWidth: Dp = 0.dp, flowPaused: Boolean = false, modifier: Modifier = Modifier, open: () -> Unit) {
     val spacing = LocalBoardSpacing.current
     val items = prefs.listRowItems
+    val rowFlow = if (flowWidth > 0.dp && session.active && "flow" in items) session.flow else null
     val selection by animateFloatAsState(if (selected) 1f else 0f, tween(if (selected) 120 else 350), label = "Session selection")
     Surface(onClick = open, modifier = modifier.semantics { this.selected = selected },
         color = lerp(Panel, Peach.copy(alpha = .13f).compositeOver(Ink), selection),
         shape = RoundedCornerShape(12.dp), border = BorderStroke(2.dp, Peach.copy(alpha = selection))) {
-        Box(Modifier.padding(horizontal = 10.dp, vertical = spacing.gap(10))) {
-            SessionRow(session, clickable = false, showMachine = showMachine, footer = {
-                if ("recap" in items && session.recap.isNotBlank()) Text(session.recap, color = CrabColors.Recap, fontSize = 12.sp, lineHeight = spacing.lineHeight(16))
-                if (now != null) SessionStatsFooter(session, now, items)
-            }, open = open)
+        Box(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().padding(start = 10.dp, end = if (rowFlow != null) flowWidth + 10.dp else 10.dp, top = spacing.gap(10), bottom = spacing.gap(10))) {
+                SessionRow(session, clickable = false, showMachine = showMachine, footer = {
+                    if ("recap" in items && session.recap.isNotBlank()) Text(session.recap, color = CrabColors.Recap, fontSize = 12.sp, lineHeight = spacing.lineHeight(16))
+                    if (now != null) SessionStatsFooter(session, now, items)
+                }, open = open)
+            }
+            if (rowFlow != null) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
+                Row(Modifier.width(flowWidth).fillMaxHeight()) {
+                    Box(Modifier.width(.5.dp).fillMaxHeight().background(Color.White.copy(alpha = .07f)))
+                    FlowScene(rowFlow, Modifier.weight(1f).fillMaxHeight(), paused = flowPaused)
+                }
+            }
         }
     }
 }

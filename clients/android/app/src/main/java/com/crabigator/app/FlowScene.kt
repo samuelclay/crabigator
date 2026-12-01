@@ -40,28 +40,31 @@ private class FlowFrame(val cells: IntArray, val columns: Int, val rows: Int)
 /** A new size starts the scene over, and fire takes a couple of seconds to fill in. */
 private const val WARM_UP = 30
 
+@Composable internal fun FlowScene(event: JSONObject, modifier: Modifier = Modifier, paused: Boolean = false) {
+    val parsed = remember(event.toString()) { SessionFlow.parse(event) }
+    if (parsed != null) FlowScene(parsed, modifier, paused)
+}
+
 /**
  * A session's flow scene, run on the phone with the desktop's own scene code,
  * following the dials the desktop sends in "flow" events: the same scene in the
  * same colours, moving with the same work.
  */
-@Composable internal fun FlowScene(event: JSONObject, modifier: Modifier = Modifier) {
-    val name = event.optString("scene")
-    val seed = event.optLong("seed").toInt()
-    val hue = if (event.has("hue")) event.optDouble("hue") else Double.NaN
-    val handle = remember(name, seed, hue) { runCatching { FlowNative.create(name, seed, hue) }.getOrDefault(0L) }
+@Composable internal fun FlowScene(flow: SessionFlow, modifier: Modifier = Modifier, paused: Boolean = false) {
+    val hue = flow.hue ?: Double.NaN
+    val handle = remember(flow.scene, flow.seed, hue) { runCatching { FlowNative.create(flow.scene, flow.seed, hue) }.getOrDefault(0L) }
     DisposableEffect(handle) { onDispose { if (handle != 0L) FlowNative.free(handle) } }
-    val dials by rememberUpdatedState(event)
+    val dials by rememberUpdatedState(flow)
     var size by remember { mutableStateOf(IntSize.Zero) }
     var frame by remember { mutableStateOf<FlowFrame?>(null) }
     val cellHeight = with(LocalDensity.current) { 7.5.dp.toPx() }
     val context = LocalContext.current
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
-    LaunchedEffect(handle) {
+    LaunchedEffect(handle, paused) {
         if (handle == 0L) return@LaunchedEffect
         var columns = 0; var rows = 0
         var pending = 0 to 0; var pendingSince = 0L
-        var applied = ""
+        var applied: SessionFlow? = null
         var pace = 125
         while (isActive) {
             val box = size
@@ -77,19 +80,23 @@ private const val WARM_UP = 30
                     if (columns == 0 || (pending == want && now - pendingSince > 300)) { columns = want.first; rows = want.second; warm = WARM_UP }
                     else if (pending != want) { pending = want; pendingSince = now }
                 }
-                val event = dials
-                if (event.toString() != applied) {
-                    FlowNative.set(handle, event.optDouble("level", 1.0), event.optBoolean("waiting"), event.optBoolean("night"),
-                        when (event.optString("tint")) { "smoke" -> 1; "blue" -> 2; else -> 0 }, event.optDouble("boost", 0.0))
-                    applied = event.toString()
+                val current = dials
+                if (current != applied) {
+                    FlowNative.set(handle, current.level, current.waiting, current.night,
+                        when (current.tint) { "smoke" -> 1; "blue" -> 2; else -> 0 }, current.boost)
+                    applied = current
                 }
                 // With animations off, the scene only redraws for a new size.
-                if (!still || warm > 0) {
+                if (!still || warm > 0 || frame == null) {
                     val cells = IntArray(columns * rows * 3)
                     repeat(warm) { FlowNative.frame(handle, columns, rows, cells) }
                     pace = FlowNative.frame(handle, columns, rows, cells)
                     frame = FlowFrame(cells, columns, rows)
                 }
+                if (paused) break
+            } else {
+                withFrameNanos { }
+                continue
             }
             delay(pace.toLong())
             // Only step while the screen is drawing (not in the background).

@@ -61,7 +61,7 @@ private val TileFill = Color(0xFF151B22)
 private val Tint = Accent.copy(alpha = .13f).compositeOver(TileFill)
 private val Screen = Color(0xFF0B0F14)
 
-private val ROW_LABELS = listOf("recap" to "Recap", "sessionTime" to "Session time", "thinkingTime" to "Thinking time", "promptRecency" to "Last prompt", "completionRecency" to "Last completion", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context", "git" to "Git status", "changes" to "Changes")
+private val ROW_LABELS = listOf("recap" to "Recap", "sessionTime" to "Session time", "thinkingTime" to "Thinking time", "promptRecency" to "Last prompt", "completionRecency" to "Last completion", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context", "git" to "Git status", "changes" to "Changes", "flow" to "Flow scene")
 private val STAT_LABELS = listOf("sessionTime" to "Session time", "thinkingTime" to "Thinking time", "prompts" to "Prompts", "completions" to "Completions", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context")
 /** The drawer's widgets, with the colour each one's heading takes in the drawer drawing. */
 private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", "Pull requests", 0xFFAF87FF), Triple("commits", "Commits", 0xFFFF8700), Triple("git", "Git status", 0xFF5FFF5F), Triple("changes", "Changes", 0xFFFF87D7), Triple("flow", "Flow scene", 0xFFD7AF5F))
@@ -184,7 +184,8 @@ private object SampleRows {
     fun session(now: Long, board: Boolean) = Session("sample", if (board) "Live updates for mobile" else "Redesign the settings screen", "example/app", "ClayMac Studio", "complete", true,
         if (board) "◆" else "◈", if (board) "#af87ff" else "#FFAA77", "Mapped every setting and drew four ways to arrange them.", "claude", if (board) "mobile-realtime" else "main", if (board) "#2A2440" else "#352B25",
         SessionStats(startedAt = now - 8040, workSeconds = 8040, thinkingSeconds = 2280, prompts = 14, completions = 13, promptAt = now - if (board) 1500 else 180, completionAt = now - if (board) 1440 else 60,
-            tools = 212, compactions = 3, context = ContextUsage(186_000, 1_000_000)), uncommitted = 3, additions = 212, deletions = 48)
+            tools = 212, compactions = 3, context = ContextUsage(186_000, 1_000_000)), uncommitted = 3, additions = 212, deletions = 48,
+        flow = SessionFlow("train", 737, 290.0, 6.0))
     fun board(now: Long): BoardSession = session(now, board = true).let { session ->
         BoardSession(session, listOf(PullRequest("example/app#2217", "Live updates and a new stories pill", "example/app", 2217, "OPEN", "●1 CI", "", listOf(session), branch = "mobile-realtime",
             additions = 9036, deletions = 117, mergeable = "MERGEABLE", primary = true, checksPending = 1)), now)
@@ -195,11 +196,12 @@ private object SampleRows {
 @Composable private fun SampleRow(list: Boolean, p: UiPreferences) {
     val clock = remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     val density = LocalDensity.current
-    Box(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(12.dp)).clearAndSetSemantics { contentDescription = "Sample row" }) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(12.dp)).clearAndSetSemantics { contentDescription = "Sample row" }) {
+        val sampleFlowWidth = if ("flow" in (if (list) p.listRowItems else p.boardRowItems)) (maxWidth * .15f).coerceAtLeast(44.dp) else 0.dp
         CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * p.boardFontSize / 14f), LocalBoardSpacing provides animatedBoardSpacing(p.density)) {
             Box(Modifier.padding(if (list) 8.dp else 4.dp)) {
-                if (list) SessionCard(remember { SampleRows.session(clock.longValue, board = false) }, false, clock, p, showMachine = !p.groupByComputer) {}
-                else BoardSessionBlock(remember { SampleRows.board(clock.longValue) }, false, false, clock, p.boardRowItems, showMachine = !p.groupByComputer) {}
+                if (list) SessionCard(remember { SampleRows.session(clock.longValue, board = false) }, false, clock, p, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
+                else BoardSessionBlock(remember { SampleRows.board(clock.longValue) }, false, false, clock, p.boardRowItems, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
             }
         }
         Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} })

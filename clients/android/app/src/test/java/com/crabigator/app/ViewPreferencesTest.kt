@@ -6,29 +6,31 @@ import org.junit.Test
 
 class ViewPreferencesTest {
     private val timing = setOf("sessionTime", "thinkingTime", "promptRecency", "completionRecency")
+    private val listDefault = timing + "flow"
     private val recency = setOf("promptRecency", "completionRecency")
+    private val boardDefault = recency + "flow"
     private val strip = setOf("sessionTime", "thinkingTime", "prompts", "completions")
 
     @Test fun freshInstallShowsNoContextInAnySet() {
         // Tools and compactions start hidden, so not every stat is on, and the old Context switch starts off.
         val fresh = UiPreferences()
-        assertEquals(timing, fresh.listRowItems)
-        assertEquals(recency, fresh.boardRowItems)
+        assertEquals(listDefault, fresh.listRowItems)
+        assertEquals(boardDefault, fresh.boardRowItems)
         assertEquals(strip, fresh.sessionStatItems)
     }
 
     @Test fun oldContextSwitchTurnsContextOnForListRowsAndTheStatsStripOnly() {
         val old = UiPreferences(shown = setOf("context"))
-        assertEquals(timing + "context", old.listRowItems)
+        assertEquals(listDefault + "context", old.listRowItems)
         assertEquals(strip + "context", old.sessionStatItems)
-        assertEquals("PR board rows start without context", recency, old.boardRowItems)
+        assertEquals("PR board rows start without context", boardDefault, old.boardRowItems)
     }
 
     @Test fun contextStartsOnWhenEveryOtherStatTheSetShowsIsOn() {
         val everything = UiPreferences(hidden = emptySet())
-        assertEquals(timing + setOf("tools", "compactions", "context"), everything.listRowItems)
+        assertEquals(listDefault + setOf("tools", "compactions", "context"), everything.listRowItems)
         assertEquals(strip + setOf("tools", "compactions", "context"), everything.sessionStatItems)
-        assertEquals(recency, everything.boardRowItems)
+        assertEquals(boardDefault, everything.boardRowItems)
         // A hidden drawer widget is not a stat, so it does not count.
         assertTrue("context" in UiPreferences(hidden = setOf("flow", "git")).listRowItems)
         // One stat off is enough to leave context off.
@@ -57,15 +59,15 @@ class ViewPreferencesTest {
 
     @Test fun listRowStartsFromTheOldVisibleStatsAndShowRecaps() {
         val old = UiPreferences(hidden = setOf("sessionTime"), shown = setOf("context"), boardRecaps = true)
-        assertEquals(setOf("thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "recap"), old.listRowItems)
+        assertEquals(setOf("thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "recap", "flow"), old.listRowItems)
         // Git status and changes are new on rows, so they start off whatever the old choices were.
         assertFalse(UiPreferences(hidden = emptySet(), shown = setOf("context"), boardRecaps = true).listRowItems.any { it == "git" || it == "changes" })
     }
 
     @Test fun boardRowStartsWithRecencyAndFollowsOnlyShowRecaps() {
-        assertEquals(recency + "recap", UiPreferences(boardRecaps = true).boardRowItems)
+        assertEquals(boardDefault + "recap", UiPreferences(boardRecaps = true).boardRowItems)
         // The old PR board rows had no stats, so the visible-stats choices do not reach them.
-        assertEquals(recency, UiPreferences(hidden = setOf("promptRecency", "sessionTime"), shown = setOf("context")).boardRowItems)
+        assertEquals(boardDefault, UiPreferences(hidden = setOf("promptRecency", "sessionTime"), shown = setOf("context")).boardRowItems)
     }
 
     @Test fun sessionStatsStartFromTheOldChoicesWithPromptsAndCompletionsOn() {
@@ -76,32 +78,45 @@ class ViewPreferencesTest {
     @Test fun aChangedSetIsSavedAndStopsFollowingTheOldChoices() {
         val changed = UiPreferences().toggleListRow("git")
         assertEquals(timing + "git", changed.listRow)
-        assertEquals(timing + "git", changed.copy(hidden = emptySet(), shown = setOf("context"), boardRecaps = true).listRowItems)
-        assertEquals(timing, changed.toggleListRow("git").listRowItems)
+        assertEquals(listDefault + "git", changed.copy(hidden = emptySet(), shown = setOf("context"), boardRecaps = true).listRowItems)
+        assertEquals(listDefault, changed.toggleListRow("git").listRowItems)
         // The three sets are separate: changing one leaves the others following the old choices.
         assertNull(changed.boardRow)
         assertNull(changed.sessionStats)
         assertEquals(recency + "tools", UiPreferences().toggleBoardRow("tools").boardRow)
         assertEquals(strip - "prompts", UiPreferences().toggleSessionStat("prompts").sessionStats)
         // Turning off every item leaves an empty saved set, not the derived one.
-        val empty = recency.fold(UiPreferences()) { p, key -> p.toggleBoardRow(key) }
+        val empty = boardDefault.fold(UiPreferences()) { p, key -> p.toggleBoardRow(key) }
         assertEquals(emptySet<String>(), empty.boardRowItems)
+        val emptyList = listDefault.fold(UiPreferences()) { p, key -> p.toggleListRow(key) }
+        assertEquals(emptySet<String>(), emptyList.listRowItems)
     }
 
     @Test fun oldSavesKeepEveryChoiceAndNewSetsRoundTrip() {
         val old = preferencesFromJson(JSONObject("""{"fontSize":15,"lineSpacing":170,"wrap":false,"columns":2,"terminalHeight":350,"modulesExpanded":false,"grouping":"project","order":"alpha","density":"compact","sidebarRight":true,"hidden":["tools","flow"],"shown":["context"],"showEnded":true,"boardFontSize":16,"boardAgeHours":6,"boardComputer":"Studio","boardRecaps":true,"boardGrouping":"prs","groupByComputer":false}"""))
         assertEquals(UiPreferences(15, 170, false, 2, 350, false, "project", "alpha", "compact", true, setOf("tools", "flow"), true, 16, 6, "Studio", true, "prs", false, setOf("context")), old)
-        assertNull(old.listRow); assertNull(old.boardRow); assertNull(old.sessionStats)
+        assertNull(old.listRow); assertNull(old.boardRow); assertNull(old.sessionStats); assertNull(old.listFlow); assertNull(old.boardFlow)
         // A set that was never changed is not written, so it keeps following the old choices after a save.
         val saved = old.toJson()
-        assertFalse(saved.has("listRow") || saved.has("boardRow") || saved.has("sessionStats"))
+        assertFalse(saved.has("listRow") || saved.has("boardRow") || saved.has("sessionStats") || saved.has("listFlow") || saved.has("boardFlow"))
         assertEquals(old, preferencesFromJson(saved))
         val changed = old.toggleListRow("changes").toggleBoardRow("git").toggleSessionStat("tools")
         val restored = preferencesFromJson(JSONObject(changed.toJson().toString()))
         assertEquals(changed, restored)
-        assertTrue("changes" in restored.listRowItems && "git" in restored.boardRowItems && "tools" in restored.sessionStatItems)
-        assertEquals(emptySet<String>(), preferencesFromJson(JSONObject("""{"boardRow":[]}""")).boardRowItems)
+        assertTrue("changes" in restored.listRowItems && "flow" in restored.listRowItems && "git" in restored.boardRowItems && "flow" in restored.boardRowItems && "tools" in restored.sessionStatItems)
+        // Saves written before row Flow existed still start with Flow on; turning Flow off persists independently.
+        assertEquals(setOf("flow"), preferencesFromJson(JSONObject("""{"listRow":[]}""")).listRowItems)
+        assertEquals(setOf("flow"), preferencesFromJson(JSONObject("""{"boardRow":[]}""")).boardRowItems)
+        val listFlowOff = preferencesFromJson(JSONObject("""{"listRow":[],"boardRow":[]}""")).toggleListRow("flow")
+        assertEquals(emptySet<String>(), preferencesFromJson(JSONObject(listFlowOff.toJson().toString())).listRowItems)
+        assertEquals(setOf("flow"), preferencesFromJson(JSONObject(listFlowOff.toJson().toString())).boardRowItems)
+        val flowOff = listFlowOff.toggleBoardRow("flow")
+        assertEquals(emptySet<String>(), preferencesFromJson(JSONObject(flowOff.toJson().toString())).boardRowItems)
         assertEquals(UiPreferences(), preferencesFromJson(JSONObject()))
+        // Session.parse reads flow scenes and ignores empty or null scenes.
+        val withFlow = Session.parse(JSONObject("""{"session_id":"s1","flow":{"scene":"train","seed":737,"hue":210.0,"level":6.5,"waiting":false,"night":true,"tint":"smoke","boost":0.5}}"""))
+        assertEquals(SessionFlow("train", 737, 210.0, 6.5, false, true, "smoke", 0.5), withFlow.flow)
+        assertNull(Session.parse(JSONObject("""{"session_id":"s2","flow":{"scene":null}}""")).flow)
     }
 
     @Test fun groupByReadsAndWritesTheTwoSavedPreferences() {

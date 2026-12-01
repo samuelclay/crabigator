@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.graphics.Color
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.sp
     groups: List<BoardMachine>, watched: List<PullRequest>, clock: State<Long>,
     query: String, selectedId: String?, collapsed: List<String>, state: LazyListState, toggle: (String) -> Unit,
     select: (Session, List<Session>) -> Unit, prefs: UiPreferences = UiPreferences(),
+    fullScreen: Boolean = true, flowPaused: Boolean = false,
 ) {
     val spacing = LocalBoardSpacing.current
     val uri = LocalUriHandler.current
@@ -41,7 +43,9 @@ import androidx.compose.ui.unit.sp
     val order = remember(displayGroups) { displayGroups.flatMap { it.sessions }.map { it.session } }
     val rowItems = prefs.boardRowItems
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 840.dp
+        val flowWidth = if (fullScreen && "flow" in rowItems) maxWidth * .15f else 0.dp
+        val wide = (if (flowWidth > 0.dp) maxWidth - flowWidth - 10.dp else maxWidth) >= 840.dp
+        val trailingReserve = if (wide && flowWidth > 0.dp) flowWidth + 10.dp else 0.dp
         if (displayGroups.isEmpty() && watched.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No sessions match your filters", color = Muted)
         }
@@ -69,15 +73,15 @@ import androidx.compose.ui.unit.sp
                         items(repo.pullRequests, key = { "pr-${machine.machine}-${it.pr.key}" }, contentType = { "pr-group" }) { block ->
                             Column(Modifier.padding(bottom = spacing.gap(5))) {
                                 val link = block.pr.url.takeIf { it.startsWith("https://") }
-                                BoardPrRow(block.pr, wide, Modifier.padding(horizontal = 8.dp).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier))
+                                BoardPrRow(block.pr, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve).then(if (link != null) Modifier.clickable { uri.openUri(link) } else Modifier))
                                 block.sessions.forEach { entry ->
-                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer) { select(entry.session, order) }
+                                    BoardSessionBlock(entry.copy(prs = emptyList()), selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
                                 }
                             }
                         }
                         items(repo.sessions, key = { "session-${it.session.id}" }, contentType = { "session" }) { entry ->
                             Column(Modifier.animateItem(placementSpec = tween(320), fadeInSpec = tween(220), fadeOutSpec = tween(180)).padding(bottom = spacing.gap(5))) {
-                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer) { select(entry.session, order) }
+                                BoardSessionBlock(entry, selectedId == entry.session.id, wide, clock, rowItems, showMachine = !prefs.groupByComputer, flowWidth = flowWidth, flowPaused = flowPaused) { select(entry.session, order) }
                             }
                         }
                     }
@@ -91,7 +95,7 @@ import androidx.compose.ui.unit.sp
                     }
                 }
                 if ("\u0000watched" !in collapsed) items(watched, key = { "watched-${it.key}" }, contentType = { "pr" }) {
-                    BoardPrRow(it, wide, Modifier.padding(horizontal = 8.dp, vertical = spacing.gap(7)))
+                    BoardPrRow(it, wide, Modifier.padding(start = 8.dp, end = 8.dp + trailingReserve, top = spacing.gap(7), bottom = spacing.gap(7)))
                 }
             }
         }
@@ -99,44 +103,59 @@ import androidx.compose.ui.unit.sp
 }
 
 /** [items] is the PR board row's saved set: the two recency columns and the optional lines under the title. */
-@Composable internal fun BoardSessionBlock(entry: BoardSession, selected: Boolean, wide: Boolean, clock: State<Long>, items: Set<String> = setOf("promptRecency", "completionRecency"), showMachine: Boolean = false, open: () -> Unit) {
+@Composable internal fun BoardSessionBlock(
+    entry: BoardSession, selected: Boolean, wide: Boolean, clock: State<Long>,
+    items: Set<String> = setOf("promptRecency", "completionRecency", "flow"),
+    showMachine: Boolean = false, flowWidth: Dp = 0.dp, flowPaused: Boolean = false,
+    open: () -> Unit,
+) {
     val spacing = LocalBoardSpacing.current
     val session = entry.session
+    val rowFlow = if (flowWidth > 0.dp && session.active && "flow" in items) session.flow else null
+    val reserveFlow = flowWidth > 0.dp && (wide || rowFlow != null)
     val selection by animateFloatAsState(if (selected) 1f else 0f, tween(if (selected) 120 else 350), label = "Session selection")
     Surface(onClick = open, color = Peach.copy(alpha = .13f * selection),
         border = BorderStroke(2.dp, Peach.copy(alpha = selection)),
         shape = RoundedCornerShape(6.dp), modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }) {
-        Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 8.dp, vertical = spacing.gap(7)), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-            val fg = remember(session.color) { runCatching { Color(android.graphics.Color.parseColor(session.color)) }.getOrDefault(Peach) }
-            val bg = remember(session.background) { runCatching { Color(android.graphics.Color.parseColor(session.background)) }.getOrDefault(Panel) }
-            Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.width(38.dp).alignBy { it.measuredHeight / 2 }) {
-                Text(session.glyph, color = fg, fontSize = 13.sp, maxLines = 1, softWrap = false, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(vertical = 2.dp))
-            }
-            // PRs share the title column, so their indent stays correct at every font size.
-            Column(Modifier.weight(1f).alignBy(SessionTitleCenter), verticalArrangement = Arrangement.spacedBy(spacing.gap(7))) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
-                        Text(session.title, color = if (session.active) CrabColors.Title else Muted, fontSize = 14.sp, lineHeight = spacing.lineHeight(19),
-                            maxLines = if (wide || spacing.tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.sessionTitleAlignment().animateContentSize(tween(300), alignment = Alignment.TopStart))
-                        if (showMachine) Text(session.machineGroup, color = CrabColors.computer(session.machine), fontSize = 11.sp)
-                        if (!wide) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(session.branch, color = Muted, fontSize = 11.sp, lineHeight = spacing.lineHeight(15), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items, showStatus = true)
-                        }
-                    }
-                    if (wide) {
-                        Text(session.branch, color = Muted, fontSize = 12.sp, lineHeight = spacing.lineHeight(17), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(180.dp))
-                        Row(Modifier.width(360.dp), verticalAlignment = Alignment.Top) {
-                            SessionStatus(session)
-                            Spacer(Modifier.width(8.dp))
-                            BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items)
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
+        Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 8.dp, end = if (reserveFlow) flowWidth + 18.dp else 8.dp, top = spacing.gap(7), bottom = spacing.gap(7)), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                val fg = remember(session.color) { runCatching { Color(android.graphics.Color.parseColor(session.color)) }.getOrDefault(Peach) }
+                val bg = remember(session.background) { runCatching { Color(android.graphics.Color.parseColor(session.background)) }.getOrDefault(Panel) }
+                Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.width(38.dp).alignBy { it.measuredHeight / 2 }) {
+                    Text(session.glyph, color = fg, fontSize = 13.sp, maxLines = 1, softWrap = false, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(vertical = 2.dp))
                 }
-                if ("recap" in items && session.recap.isNotBlank()) Text(session.recap, color = CrabColors.Recap, fontSize = 12.sp, lineHeight = spacing.lineHeight(16))
-                BoardRowLines(session, clock, items)
-                entry.prs.filter { it.visibleOnBoard(session.id) }.forEach { BoardPrRow(it, wide) }
+                // PRs share the title column, so their indent stays correct at every font size.
+                Column(Modifier.weight(1f).alignBy(SessionTitleCenter), verticalArrangement = Arrangement.spacedBy(spacing.gap(7))) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
+                            Text(session.title, color = if (session.active) CrabColors.Title else Muted, fontSize = 14.sp, lineHeight = spacing.lineHeight(19),
+                                maxLines = if (wide || spacing.tight) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.sessionTitleAlignment().animateContentSize(tween(300), alignment = Alignment.TopStart))
+                            if (showMachine) Text(session.machineGroup, color = CrabColors.computer(session.machine), fontSize = 11.sp)
+                            if (!wide) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(session.branch, color = Muted, fontSize = 11.sp, lineHeight = spacing.lineHeight(15), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items, showStatus = true)
+                            }
+                        }
+                        if (wide) {
+                            Text(session.branch, color = Muted, fontSize = 12.sp, lineHeight = spacing.lineHeight(17), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(180.dp))
+                            Row(Modifier.width(360.dp), verticalAlignment = Alignment.Top) {
+                                SessionStatus(session)
+                                Spacer(Modifier.width(8.dp))
+                                BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items)
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if ("recap" in items && session.recap.isNotBlank()) Text(session.recap, color = CrabColors.Recap, fontSize = 12.sp, lineHeight = spacing.lineHeight(16))
+                    BoardRowLines(session, clock, items)
+                    entry.prs.filter { it.visibleOnBoard(session.id) }.forEach { BoardPrRow(it, wide) }
+                }
+            }
+            if (rowFlow != null) {
+                val clip = RoundedCornerShape(6.dp)
+                Box(Modifier.matchParentSize().padding(end = 8.dp, top = spacing.gap(3), bottom = spacing.gap(3)), contentAlignment = Alignment.CenterEnd) {
+                    FlowScene(rowFlow, Modifier.width(flowWidth).fillMaxHeight().clip(clip).border(.5.dp, Color.White.copy(alpha = .08f), clip), paused = flowPaused)
+                }
             }
         }
     }

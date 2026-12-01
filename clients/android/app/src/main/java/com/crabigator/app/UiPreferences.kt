@@ -47,6 +47,9 @@ data class UiPreferences(
     val boardRow: Set<String>? = null,
     val sessionStats: Set<String>? = null,
     val boardProjects: Set<String> = emptySet(),
+    /** Row Flow starts on even on upgrades with a saved row set; null until explicitly toggled. */
+    val listFlow: Boolean? = null,
+    val boardFlow: Boolean? = null,
 ) {
     fun isProjectSelected(key: String): Boolean = boardProjects.any { BoardFilters.projectKeyMatches(key, it) }
     fun includesProject(key: String): Boolean = boardProjects.isEmpty() || boardProjects.any { BoardFilters.projectKeyMatches(key, it) }
@@ -68,9 +71,15 @@ data class UiPreferences(
     }
 
     // A set that was never saved follows the older choices, so each screen looks as it did before the sets existed.
-    val listRowItems: Set<String> get() = listRow ?: (oldStats(listOf("sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions")) + listOfNotNull("recap".takeIf { boardRecaps })).toSet()
-    /** The old PR board rows showed recency and no stats, so context starts off here. */
-    val boardRowItems: Set<String> get() = boardRow ?: setOfNotNull("promptRecency", "completionRecency", "recap".takeIf { boardRecaps })
+    val listRowItems: Set<String> get() {
+        val base = listRow ?: (oldStats(listOf("sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions")) + listOfNotNull("recap".takeIf { boardRecaps })).toSet()
+        return if (listFlow != false) base + "flow" else base - "flow"
+    }
+    /** The old PR board rows showed recency and no stats, so context starts off here; Flow starts on for full-screen boards. */
+    val boardRowItems: Set<String> get() {
+        val base = boardRow ?: setOfNotNull("promptRecency", "completionRecency", "recap".takeIf { boardRecaps })
+        return if (boardFlow != false) base + "flow" else base - "flow"
+    }
     /** Prompts and completions never had a switch, so they start on. */
     val sessionStatItems: Set<String> get() = sessionStats ?: oldStats(SESSION_STATS - "context", setOf("prompts", "completions")).toSet()
     /**
@@ -81,8 +90,18 @@ data class UiPreferences(
         val on = others.filter { it in noSwitch || visible(it) }
         return on + listOfNotNull("context".takeIf { visible("context") || on.size == others.size })
     }
-    fun toggleListRow(key: String) = copy(listRow = listRowItems.flip(key))
-    fun toggleBoardRow(key: String) = copy(boardRow = boardRowItems.flip(key))
+    fun toggleListRow(key: String) = if (key == "flow") {
+        val next = listFlow == false
+        copy(listFlow = next, listRow = listRow?.let { if (next) it + "flow" else it - "flow" })
+    } else {
+        copy(listRow = (listRowItems - "flow").flip(key))
+    }
+    fun toggleBoardRow(key: String) = if (key == "flow") {
+        val next = boardFlow == false
+        copy(boardFlow = next, boardRow = boardRow?.let { if (next) it + "flow" else it - "flow" })
+    } else {
+        copy(boardRow = (boardRowItems - "flow").flip(key))
+    }
     fun toggleSessionStat(key: String) = copy(sessionStats = sessionStatItems.flip(key))
     private fun Set<String>.flip(key: String) = if (key in this) this - key else this + key
 
@@ -133,6 +152,8 @@ internal fun preferencesFromJson(j: JSONObject): UiPreferences {
         strings("shown") ?: emptySet(),
         strings("listRow"), strings("boardRow"), strings("sessionStats"),
         BoardFilters.normalizeProjects(strings("boardProjects").orEmpty()).toSet(),
+        if (j.has("listFlow") && !j.isNull("listFlow")) j.optBoolean("listFlow") else null,
+        if (j.has("boardFlow") && !j.isNull("boardFlow")) j.optBoolean("boardFlow") else null,
     )
 }
 internal fun UiPreferences.toJson(): JSONObject {
@@ -146,7 +167,9 @@ internal fun UiPreferences.toJson(): JSONObject {
         .put("showEnded", p.showEnded).put("sidebarRight", p.sidebarRight).put("hidden", org.json.JSONArray(p.hidden.toList())).put("shown", org.json.JSONArray(p.shown.toList()))
     // Each set is written only once it has been changed; until then it follows the older choices.
     p.listRow?.let { j.put("listRow", org.json.JSONArray(it.toList())) }
+    p.listFlow?.let { j.put("listFlow", it) }
     p.boardRow?.let { j.put("boardRow", org.json.JSONArray(it.toList())) }
+    p.boardFlow?.let { j.put("boardFlow", it) }
     p.sessionStats?.let { j.put("sessionStats", org.json.JSONArray(it.toList())) }
     return j
 }
