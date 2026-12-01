@@ -1120,11 +1120,13 @@ export const prBoardJs = `
 
         // The ◆ title — recap headline label shared by the PR view's session
         // sub-rows and the session view's block headers.
-        function prbSessionLabelHtml(s) {
+        function prbSessionLabelHtml(s, repoName = '') {
             const headline = s.recap && s.recap.headline ? s.recap.headline : '';
+            const showRepo = groupingMode !== 'project' && repoName;
             return '<span class="prb-sub-bullet">◆</span>'
                 + sessionMarkChipHtml(s)
                 + '<span class="prb-sub-title">' + escapeHtml(prbSessionTitle(s)) + '</span>'
+                + (showRepo ? '<span class="prb-proj"> · ' + escapeHtml(repoName) + '</span>' : '')
                 + (!groupByComputer && prbDeviceLabel(s)
                     ? '<span class="prb-machine" style="color:' + computerColor(s.device_name) + '"> · ' + escapeHtml(prbDeviceLabel(s)) + '</span>' : '')
                 + (headline
@@ -1150,7 +1152,7 @@ export const prBoardJs = `
             let html = '<div class="prb-row' + (item.stale ? ' prb-stale' : '')
                 + (item.key === prBoardSelected ? ' prb-sel' : '')
                 + '" data-key="' + escapeHtml(item.key) + '">';
-            html += '<div class="prb-l1"><span class="prb-l1-left">' + prbSessionLabelHtml(s)
+            html += '<div class="prb-l1"><span class="prb-l1-left">' + prbSessionLabelHtml(s, item.repoName || '')
                 + '</span>' + prbActivityHtml(item, idx, now)
                 + '<span class="prb-status"></span></div>';
             html += prbSessionLinesHtml(s, now);
@@ -1200,7 +1202,9 @@ export const prBoardJs = `
             let html = '<div class="prb-row' + (item.stale ? ' prb-stale' : '')
                 + (item.key === prBoardSelected ? ' prb-sel' : '')
                 + '" data-key="' + escapeHtml(item.key) + '">';
-            html += '<div class="prb-l1"><span class="prb-l1-left">' + star + ident + '</span>'
+            const repoBadge = groupingMode !== 'project' && item.repoName
+                ? '<span class="prb-proj"> · ' + escapeHtml(item.repoName) + '</span>' : '';
+            html += '<div class="prb-l1"><span class="prb-l1-left">' + star + ident + repoBadge + '</span>'
                 + activity + prbStatsCells(pr.url, pr.additions, pr.deletions, pr.changed_files)
                 + '<span class="prb-status">' + prbStatusCells(pr, idx, item.primary) + '</span></div>';
 
@@ -1251,6 +1255,7 @@ export const prBoardJs = `
             html += '<div class="prb-l1"><span class="prb-l1-left">'
                 + '<span class="prb-diamond">◇</span>'
                 + '<span class="prb-session-title">' + escapeHtml(title) + '</span>'
+                + (groupingMode !== 'project' && item.repoName ? '<span class="prb-proj"> · ' + escapeHtml(item.repoName) + '</span>' : '')
                 + (!groupByComputer && s.device_name ? '<span class="prb-machine" style="color:' + computerColor(s.device_name) + '"> · ' + escapeHtml(prbDeviceLabel(s)) + '</span>' : '')
                 + '<span class="prb-branch">⎇ ' + escapeHtml(s.branch || '(no branch)') + '</span></span>'
                 + prbActivityHtml(item, idx, now)
@@ -1729,17 +1734,20 @@ export const prBoardJs = `
                 return;
             }
 
-            // Recency sections → repository/machine groups → rows, newest-first.
-            // Time stays the top separator. The same repository on two
-            // computers is two groups: owner/repo · machine.
+            // Recency sections → optional repository/machine groups → rows,
+            // newest-first. Time stays the top separator. When grouped by both,
+            // the same repository on two computers is two groups: owner/repo · machine.
+            const groupByProject = groupingMode === 'project';
             const buckets = new Map();
             const addRow = (repoName, machine, item) => {
-                if (!groupByComputer) machine = '';
+                item.repoName = repoName;
+                const headerRepo = groupByProject ? repoName : '';
+                const headerMachine = groupByComputer ? machine : '';
                 const bucketIdx = prbBucketIndex(now - item.activity);
                 if (!buckets.has(bucketIdx)) buckets.set(bucketIdx, new Map());
                 const repos = buckets.get(bucketIdx);
-                const key = repoName.toLowerCase() + String.fromCharCode(1) + String(machine || '').toLowerCase();
-                if (!repos.has(key)) repos.set(key, { name: repoName, machine: machine || '', rows: [] });
+                const key = headerRepo.toLowerCase() + String.fromCharCode(1) + String(headerMachine || '').toLowerCase();
+                if (!repos.has(key)) repos.set(key, { name: headerRepo, machine: headerMachine || '', rows: [] });
                 repos.get(key).rows.push(item);
             };
             const itemMachine = (item) => item.kind === 'prview'
@@ -1773,12 +1781,16 @@ export const prBoardJs = `
                 }
                 repos.sort((a, b) => b.rows[0].activity - a.rows[0].activity);
                 for (const repo of repos) {
-                    html += '<div class="prb-repo" data-board-key="' + escapeHtml(JSON.stringify([bucketIdx, repo.name, repo.machine])) + '">' + escapeHtml(repo.name)
-                        + (repo.machine
-                            ? ' <span class="prb-dot">·</span> <span class="prb-machine" style="color:' + computerColor(repo.machine) + '">'
-                                + escapeHtml(repo.machine) + '</span>'
-                            : '')
-                        + '</div>';
+                    if (repo.name || repo.machine) {
+                        const heading = [];
+                        if (repo.name) heading.push(escapeHtml(repo.name));
+                        if (repo.machine) {
+                            heading.push('<span class="prb-machine" style="color:' + computerColor(repo.machine) + '">'
+                                + escapeHtml(repo.machine) + '</span>');
+                        }
+                        html += '<div class="prb-repo" data-board-key="' + escapeHtml(JSON.stringify([bucketIdx, repo.name, repo.machine])) + '">'
+                            + heading.join(' <span class="prb-dot">·</span> ') + '</div>';
+                    }
                     for (const item of repo.rows) {
                         const idx = prBoardRendered.length;
                         prBoardRendered.push(item);
@@ -1853,7 +1865,7 @@ export const prBoardJs = `
             const entry = { owner: pr.owner, repo: pr.repo, number: pr.number, pr };
             return prbSessViewRowHtml({
                 kind: 'sessview', session, sessions: [session], prs: [{ entry, primary: true }],
-                stale: false, key: 'view-sample', previews: [],
+                repoName: pr.owner + '/' + pr.repo, stale: false, key: 'view-sample', previews: [],
             }, 0, now);
         }
 

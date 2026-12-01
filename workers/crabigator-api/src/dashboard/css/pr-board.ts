@@ -96,6 +96,7 @@ export const prBoardCss = `
 .prb-bucket:first-child { margin-top: 0; }
 .prb-repo { grid-column: 1 / -1; color: var(--accent-yellow); font-weight: 700; margin: 6px 0 2px; }
 .prb-dot { color: var(--text-dim); font-weight: 400; }
+.prb-proj { color: var(--accent-yellow); }
 .prb-machine { color: var(--computer-color); }
 .prb-empty { grid-column: 1 / -1; color: var(--text-mid); padding: 16px 0; }
 

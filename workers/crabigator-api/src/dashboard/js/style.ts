@@ -197,18 +197,15 @@ export const styleJs = `
             return colors[hash % colors.length];
         }
 
-        // The Group by picker. The List can group by computer, by project or
-        // by both. The PR board only groups by computer (it always groups by
-        // time and repository), so there the project choice is left alone.
-        function setGroupBy(choice, scope) {
+        // The Group by picker. Both the List and the PR board share computer
+        // and project grouping (the PR board still keeps time bands).
+        function setGroupBy(choice) {
             const next = groupByPrefs(choice);
             groupByComputer = next.byComputer;
             localStorage.setItem('crabigator-group-by-computer', String(groupByComputer));
-            if (scope !== 'board') {
-                groupingMode = next.projectMode;
-                localStorage.setItem('crabigator-grouping', groupingMode);
-                saveSettingsToServer();
-            }
+            groupingMode = next.projectMode;
+            localStorage.setItem('crabigator-grouping', groupingMode);
+            saveSettingsToServer();
             applyGrouping();
             rerenderSessions();
             if (prBoardVisible) renderPrBoard();

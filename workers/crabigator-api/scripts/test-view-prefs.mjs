@@ -342,11 +342,11 @@ function viewPanelMenu(overrides = {}) {
         clearBoardProjects: () => calls.push(['clearProjects']),
         toggleBoardProject: key => calls.push(['toggleProject', key]),
         setBoardComputer: name => calls.push(['computer', name]),
-        setGroupBy: (choice, scope) => {
-            calls.push(['group', choice, scope]);
+        setGroupBy: choice => {
+            calls.push(['group', choice]);
             const next = api.groupByPrefs(choice);
             ctx.groupByComputer = next.byComputer;
-            if (scope !== 'board') ctx.groupingMode = next.projectMode;
+            ctx.groupingMode = next.projectMode;
         },
         document: { getElementById: () => null },
         ...overrides,
@@ -360,7 +360,7 @@ function viewPanelMenu(overrides = {}) {
     return { api, ctx, calls };
 }
 
-test('quick bar menus include Group by project on List and Group by computer on both views', () => {
+test('quick bar menus include Group by project and Group by computer on both views', () => {
     const { api, ctx, calls } = viewPanelMenu();
 
     // List project menu starts with Group by project, a separator, All projects, then project items.
@@ -374,7 +374,7 @@ test('quick bar menus include Group by project on List and Group by computer on 
     // Toggling Group by project turns project grouping on while keeping computer grouping.
     ctx.chipMenuName = 'project';
     api.pickChipMenuItem('', 'group-project');
-    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'both', 'list'], ['renderViewPanel']]);
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'both'], ['renderViewPanel']]);
     assert.equal(ctx.groupingMode, 'project');
     assert.equal(ctx.groupByComputer, true);
     assert.equal(api.chipMenuItems('project')[0].on, true);
@@ -391,22 +391,52 @@ test('quick bar menus include Group by project on List and Group by computer on 
     calls.length = 0;
     ctx.chipMenuName = 'computer';
     api.pickChipMenuItem('', 'group-computer');
-    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'project', 'list'], ['renderViewPanel']]);
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'project'], ['renderViewPanel']]);
     assert.equal(ctx.groupByComputer, false);
     assert.equal(ctx.groupingMode, 'project');
     assert.equal(api.chipMenuItems('computer')[0].on, false);
 
-    // On the PR board, Project menu stays filter-only while Computer menu keeps Group by computer.
+    // On the PR board, both Project and Computer menus show their Group by toggles and share state with List.
     ctx.boardScope = () => 'board';
-    assert.equal(api.chipMenuItems('project')[0].label, 'All projects');
+    assert.equal(api.chipMenuItems('project')[0].label, 'Group by project');
+    assert.equal(api.chipMenuItems('project')[0].on, true);
     assert.equal(api.chipMenuItems('computer')[0].label, 'Group by computer');
+    calls.length = 0;
+    ctx.chipMenuName = 'project';
+    api.pickChipMenuItem('', 'group-project');
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'none'], ['renderViewPanel']]);
+    assert.equal(ctx.groupingMode, 'all');
+    assert.equal(ctx.groupByComputer, false);
     calls.length = 0;
     ctx.chipMenuName = 'computer';
     api.pickChipMenuItem('', 'group-computer');
-    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'both', 'board'], ['renderViewPanel']]);
+    assert.deepEqual(calls.slice(0, 3), [['close'], ['group', 'computer'], ['renderViewPanel']]);
     assert.equal(ctx.groupByComputer, true);
-    assert.equal(ctx.groupingMode, 'project');
+    assert.equal(ctx.groupingMode, 'all');
 
     // Time menu remains filter-only.
     assert.deepEqual(plain(api.chipMenuItems('time')).map(item => item.label), ['Last hour', 'All ages']);
+});
+
+test('PR board session labels show inline project name only when Group by project is off', () => {
+    const ctx = {
+        groupingMode: 'project',
+        groupByComputer: true,
+        escapeHtml: s => String(s),
+        sessionMarkChipHtml: () => '',
+        prbSessionTitle: s => s.title,
+        prbDeviceLabel: s => s.device_name || '',
+        computerColor: () => '#5f87ff',
+    };
+    const label = runInNewContext(functions(embedded('pr-board'), ['prbSessionLabelHtml']) + '\nprbSessionLabelHtml', ctx);
+    const session = { title: 'Fix tests', device_name: 'Studio' };
+    assert.doesNotMatch(label(session, 'acme/app'), /prb-proj/);
+    assert.doesNotMatch(label(session, 'acme/app'), /prb-machine/);
+    ctx.groupingMode = 'all';
+    assert.match(label(session, 'acme/app'), /class="prb-proj"> · acme\/app</);
+    assert.doesNotMatch(label(session, 'acme/app'), /prb-machine/);
+    ctx.groupByComputer = false;
+    const both = label(session, 'acme/app');
+    assert.match(both, /class="prb-proj"> · acme\/app</);
+    assert.match(both, /class="prb-machine"[^>]*> · Studio</);
 });

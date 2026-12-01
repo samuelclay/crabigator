@@ -162,11 +162,11 @@ export const viewPanelJs = `
         }
         function toggleGroupByProject() {
             const nextMode = groupingMode === 'project' ? 'all' : 'project';
-            setGroupBy(groupByChoice(groupByComputer, nextMode), 'list');
+            setGroupBy(groupByChoice(groupByComputer, nextMode));
             renderViewPanel();
         }
         function toggleGroupByComputer() {
-            setGroupBy(groupByChoice(!groupByComputer, groupingMode), boardScope());
+            setGroupBy(groupByChoice(!groupByComputer, groupingMode));
             renderViewPanel();
         }
         function clearBoardFilters() {
@@ -245,12 +245,11 @@ export const viewPanelJs = `
             if (name === 'project') {
                 const selected = prBoardViewPrefs.projects;
                 const options = knownProjects();
-                const items = [];
-                if (boardScope() === 'list') {
-                    items.push({ action: 'group-project', value: '', label: 'Group by project', on: groupingMode === 'project', role: 'menuitemcheckbox' });
-                    items.push({ separator: true });
-                }
-                items.push({ value: '', label: 'All projects', on: !selected.length, role: 'menuitemradio' });
+                const items = [
+                    { action: 'group-project', value: '', label: 'Group by project', on: groupingMode === 'project', role: 'menuitemcheckbox' },
+                    { separator: true },
+                    { value: '', label: 'All projects', on: !selected.length, role: 'menuitemradio' },
+                ];
                 if (options.length) items.push({ separator: true });
                 for (const opt of options) {
                     items.push({
@@ -494,10 +493,14 @@ export const viewPanelJs = `
         }
 
         function vpBoardHtml() {
+            const choice = groupByChoice(groupByComputer, groupingMode);
             return vpWhichSessions('board')
                 + vpSection('Group by', '<div class="vp-tiles vp-tiles-4">'
-                    + vpTile('group', 'none', groupByComputer ? 'computer' : 'none', 'One list')
-                    + vpTile('group', 'computer', groupByComputer ? 'computer' : 'none', 'Computer') + '</div>')
+                    + vpTile('group', 'none', choice, 'One list')
+                    + vpTile('group', 'computer', choice, 'Computer')
+                    + vpTile('group', 'project', choice, 'Project')
+                    + vpTile('group', 'both', choice, 'Computer, then project') + '</div>'
+                    + vpNote('The PR board always groups by time band.'))
                 + vpSection('Each block starts with', '<div class="vp-tiles vp-tiles-2">'
                     + vpTile('lead', 'sessions', prBoardViewPrefs.view, 'The session')
                     + vpTile('lead', 'prs', prBoardViewPrefs.view, 'The pull request') + '</div>')
@@ -735,7 +738,7 @@ export const viewPanelJs = `
                 case 'computer': setBoardComputer(arg); return;
                 case 'lead': setBoardLead(arg); return;
                 case 'pin': if (sidebarPinned) closeSidebar(); else pinSidebar(); return;
-                case 'group': setGroupBy(arg, scope); break;
+                case 'group': setGroupBy(arg); break;
                 case 'sort': setProjectOrder(arg); break;
                 case 'row': toggleViewSetItem(scope, arg); applyRowSet(scope); break;
                 case 'text': adjustFontSize(Number(arg)); break;
