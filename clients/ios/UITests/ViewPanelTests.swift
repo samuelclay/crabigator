@@ -278,6 +278,52 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertEqual(app.buttons["List"].value as? String, "Selected, sidebar")
     }
 
+    func testQuickMenuGroupingMatchesViewPanel() throws {
+        launch(mode: "list")
+        let project = app.buttons["Project filter"]
+        let computer = app.buttons["Computer filter"]
+
+        // On the List, the Project menu starts with Group by project.
+        project.tap()
+        let groupProject = app.buttons["Group by project"]
+        XCTAssertTrue(groupProject.waitForExistence(timeout: 5))
+        capture("list-project-menu")
+        groupProject.tap()
+
+        _ = openView("List")
+        XCTAssertTrue(app.buttons["Computer, then project"].isSelected)
+        closeView()
+
+        // The Computer menu toggles computer grouping without dropping project grouping.
+        computer.tap()
+        let groupComputer = app.buttons["Group by computer"]
+        XCTAssertTrue(groupComputer.waitForExistence(timeout: 5))
+        capture("list-computer-menu")
+        groupComputer.tap()
+
+        _ = openView("List")
+        XCTAssertTrue(app.buttons["Project"].isSelected)
+        closeView()
+
+        // On the PR board, Project stays filter-only while Computer still toggles computer grouping.
+        app.buttons["PR board"].tap()
+        waitUntilHittable(project)
+        project.tap()
+        let allProjects = app.collectionViews.buttons["All projects"]
+        XCTAssertTrue(allProjects.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Group by project"].exists)
+        allProjects.tap()
+
+        waitUntilHittable(computer)
+        computer.tap()
+        XCTAssertTrue(app.buttons["Group by computer"].waitForExistence(timeout: 5))
+        app.buttons["Group by computer"].tap()
+
+        _ = openView("PR board")
+        XCTAssertTrue(app.buttons["Computer"].isSelected)
+        closeView()
+    }
+
     private func launch(mode: String, rows: String = "") {
         continueAfterFailure = false
         app = XCUIApplication()

@@ -62,6 +62,13 @@ struct BoardFilterBar: View {
                     } label: { FilterChip(text: age, dot: Crab.color(Preferences.agePalette(hours))) }
                         .accessibilityLabel(age).accessibilityIdentifier("Time filter")
                     Menu {
+                        if list {
+                            let byProject = model.preferences.grouping == "project"
+                            Button { model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project" } label: {
+                                if byProject { Label("Group by project", systemImage: "checkmark") } else { Text("Group by project") }
+                            }.menuActionDismissBehavior(.enabled)
+                            Divider()
+                        }
                         Button { model.preferences.clearProjects() } label: {
                             if !projectActive { Label("All projects", systemImage: "checkmark") } else { Text("All projects") }
                         }.menuActionDismissBehavior(.enabled)
@@ -77,6 +84,11 @@ struct BoardFilterBar: View {
                     } label: { FilterChip(text: projectName, color: projectActive ? Crab.yellow : Crab.text) }
                         .accessibilityLabel(projectName).accessibilityIdentifier("Project filter")
                     Menu {
+                        let byComputer = model.preferences.groupByComputer
+                        Button { model.preferences.groupByComputer.toggle() } label: {
+                            if byComputer { Label("Group by computer", systemImage: "checkmark") } else { Text("Group by computer") }
+                        }
+                        Divider()
                         Button { model.preferences.boardComputer = "" } label: {
                             if computer.isEmpty { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
                         }
