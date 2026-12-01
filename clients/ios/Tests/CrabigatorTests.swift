@@ -125,22 +125,22 @@ final class CrabigatorTests: XCTestCase {
     }
 
     func testRowAndStatsSetsStartFromTheOlderSwitches() throws {
-        // A fresh install: the List shows times and recency, the PR board recency only.
+        // A fresh install: the List shows times, recency and Flow; the PR board recency and Flow.
         var prefs = Preferences()
-        XCTAssertEqual(prefs.shown(.listRow), ["sessionTime", "thinkingTime", "promptRecency", "completionRecency"])
-        XCTAssertEqual(prefs.shown(.boardRow), ["promptRecency", "completionRecency"])
+        XCTAssertEqual(prefs.shown(.listRow), ["sessionTime", "thinkingTime", "promptRecency", "completionRecency", "flow"])
+        XCTAssertEqual(prefs.shown(.boardRow), ["promptRecency", "completionRecency", "flow"])
         XCTAssertEqual(prefs.shown(.sessionStats), ["sessionTime", "thinkingTime", "prompts", "completions"])
         // Older choices carry over: Show recaps, hidden and shown stats, and the opt-in Context switch.
         prefs.boardRecaps = true
         for key in ["thinkingTime", "promptRecency", "tools", "context"] { prefs.toggle(key) }
-        XCTAssertEqual(prefs.shown(.listRow), ["recap", "sessionTime", "completionRecency", "tools", "context"])
-        XCTAssertEqual(prefs.shown(.boardRow), ["recap", "promptRecency", "completionRecency"], "PR board rows showed both recency columns and no stats")
+        XCTAssertEqual(prefs.shown(.listRow), ["recap", "sessionTime", "completionRecency", "tools", "context", "flow"])
+        XCTAssertEqual(prefs.shown(.boardRow), ["recap", "promptRecency", "completionRecency", "flow"], "PR board rows showed both recency columns, no stats, and Flow")
         XCTAssertEqual(prefs.shown(.sessionStats), ["sessionTime", "prompts", "completions", "tools", "context"])
         // The first change saves that set, which stops following the older switches. The others still do.
         prefs.toggle("git", in: .listRow)
         prefs.boardRecaps = false; prefs.toggle("tools")
-        XCTAssertEqual(prefs.shown(.listRow), ["recap", "sessionTime", "completionRecency", "tools", "context", "git"])
-        XCTAssertEqual(prefs.shown(.boardRow), ["promptRecency", "completionRecency"])
+        XCTAssertEqual(prefs.shown(.listRow), ["recap", "sessionTime", "completionRecency", "tools", "context", "git", "flow"])
+        XCTAssertEqual(prefs.shown(.boardRow), ["promptRecency", "completionRecency", "flow"])
         XCTAssertEqual(prefs.shown(.sessionStats), ["sessionTime", "prompts", "completions", "context"])
         prefs.toggle("git", in: .listRow)
         XCTAssertFalse(prefs.shows("git", in: .listRow))
@@ -154,13 +154,28 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(json["boardRow"] as? [String])), ["promptRecency", "completionRecency", "changes"])
         XCTAssertEqual(Set(try XCTUnwrap(json["sessionStats"] as? [String])), ["sessionTime", "completions", "context"])
         XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs)), prefs)
+        // Preferences saved before row Flow existed still start with Flow on; toggling either off persists independently.
+        var preFlow = json
+        preFlow.removeValue(forKey: "savedListFlow"); preFlow.removeValue(forKey: "savedBoardFlow")
+        let upgraded = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: preFlow))
+        XCTAssertTrue(upgraded.shows("flow", in: .listRow))
+        XCTAssertTrue(upgraded.shows("flow", in: .boardRow))
+        prefs.toggle("flow", in: .listRow)
+        XCTAssertFalse(prefs.shows("flow", in: .listRow))
+        XCTAssertTrue(prefs.shows("flow", in: .boardRow), "List and PR board keep separate Flow choices")
+        prefs.toggle("flow", in: .boardRow)
+        let reloadedFlowOff = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+        XCTAssertFalse(reloadedFlowOff.shows("flow", in: .listRow))
+        XCTAssertFalse(reloadedFlowOff.shows("flow", in: .boardRow))
+        prefs.toggle("flow", in: .listRow); prefs.toggle("flow", in: .boardRow)
+        XCTAssertTrue(prefs.shows("flow", in: .listRow) && prefs.shows("flow", in: .boardRow))
         // Preferences saved before the sets existed still load, and derive them again.
-        for key in ["listRow", "boardRow", "sessionStats"] { json.removeValue(forKey: key) }
+        for key in ["listRow", "boardRow", "sessionStats", "savedListFlow", "savedBoardFlow"] { json.removeValue(forKey: key) }
         let older = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(older.shown(.listRow), ["sessionTime", "completionRecency", "context"])
-        XCTAssertEqual(older.shown(.boardRow), ["promptRecency", "completionRecency"])
+        XCTAssertEqual(older.shown(.listRow), ["sessionTime", "completionRecency", "context", "flow"])
+        XCTAssertEqual(older.shown(.boardRow), ["promptRecency", "completionRecency", "flow"])
         XCTAssertEqual(Preferences.Shown.listRow.items, Preferences.Shown.boardRow.items)
-        XCTAssertEqual(Preferences.Shown.listRow.items, ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes"])
+        XCTAssertEqual(Preferences.Shown.listRow.items, ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes", "flow"])
         XCTAssertEqual(Preferences.Shown.sessionStats.items, ["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions", "context"])
     }
 
@@ -185,13 +200,16 @@ final class CrabigatorTests: XCTestCase {
     }
 
     func testBoardSessionsCarryGitStatusContextAndTimeBands() {
-        let full = Session(["session_id": "a", "branch": "main", "uncommitted": 3, "additions": 212, "deletions": 48, "stats": ["tools": 7, "context_used": 742_000, "context_limit": 1_000_000]])
+        let full = Session(["session_id": "a", "branch": "main", "uncommitted": 3, "additions": 212, "deletions": 48, "stats": ["tools": 7, "context_used": 742_000, "context_limit": 1_000_000],
+                            "flow": ["scene": "train", "seed": 737, "hue": 210.0, "level": 6.5, "waiting": false, "night": true, "tint": "smoke", "boost": 0.5]])
         XCTAssertEqual([full.uncommitted, full.additions, full.deletions], [3, 212, 48])
         XCTAssertEqual(full.context?.label, "742k / 1M · 74%")
+        XCTAssertEqual(full.flow, SessionFlow(["scene": "train", "seed": 737, "hue": 210.0, "level": 6.5, "waiting": false, "night": true, "tint": "smoke", "boost": 0.5]))
         // A server that does not send them yet, or sends null, leaves the lines out.
-        let bare = Session(["session_id": "b", "stats": ["context_used": NSNull(), "context_limit": 1_000_000] as [String: Any]])
+        let bare = Session(["session_id": "b", "stats": ["context_used": NSNull(), "context_limit": 1_000_000] as [String: Any], "flow": ["scene": NSNull()] as [String: Any]])
         XCTAssertEqual([bare.uncommitted, bare.additions, bare.deletions], [0, 0, 0])
         XCTAssertNil(bare.context)
+        XCTAssertNil(bare.flow)
         for (used, palette) in [(690_000, 75), (700_000, 220), (840_000, 220), (850_000, 203)] {
             XCTAssertEqual(ContextUsage(["context_used": used, "context_limit": 1_000_000])?.palette, palette, "\(used)")
         }

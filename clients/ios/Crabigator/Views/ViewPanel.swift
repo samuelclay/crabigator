@@ -122,9 +122,10 @@ struct BoardViewPanel: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sample = SampleRow()
+    @State private var sampleWidth: CGFloat = 0
     private var set: Preferences.Shown { list ? .listRow : .boardRow }
     private var change: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
-    static let labels = ["recap": "Recap", "sessionTime": "Session time", "thinkingTime": "Thinking time", "promptRecency": "Last prompt", "completionRecency": "Last completion", "prompts": "Prompts", "completions": "Completions", "tools": "Tools", "compactions": "Compactions", "context": "Context", "git": "Git status", "changes": "Changes"]
+    static let labels = ["recap": "Recap", "sessionTime": "Session time", "thinkingTime": "Thinking time", "promptRecency": "Last prompt", "completionRecency": "Last completion", "prompts": "Prompts", "completions": "Completions", "tools": "Tools", "compactions": "Compactions", "context": "Context", "git": "Git status", "changes": "Changes", "flow": "Flow scene"]
     var body: some View {
         VStack(spacing: 0) {
         PanelHeader(scope: list ? "List" : "PR board") { dismiss() }
@@ -210,9 +211,10 @@ struct BoardViewPanel: View {
     /// The real row view, on a sample session, with the size, spacing and items chosen here.
     private var sampleRow: some View {
         let spacing = BoardSpacing(density: model.preferences.density), card = RoundedRectangle(cornerRadius: 12)
-        return SessionRow(session: sample.session(on: model.ordering.machines.first), prs: list ? [] : [sample.pullRequest], preferences: model.preferences, list: list, wide: false)
-            .padding(.horizontal, list ? 12 : 8).padding(.vertical, spacing.gap(list ? 12 : 7)).frame(maxWidth: .infinity, alignment: .leading)
-            .background(list ? Crab.panel : .clear, in: card).padding(list ? 10 : 6).background(Crab.ink, in: card)
+        let flowWidth: CGFloat = model.preferences.shows("flow", in: set) ? max(44, ((sampleWidth > 0 ? sampleWidth : 340) * 0.15).rounded()) : 0
+        return SessionRow(session: sample.session(on: model.ordering.machines.first), prs: list ? [] : [sample.pullRequest], preferences: model.preferences, list: list, wide: false, flowWidth: flowWidth)
+            .background(list ? Crab.panel : .clear, in: card).clipShape(card).padding(list ? 10 : 6).background(Crab.ink, in: card)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sampleWidth = $0 }
             .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
             .accessibilityElement(children: .combine).accessibilityIdentifier("Sample row")
     }
@@ -225,7 +227,8 @@ struct SampleRow {
         Session(["session_id": "sample-row", "title": "Live updates for mobile", "device_name": machine ?? "Demo computer", "state": "complete", "active": true, "branch": "mobile-realtime",
                  "session_mark": ["glyph": "◆", "fg_hex": "#AF87FF", "bg_hex": "#2A2440"], "recap": ["headline": "Stories now arrive live, with a pill for the new ones.", "generated_at": (now - 1440) * 1000],
                  "started_at": now - 8040, "prompts_changed_at": now - 1500, "completions_changed_at": now - 1440, "uncommitted": 3, "additions": 212, "deletions": 48,
-                 "stats": ["work_seconds": 8040, "thinking_seconds": 2280, "tools": 212, "compressions": 3, "context_used": 186_000, "context_limit": 1_000_000]])
+                 "stats": ["work_seconds": 8040, "thinking_seconds": 2280, "tools": 212, "compressions": 3, "context_used": 186_000, "context_limit": 1_000_000],
+                 "flow": ["scene": "train", "seed": 737, "hue": 290.0, "level": 6.0, "waiting": false, "night": false, "tint": "normal", "boost": 0.0]])
     }
     var pullRequest: PullRequest {
         PullRequest(["owner": "example", "repo": "mobile", "number": 2217, "pr": ["title": "Live updates and a new stories pill", "state": "OPEN", "primary": true, "branch": "mobile-realtime", "additions": 9036, "deletions": 117, "checks_total": 4, "checks_pending": 1, "mergeable": "MERGEABLE"]])

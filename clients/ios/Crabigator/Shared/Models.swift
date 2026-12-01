@@ -9,6 +9,30 @@ extension Dictionary where Key == String, Value == Any {
     func array(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
 }
 
+/// A session's flow scene and dials, from a "flow" event or `/api/prs/board`.
+struct SessionFlow: Equatable {
+    var scene: String
+    var seed: UInt32
+    var hue: Double?
+    var level: Double
+    var waiting: Bool
+    var night: Bool
+    var tint: String
+    var boost: Double
+    init?(_ j: JSON) {
+        let name = j.text("scene")
+        guard !name.isEmpty else { return nil }
+        scene = name
+        seed = UInt32(truncatingIfNeeded: j.int("seed"))
+        hue = ((j["hue"] as? NSNumber)?.doubleValue).flatMap { $0.isFinite ? $0 : nil }
+        level = (j["level"] as? NSNumber)?.doubleValue ?? 1
+        waiting = j.bool("waiting")
+        night = j.bool("night")
+        tint = j.text("tint", "normal")
+        boost = (j["boost"] as? NSNumber)?.doubleValue ?? 0
+    }
+}
+
 struct Session: Identifiable, Equatable {
     var id, title, repo, machine, state, glyph, color, background, recap, platform, branch, cwd: String
     var active: Bool
@@ -17,6 +41,7 @@ struct Session: Identifiable, Equatable {
     /// Files not committed in the session's worktree, and the lines they add and remove.
     var uncommitted, additions, deletions: Int
     var context: ContextUsage?
+    var flow: SessionFlow?
     var attention: Bool { active && ["question", "permission"].contains(state) }
     var activityAt: Int { max(promptAt, completionAt, startedAt) }
     var projectKey: String {
@@ -41,6 +66,7 @@ struct Session: Identifiable, Equatable {
         tools = stats["tools"] as? Int; compactions = stats["compressions"] as? Int
         uncommitted = max(0, j.int("uncommitted")); additions = max(0, j.int("additions")); deletions = max(0, j.int("deletions"))
         context = ContextUsage(stats)
+        flow = (j["flow"] as? JSON).flatMap(SessionFlow.init)
     }
     func boardActivity(_ now: Int, prs: [PullRequest]) -> Int {
         // Waiting for input keeps its attention badge, but ages from the last prompt.
@@ -280,18 +306,27 @@ struct Preferences: Codable, Equatable {
         case listRow, boardRow, sessionStats
         var items: [String] {
             self == .sessionStats ? ["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions", "context"]
-                : ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes"]
+                : ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes", "flow"]
         }
     }
     private var listRow: Set<String>?
     private var boardRow: Set<String>?
+    /// Row Flow starts on even on upgrades with a saved row set; nil until explicitly toggled.
+    private var savedListFlow: Bool?
+    private var savedBoardFlow: Bool?
     private var sessionStats: Set<String>?
     func shown(_ set: Shown) -> Set<String> {
         let recap = boardRecaps ? ["recap"] : []
         switch set {
-        case .listRow: return listRow ?? Set(starting(["sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions"]) + recap)
-        // PR board rows showed both recency columns and no stats.
-        case .boardRow: return boardRow ?? Set(["promptRecency", "completionRecency"] + recap)
+        case .listRow:
+            var items = listRow ?? Set(starting(["sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions"]) + recap)
+            if savedListFlow ?? true { items.insert("flow") } else { items.remove("flow") }
+            return items
+        // PR board rows showed both recency columns and no stats; Flow starts on for full-screen boards.
+        case .boardRow:
+            var items = boardRow ?? Set(["promptRecency", "completionRecency"] + recap)
+            if savedBoardFlow ?? true { items.insert("flow") } else { items.remove("flow") }
+            return items
         case .sessionStats: return sessionStats ?? Set(starting(["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions"]))
         }
     }
@@ -305,9 +340,35 @@ struct Preferences: Codable, Equatable {
     func shows(_ key: String, in set: Shown) -> Bool { shown(set).contains(key) }
     /// The first change saves the whole set, which then stops following the older switches.
     mutating func toggle(_ key: String, in set: Shown) {
+        if key == "flow" && (set == .listRow || set == .boardRow) {
+            if set == .listRow {
+                let next = !(savedListFlow ?? true)
+                savedListFlow = next
+                if var items = listRow {
+                    if next { items.insert("flow") } else { items.remove("flow") }
+                    listRow = items
+                }
+            } else {
+                let next = !(savedBoardFlow ?? true)
+                savedBoardFlow = next
+                if var items = boardRow {
+                    if next { items.insert("flow") } else { items.remove("flow") }
+                    boardRow = items
+                }
+            }
+            return
+        }
         var items = shown(set)
         if !items.insert(key).inserted { items.remove(key) }
-        switch set { case .listRow: listRow = items; case .boardRow: boardRow = items; case .sessionStats: sessionStats = items }
+        switch set {
+        case .listRow:
+            items.remove("flow")
+            listRow = items
+        case .boardRow:
+            items.remove("flow")
+            boardRow = items
+        case .sessionStats: sessionStats = items
+        }
     }
     /// The activity windows in hours, shortest first; 0 shows every age.
     static let ageChoices = [1, 3, 6, 9, 12, 24, 0]

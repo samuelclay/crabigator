@@ -15,6 +15,8 @@ struct BoardView: View {
     var spacing: BoardSpacing { BoardSpacing(density: model.preferences.density) }
     var spacingAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.3) }
     var floatingToolbar: Bool { wide && expanded }
+    /// Full-screen board: always on phones, and on tablets while expanded (hidden in the sidebar).
+    var fullScreen: Bool { !wide || expanded }
     /// The tablet's Expand and Return button, shown while a session is selected.
     var canExpand: Bool { wide && model.selectionID != nil }
     var toolbarWidth: CGFloat { canExpand ? 284 : 236 }
@@ -126,6 +128,11 @@ struct BoardView: View {
         let order = sections.flatMap { $0.pullRequests.flatMap(\.sessions) + $0.sessions }.filter { seen.insert($0.id).inserted }
         let fit = max(1, Int(width / 320)), maximum = max(1, Int(width / 280))
         let columns = model.preferences.columns == 0 ? fit : min(maximum, model.preferences.columns)
+        let cardWidth = (width - 24 - CGFloat(max(0, columns - 1)) * 8) / CGFloat(columns)
+        let flowWidth: CGFloat = fullScreen && model.preferences.shows("flow", in: list ? .listRow : .boardRow)
+            ? ((list ? cardWidth : width) * 0.15).rounded() : 0
+        let paused = (list != listMode) || model.navigation.conductor || (!wide && model.selectionID != nil)
+        let wideRow = !list && (flowWidth > 0 ? width - flowWidth - 10 : width) >= 840
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: spacing.gap(8), pinnedViews: [.sectionHeaders]) {
@@ -141,7 +148,7 @@ struct BoardView: View {
                                         if !group.project.isEmpty { Text(group.project).boardFont(12).foregroundStyle(Crab.yellow).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.top, spacing.gap(4)) }
                                         if list {
                                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), spacing: spacing.gap(8)) {
-                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, order: order) }
+                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, flowWidth: flowWidth, flowPaused: paused, order: order) }
                                             }
                                         } else {
                                             ForEach(group.rows(group.pullRequests)) { row in
@@ -149,16 +156,17 @@ struct BoardView: View {
                                                 VStack(alignment: .leading, spacing: spacing.gap(4)) {
                                                     Group {
                                                         if let url = URL(string: block.pr.url), url.scheme == "https" {
-                                                            Link(destination: url) { PRRow(pr: block.pr, wide: width >= 840) }.buttonStyle(.plain)
-                                                        } else { PRRow(pr: block.pr, wide: width >= 840) }
+                                                            Link(destination: url) { PRRow(pr: block.pr, wide: wideRow) }.buttonStyle(.plain)
+                                                        } else { PRRow(pr: block.pr, wide: wideRow) }
                                                     }
                                                     .padding(.horizontal, 8)
                                                     // Match the session title's inset past its 38-point identity chip and 10-point gap.
-                                                    .padding(.leading, width < 840 ? 48 : 0)
-                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: width >= 840, order: order, prs: []) }
+                                                    .padding(.leading, wideRow ? 0 : 48)
+                                                    .padding(.trailing, wideRow && flowWidth > 0 ? flowWidth + 10 : 0)
+                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, prs: []) }
                                                 }
                                             }
-                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: width >= 840, order: order) }
+                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order) }
                                         }
                                     }
                                 }
@@ -179,8 +187,11 @@ struct BoardView: View {
                         if !watched.isEmpty {
                             Section {
                                 if !collapsed.contains("\u{0}watched") { ForEach(watched) { pr in
-                                    if let url = URL(string: pr.url), url.scheme == "https" { Link(destination: url) { PRRow(pr: pr, wide: width >= 840) }.buttonStyle(.plain) }
-                                    else { PRRow(pr: pr, wide: width >= 840) }
+                                    Group {
+                                        if let url = URL(string: pr.url), url.scheme == "https" { Link(destination: url) { PRRow(pr: pr, wide: wideRow) }.buttonStyle(.plain) }
+                                        else { PRRow(pr: pr, wide: wideRow) }
+                                    }
+                                    .padding(.trailing, wideRow && flowWidth > 0 ? flowWidth + 10 : 0)
                                 } }
                             } header: {
                                 Button {
@@ -193,24 +204,23 @@ struct BoardView: View {
                     }
                     if sections.isEmpty && (list || !model.ordering.watched.contains { $0.isOpenForBoard && $0.matches(query) && model.preferences.includesProject($0.projectKey) && model.preferences.includesActivity(max($0.updatedAt, $0.closedAt, $0.mentionedAt), now: Int(Date().timeIntervalSince1970)) }) { Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24) }
                 // Lazy rows must discard cached wide/narrow geometry in both directions.
-                }.id(!list && width >= 840).transition(.identity)
+                }.id(!list && wideRow).transition(.identity)
                     .padding(.horizontal, 12).padding(.bottom, bottomInset)
                     // Hiding only the scroll view left the other mode's rows in a tablet's accessibility tree.
                     .accessibilityHidden(list != listMode)
             }.refreshable { await model.refresh() }
         }.animation(spacingAnimation, value: model.preferences.density)
     }
-    func sessionButton(_ session: Session, list: Bool, full: Bool, order: [Session], prs: [PullRequest]? = nil) -> some View {
+    func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil) -> some View {
         let selected = !(wide && expanded) && model.selectionID == session.id
         let shape = RoundedRectangle(cornerRadius: list ? 12 : 6)
         return Button { select(session, order) } label: {
-            SessionRow(session: session, prs: prs ?? model.ordering.prsBySession[session.id] ?? [], preferences: model.preferences, list: list, wide: full)
+            SessionRow(session: session, prs: prs ?? model.ordering.prsBySession[session.id] ?? [], preferences: model.preferences, list: list, wide: full, flowWidth: flowWidth, flowPaused: flowPaused)
                 // Rebuild the column layout when switching between full width
                 // and the sidebar, without retaining an animated wide layout.
                 .animation(spacingAnimation, value: model.preferences.density)
                 .id(full)
                 .transaction { $0.animation = nil }
-                .padding(.horizontal, list ? 12 : 8).padding(.vertical, list ? spacing.gap(12) : spacing.gap(7))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
                     ZStack {
@@ -218,6 +228,7 @@ struct BoardView: View {
                         shape.fill(Crab.orange.opacity(0.13)).opacity(selected ? 1 : 0)
                     }
                 }
+                .clipShape(shape)
                 .overlay { shape.strokeBorder(Crab.orange, lineWidth: 2).opacity(selected ? 1 : 0) }
                 .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
         }.buttonStyle(.plain).accessibilityIdentifier("Session \(session.id)").accessibilityValue(selected ? "Selected" : "")
@@ -227,9 +238,13 @@ struct BoardView: View {
 struct SessionRow: View {
     var session: Session, prs: [PullRequest], preferences: Preferences
     var list: Bool, wide: Bool
+    var flowWidth: CGFloat = 0
+    var flowPaused = false
     @Environment(\.boardSpacing) private var spacing
     var body: some View {
         let shown = preferences.shown(list ? .listRow : .boardRow)
+        let rowFlow = (flowWidth > 0 && session.active && shown.contains("flow")) ? session.flow : nil
+        let reserveFlow = flowWidth > 0 && ((!list && wide) || rowFlow != nil)
         HStack(alignment: .sessionTitleCenter, spacing: 10) {
             IdentityChip(session: session)
             VStack(alignment: .leading, spacing: spacing.gap(6)) {
@@ -249,7 +264,28 @@ struct SessionRow: View {
                 SessionExtras(session: session, shown: shown, times: !list)
                 if !list { ForEach(prs.filter { $0.visibleOnBoard(for: session.id) }) { pr in PRRow(pr: pr, wide: wide) } }
             }
-        }.fixedSize(horizontal: false, vertical: true).contentShape(Rectangle())
+        }
+        .padding(.trailing, reserveFlow ? flowWidth + (list ? 0 : 10) : 0)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, list ? 12 : 8).padding(.vertical, list ? spacing.gap(12) : spacing.gap(7))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) {
+            if let rowFlow {
+                if list {
+                    FlowView(flow: rowFlow, paused: flowPaused)
+                        .frame(width: flowWidth).frame(maxHeight: .infinity)
+                        .overlay(alignment: .leading) { Rectangle().fill(Color.white.opacity(0.07)).frame(width: 0.5) }
+                } else {
+                    FlowView(flow: rowFlow, paused: flowPaused)
+                        .frame(width: flowWidth).frame(maxHeight: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5) }
+                        .padding(.vertical, spacing.gap(3))
+                        .padding(.trailing, 8)
+                }
+            }
+        }
+        .contentShape(Rectangle())
     }
     func recency(_ shown: Set<String>) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { t in

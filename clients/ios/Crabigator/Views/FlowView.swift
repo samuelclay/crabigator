@@ -17,21 +17,25 @@ final class FlowPlayer {
 
     deinit { flow_free(scene) }
 
-    /// Make the scene a "flow" event names, or set the dials of the one already running.
-    func apply(_ event: JSON) {
-        let name = event.text("scene"), seed = UInt32(truncatingIfNeeded: event.int("seed"))
-        let hue = (event["hue"] as? NSNumber)?.doubleValue ?? .nan
-        let key = "\(name)|\(seed)|\(hue)"
+    /// Make the scene `flow` names, or set the dials of the one already running.
+    func apply(_ flow: SessionFlow?) {
+        guard let flow else {
+            flow_free(scene); scene = nil; key = ""; cells = []; columns = 0; rows = 0
+            return
+        }
+        let hue = flow.hue ?? .nan
+        let key = "\(flow.scene)|\(flow.seed)|\(hue)"
         if key != self.key {
             flow_free(scene)
-            scene = Array(name.utf8).withUnsafeBufferPointer { flow_new($0.baseAddress, $0.count, seed, hue) }
+            scene = Array(flow.scene.utf8).withUnsafeBufferPointer { flow_new($0.baseAddress, $0.count, flow.seed, hue) }
             self.key = key
             columns = 0; rows = 0
         }
-        let tint: UInt32 = ["smoke": 1, "blue": 2][event.text("tint")] ?? 0
-        flow_set(scene, (event["level"] as? NSNumber)?.doubleValue ?? 1, event.bool("waiting"), event.bool("night"), tint,
-                 (event["boost"] as? NSNumber)?.doubleValue ?? 0)
+        let tint: UInt32 = ["smoke": 1, "blue": 2][flow.tint] ?? 0
+        flow_set(scene, flow.level, flow.waiting, flow.night, tint, flow.boost)
     }
+
+    func apply(_ event: JSON) { apply(SessionFlow(event)) }
 
     /// The frame to draw at `now` in `size`: stepped when the scene's pace says so.
     /// While the drawer opens or closes, the last frame stretches to fit; the scene
@@ -61,24 +65,29 @@ final class FlowPlayer {
 }
 
 struct FlowView: View {
-    var event: JSON
+    var flow: SessionFlow?
+    var paused = false
     @State private var player = FlowPlayer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(flow: SessionFlow, paused: Bool = false) {
+        self.flow = flow; self.paused = paused
+    }
+    init(event: JSON, paused: Bool = false) {
+        self.flow = SessionFlow(event); self.paused = paused
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion || paused || scenePhase != .active)) { timeline in
             Canvas { context, size in
                 let frame = player.frame(at: timeline.date, size: size)
                 FlowCells.draw(frame.cells, columns: frame.columns, rows: frame.rows, in: &context, size: size)
             }
         }
         .background(Color(uiColor: TerminalText.rgb(0x0B0F14)))
-        .onChange(of: signature, initial: true) { player.apply(event) }
+        .onChange(of: flow, initial: true) { player.apply(flow) }
         .accessibilityHidden(true)
-    }
-
-    private var signature: String {
-        ["scene", "seed", "hue", "level", "waiting", "night", "tint", "boost"].map { "\(event[$0] ?? "")" }.joined(separator: "|")
     }
 }
 

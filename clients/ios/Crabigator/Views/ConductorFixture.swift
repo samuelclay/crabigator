@@ -41,21 +41,23 @@ struct AdaptiveLayoutFixture: View {
     private static func sampleRoster() -> (sessions: [Session], prs: [PullRequest]) {
         let now = Int(Date().timeIntervalSince1970)
         func session(_ id: String, _ title: String, _ machine: String, _ repo: String, _ branch: String, _ state: String, minutes: Int, mark: (String, String, String), recap: String,
-                     uncommitted: Int = 0, additions: Int = 0, deletions: Int = 0, context: Int? = nil, active: Bool = true) -> JSON {
+                     uncommitted: Int = 0, additions: Int = 0, deletions: Int = 0, context: Int? = nil, active: Bool = true, flow: (String, Int, Double, Double)? = nil) -> JSON {
             var stats: JSON = ["work_seconds": minutes * 60 + 5400, "thinking_seconds": minutes * 14 + 1380, "tools": 40 + minutes, "compressions": minutes / 90, "prompts": 6 + minutes / 20, "completions": 5 + minutes / 20]
             if let context { stats["context_used"] = context; stats["context_limit"] = 1_000_000 }
-            return ["session_id": id, "title": title, "device_name": machine, "repo_owner": "example", "repo_name": repo, "cwd": "/sample/" + repo, "branch": branch, "state": state, "platform": "claude", "active": active,
+            var out: JSON = ["session_id": id, "title": title, "device_name": machine, "repo_owner": "example", "repo_name": repo, "cwd": "/sample/" + repo, "branch": branch, "state": state, "platform": "claude", "active": active,
                     "session_mark": ["glyph": mark.0, "fg_hex": mark.1, "bg_hex": mark.2], "started_at": now - minutes * 60 - 5400, "ended_at": active ? 0 : now - minutes * 60 + 60,
                     "prompts_changed_at": now - minutes * 60, "completions_changed_at": now - minutes * 60 + 60, "uncommitted": uncommitted, "additions": additions, "deletions": deletions, "stats": stats,
                     "recap": ["headline": recap, "generated_at": (now - minutes * 60 + 60) * 1000]]
+            if let flow { out["flow"] = ["scene": flow.0, "seed": flow.1, "hue": flow.2, "level": flow.3, "waiting": state == "question" || state == "permission", "night": false, "tint": "normal", "boost": 0.0] }
+            return out
         }
         let rows: [JSON] = [
-            session("sample-live", "Live updates for mobile", "Studio Mac", "mobile", "mobile-realtime", "thinking", minutes: 2, mark: ("◆", "#AF87FF", "#2A2440"), recap: "Stories now arrive live, with a pill for the new ones.", uncommitted: 3, additions: 212, deletions: 48, context: 186_000),
-            session("sample-settings", "Redesign the settings screen", "Studio Mac", "app", "settings-redesign", "question", minutes: 25, mark: ("◈", "#FFAA77", "#352B25"), recap: "Mapped every setting and drew four ways to arrange them.", uncommitted: 12, additions: 1480, deletions: 960, context: 742_000),
-            session("sample-sync", "Fix the flaky sync test", "Laptop", "mobile", "fix-sync-test", "complete", minutes: 80, mark: ("ᛝ", "#5FD7FF", "#17333D"), recap: "The test waited on a timer; it now waits on the sync itself.", context: 64_000),
-            session("sample-dark", "Add dark mode", "Laptop", "website", "dark-mode", "permission", minutes: 190, mark: ("¬‿¬", "#AFFFD7", "#243B35"), recap: "Dark colours are in place; the charts still need a pass.", uncommitted: 1, additions: 18, deletions: 2, context: 884_000),
-            session("sample-search", "Improve search", "Studio Mac", "website", "main", "complete", minutes: 310, mark: ("⌬⌬", "#FFD7AF", "#443524"), recap: "Search now matches titles first and ignores accents."),
-            session("sample-deps", "Upgrade dependencies", "Laptop", "app", "upgrade-deps", "complete", minutes: 500, mark: ("✦", "#FFD75F", "#3B3420"), recap: "Every package is current and the tests pass.", context: 301_000),
+            session("sample-live", "Live updates for mobile", "Studio Mac", "mobile", "mobile-realtime", "thinking", minutes: 2, mark: ("◆", "#AF87FF", "#2A2440"), recap: "Stories now arrive live, with a pill for the new ones.", uncommitted: 3, additions: 212, deletions: 48, context: 186_000, flow: ("train", 737, 290, 8.0)),
+            session("sample-settings", "Redesign the settings screen", "Studio Mac", "app", "settings-redesign", "question", minutes: 25, mark: ("◈", "#FFAA77", "#352B25"), recap: "Mapped every setting and drew four ways to arrange them.", uncommitted: 12, additions: 1480, deletions: 960, context: 742_000, flow: ("fire", 412, 45, 5.0)),
+            session("sample-sync", "Fix the flaky sync test", "Laptop", "mobile", "fix-sync-test", "complete", minutes: 80, mark: ("ᛝ", "#5FD7FF", "#17333D"), recap: "The test waited on a timer; it now waits on the sync itself.", context: 64_000, flow: ("balloon", 109, 210, 2.0)),
+            session("sample-dark", "Add dark mode", "Laptop", "website", "dark-mode", "permission", minutes: 190, mark: ("¬‿¬", "#AFFFD7", "#243B35"), recap: "Dark colours are in place; the charts still need a pass.", uncommitted: 1, additions: 18, deletions: 2, context: 884_000, flow: ("surf", 88, 155, 4.0)),
+            session("sample-search", "Improve search", "Studio Mac", "website", "main", "complete", minutes: 310, mark: ("⌬⌬", "#FFD7AF", "#443524"), recap: "Search now matches titles first and ignores accents.", flow: ("warp", 204, 60, 1.5)),
+            session("sample-deps", "Upgrade dependencies", "Laptop", "app", "upgrade-deps", "complete", minutes: 500, mark: ("✦", "#FFD75F", "#3B3420"), recap: "Every package is current and the tests pass.", context: 301_000, flow: ("earthrise", 512, 95, 1.0)),
             session("sample-notes", "Write the release notes", "Studio Mac", "app", "main", "complete", minutes: 640, mark: ("❖", "#FF87D7", "#3D2437"), recap: "Drafted notes for the next release.", active: false)]
         func pr(_ repo: String, _ number: Int, _ title: String, _ session: Int, _ values: JSON) -> JSON {
             ["owner": "example", "repo": repo, "number": number, "sessions": [rows[session]],

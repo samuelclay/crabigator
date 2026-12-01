@@ -60,13 +60,16 @@ final class ViewPanelTests: XCTestCase {
         // The sample row is the real row: each chip shows what it adds.
         let sample = app.descendants(matching: .any).matching(identifier: "Sample row").firstMatch
         let git = app.buttons["Git status"]
-        reveal(app.buttons["Changes"], in: panel)
+        reveal(app.buttons["Flow scene"], in: panel)
         XCTAssertFalse(git.isSelected, "Git status starts off")
         XCTAssertFalse(sample.label.contains("not committed"))
         git.tap()
         XCTAssertTrue(git.isSelected)
         XCTAssertTrue(sample.label.contains("3 files not committed"), sample.label)
-        for chip in ["Recap", "Session time", "Thinking time", "Last prompt", "Last completion", "Tools", "Compactions", "Context", "Git status", "Changes"] { XCTAssertTrue(app.buttons[chip].exists, chip) }
+        for chip in ["Recap", "Session time", "Thinking time", "Last prompt", "Last completion", "Tools", "Compactions", "Context", "Git status", "Changes", "Flow scene"] { XCTAssertTrue(app.buttons[chip].exists, chip) }
+        XCTAssertTrue(app.buttons["Flow scene"].isSelected, "List Flow scene starts on")
+        app.buttons["Flow scene"].tap()
+        XCTAssertFalse(app.buttons["Flow scene"].isSelected)
         // A fresh install hides Tools and Compactions, so Context starts off with them.
         XCTAssertFalse(app.buttons["Context"].isSelected)
         XCTAssertFalse(sample.label.contains("186k / 1M"), sample.label)
@@ -105,8 +108,9 @@ final class ViewPanelTests: XCTestCase {
         // The PR board keeps its own row set.
         app.buttons["PR board"].tap()
         panel = openView("PR board")
-        reveal(app.buttons["Git status"], in: panel)
+        reveal(app.buttons["Flow scene"], in: panel)
         XCTAssertFalse(app.buttons["Git status"].isSelected, "Turning Git status on for the List leaves the PR board alone")
+        XCTAssertTrue(app.buttons["Flow scene"].isSelected, "Turning Flow scene off for the List leaves the PR board alone")
         // Context starts off on the PR board, whatever the List shows. Turned on, it stays on.
         let context = app.buttons["Context"]
         XCTAssertFalse(context.isSelected)
@@ -136,8 +140,13 @@ final class ViewPanelTests: XCTestCase {
         capture("prboard-view-2-group-and-block")
         lead.tap()
         XCTAssertTrue(lead.isSelected)
-        reveal(app.buttons["Changes"], in: panel)
+        reveal(app.buttons["Flow scene"], in: panel)
         XCTAssertTrue(app.buttons["Last prompt"].isSelected && app.buttons["Last completion"].isSelected)
+        XCTAssertTrue(app.buttons["Flow scene"].isSelected, "PR board Flow scene starts on")
+        app.buttons["Flow scene"].tap()
+        XCTAssertFalse(app.buttons["Flow scene"].isSelected)
+        app.buttons["Flow scene"].tap()
+        XCTAssertTrue(app.buttons["Flow scene"].isSelected)
         XCTAssertTrue(app.staticTexts["The List keeps its own set."].exists)
         capture("prboard-view-3-row-shows")
         reveal(app.buttons["Row spacing Relaxed"], in: panel)
