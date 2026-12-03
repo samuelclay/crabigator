@@ -396,7 +396,8 @@ export interface QuestionPrompt {
     questions: QuestionData[];
     /** Index into `questions` of the page on screen */
     current_question?: number;
-    /** Ticked rows on a multi-select page (1-indexed; "Type something" is options.length + 1) */
+    /** Selected rows on the current page (1-indexed; free-text row is options.length + 1).
+     * Populated for both multi-select checkboxes and chosen single-select answers. */
     checked?: number[];
     /** Text typed into the "Type something" row */
     custom_text?: string;
@@ -404,7 +405,9 @@ export interface QuestionPrompt {
     cursor_row?: number;
     /** The review page: every question with the answer it will send */
     review?: QuestionReviewAnswer[];
-    /** `"grok_card"` when Grok's native question card is on screen */
+    /** Native question UI variant on screen (`"grok_card"`, `"opencode"`,
+     * `"opencode_write_in"`, `"codex_sync"`, `"codex_sync_notes"`,
+     * `"codex_confirm"`, `"codex_async"`, `"antigravity"`, `"antigravity_write_in"`) */
     ui?: string;
 }
 

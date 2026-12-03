@@ -76,14 +76,17 @@ export const promptJs = `
 
                 // If this is a new prompt (different questions), reset state
                 const prevPrompt = sessionPromptData.get(sessionId);
-                if (!prevPrompt || prevPrompt.prompt_type !== 'question' ||
+                const isNewPrompt = !prevPrompt || prevPrompt.prompt_type !== 'question' ||
                     prevPrompt.questions?.length !== questions.length ||
-                    prevPrompt.questions?.[0]?.question !== questions[0]?.question) {
+                    prevPrompt.questions?.[0]?.question !== questions[0]?.question;
+                if (isNewPrompt) {
                     qIdx = 0;
                     sessionQuestionIndex.set(sessionId, 0);
                     forgetChecked(sessionId);
                 }
 
+                const prevIdx = qIdx;
+                const prevReviewing = Boolean(prevPrompt && Array.isArray(prevPrompt.review));
                 if (typeof prompt.current_question === 'number' &&
                     prompt.current_question >= 0 && prompt.current_question < questions.length) {
                     if (prompt.current_question !== qIdx) forgetChecked(sessionId);
@@ -99,35 +102,53 @@ export const promptJs = `
 
                 const q = questions[qIdx] || { question: '', options: [] };
                 const reviewing = Array.isArray(prompt.review);
+                const pageChanged = isNewPrompt || qIdx !== prevIdx || reviewing !== prevReviewing;
 
                 if (questions.length > 1 || reviewing) {
-                    headerEl.innerHTML = renderQuestionTabs(questions, qIdx, reviewing);
+                    headerEl.innerHTML = renderQuestionNav(sessionId, prompt, qIdx, reviewing);
                 } else {
                     headerEl.textContent = q.header || 'Question';
                 }
 
                 const otherInput = document.getElementById('prompt-input-' + sessionId);
                 const otherButton = otherEl?.querySelector('button');
-                questionEl.textContent = reviewing ? 'Review your answers' : q.question;
+                questionEl.textContent = reviewing
+                    ? (prompt.ui === 'codex_confirm' ? 'Submit with unanswered questions?' : 'Review your answers')
+                    : q.question;
 
                 if (reviewing) {
-                    optionsEl.innerHTML = renderReviewPage(sessionId, prompt.review);
+                    optionsEl.innerHTML = renderReviewPage(sessionId, prompt);
+                    otherEl.classList.remove('selected');
                     otherEl.style.display = 'none';
                 } else if (q.multi_select) {
                     const checked = syncCheckedFromDesktop(sessionId, prompt);
                     optionsEl.innerHTML = renderMultiSelectOptions(sessionId, q.options, checked);
+                    const customRow = (q.options?.length || 0) + 1;
+                    const customSelected = Boolean(prompt.custom_text) || checked.has(customRow);
+                    otherEl.classList.toggle('selected', customSelected);
                     if (otherInput) {
                         otherInput.placeholder = 'Add your own answer (optional)';
-                        // Show what was typed on the terminal unless the viewer is editing
-                        if (prompt.custom_text && !otherInput.value && document.activeElement !== otherInput) {
+                        if (pageChanged && document.activeElement !== otherInput) {
+                            otherInput.value = prompt.custom_text || '';
+                        } else if (prompt.custom_text && !otherInput.value && document.activeElement !== otherInput) {
                             otherInput.value = prompt.custom_text;
                         }
                     }
                     if (otherButton) otherButton.textContent = 'Submit';
                     otherEl.style.display = 'flex';
                 } else {
-                    optionsEl.innerHTML = renderQuestionOptions(sessionId, qIdx, q.options);
-                    if (otherInput) otherInput.placeholder = 'Type your response...';
+                    optionsEl.innerHTML = renderQuestionOptions(sessionId, qIdx, q.options, prompt);
+                    const customRow = (q.options?.length || 0) + 1;
+                    const customSelected = Boolean(prompt.custom_text) || (prompt.checked || []).includes(customRow);
+                    otherEl.classList.toggle('selected', customSelected);
+                    if (otherInput) {
+                        otherInput.placeholder = 'Type your response...';
+                        if (pageChanged && document.activeElement !== otherInput) {
+                            otherInput.value = prompt.custom_text || '';
+                        } else if (prompt.custom_text && !otherInput.value && document.activeElement !== otherInput) {
+                            otherInput.value = prompt.custom_text;
+                        }
+                    }
                     if (otherButton) otherButton.textContent = 'Send';
                     otherEl.style.display = q.allows_other !== false ? 'flex' : 'none';
                 }
@@ -241,27 +262,57 @@ export const promptJs = `
             return local;
         }
 
-        // Tab strip like the terminal's: ☒ answered, ☐ pending, ✔ Submit
-        function renderQuestionTabs(questions, qIdx, reviewing) {
-            const tabs = questions.map((quest, i) => {
-                const answered = reviewing || i < qIdx;
-                const isCurrent = !reviewing && i === qIdx;
-                return '<span class="question-tab' + (isCurrent ? ' current' : '') + '">' +
-                       (answered ? '☒' : '☐') + ' ' + escapeHtml(quest.header || ('Q' + (i + 1))) + '</span>';
-            });
-            tabs.push('<span class="question-tab' + (reviewing ? ' current' : '') + '">✔ Submit</span>');
-            return tabs.join(' ');
+        function hasReviewTab(prompt) {
+            const ui = prompt?.ui || '';
+            return (prompt?.questions?.length || 0) > 1 && (!ui || ui === 'claude' || ui.startsWith('opencode'));
         }
 
-        // Render options for AskUserQuestion with question index tracking
-        function renderQuestionOptions(sessionId, qIdx, options) {
+        function questionPageAnswered(prompt) {
+            return (Array.isArray(prompt?.checked) && prompt.checked.length > 0) || Boolean(prompt?.custom_text);
+        }
+
+        function canNavigateQuestion(prompt, qIdx, reviewing, direction) {
+            if (!isScreenDriven(prompt)) return false;
+            const total = prompt?.questions?.length || 0;
+            if (direction < 0) {
+                return reviewing || (total > 1 && qIdx > 0);
+            }
+            if (reviewing || total <= 1) return false;
+            return qIdx + 1 < total || hasReviewTab(prompt);
+        }
+
+        // Back / counter / Next-or-Skip navigation bar for multi-question prompts
+        function renderQuestionNav(sessionId, prompt, qIdx, reviewing) {
+            const total = prompt?.questions?.length || 0;
+            const canBack = canNavigateQuestion(prompt, qIdx, reviewing, -1);
+            const canNext = canNavigateQuestion(prompt, qIdx, reviewing, 1);
+            const counter = reviewing
+                ? (prompt?.ui === 'codex_confirm' ? 'Confirm' : 'Review')
+                : (qIdx + 1) + ' of ' + total;
+            const nextLabel = (!reviewing && qIdx + 1 === total && hasReviewTab(prompt))
+                ? 'Review →'
+                : (questionPageAnswered(prompt) ? 'Next →' : 'Skip →');
+            return '<div class="question-nav">' +
+                   '<button type="button" class="question-nav-btn"' + (canBack ? '' : ' disabled') +
+                   ' onclick="navigateQuestion(\\'' + sessionId + '\\', -1)">← Back</button>' +
+                   '<span class="question-nav-counter">' + counter + '</span>' +
+                   '<button type="button" class="question-nav-btn"' + (canNext ? '' : ' disabled') +
+                   ' onclick="navigateQuestion(\\'' + sessionId + '\\', 1)">' + nextLabel + '</button>' +
+                   '</div>';
+        }
+
+        // Render options for AskUserQuestion with question index tracking and selected state
+        function renderQuestionOptions(sessionId, qIdx, options, prompt) {
+            const selected = new Set(prompt?.checked || []);
             return options.map((opt, i) => {
                 const num = i + 1;
+                const isSelected = selected.has(num);
                 const desc = opt.description
                     ? '<div class="prompt-option-desc">' + escapeHtml(opt.description) + '</div>'
                     : '';
 
-                return '<div class="prompt-option" onclick="sendQuestionAnswer(\\'' + sessionId + '\\', ' + qIdx + ', \\'' + opt.value + '\\')">' +
+                return '<div class="prompt-option' + (isSelected ? ' selected' : '') + '" onclick="sendQuestionAnswer(\\'' + sessionId + '\\', ' + qIdx + ', \\'' + opt.value + '\\')">' +
+                       '<span class="prompt-radio">' + (isSelected ? '●' : '○') + '</span>' +
                        '<span class="prompt-option-number">' + num + '.</span>' +
                        '<span class="prompt-option-label">' + escapeHtml(opt.label) + '</span>' +
                        desc +
@@ -292,9 +343,11 @@ export const promptJs = `
             return rows.join('');
         }
 
-        // Render the "Review your answers" page with its two choices
-        function renderReviewPage(sessionId, answers) {
-            const items = (answers || []).map(a =>
+        // Render the "Review your answers" or Codex confirmation page with its two choices
+        function renderReviewPage(sessionId, prompt) {
+            const answers = prompt?.review || [];
+            const codexConfirm = prompt?.ui === 'codex_confirm';
+            const items = answers.map(a =>
                 '<div class="prompt-review-item">' +
                 '<div class="prompt-review-q">● ' + escapeHtml(a.question || '') + '</div>' +
                 '<div class="prompt-review-a">→ ' + escapeHtml(a.answer || '') + '</div>' +
@@ -305,9 +358,12 @@ export const promptJs = `
                 '<span class="prompt-option-number">' + num + '.</span>' +
                 '<span class="prompt-option-label">' + label + '</span>' +
                 '</div>';
+            const ask = codexConfirm ? 'Submit with unanswered questions?' : 'Ready to submit your answers?';
+            const firstLabel = codexConfirm ? 'Proceed' : 'Submit answers';
+            const secondLabel = codexConfirm ? 'Go back' : 'Cancel';
             return '<div class="prompt-review">' + items + '</div>' +
-                   '<div class="prompt-review-ask">Ready to submit your answers?</div>' +
-                   choice(1, 'Submit answers') + choice(2, 'Cancel');
+                   '<div class="prompt-review-ask">' + ask + '</div>' +
+                   choice(1, firstLabel) + choice(2, secondLabel);
         }
 
         async function postKeySequence(sessionId, steps) {
@@ -347,19 +403,52 @@ export const promptJs = `
         }
 
         // Digits type into the free-text row while the cursor sits on it,
-        // so step off it before pressing one. Claude moves up; Grok leaves
-        // edit mode with Escape. Records the move so later steps know
-        // where the cursor ended up.
+        // so step off it before pressing one. Claude moves up; Grok,
+        // Antigravity, opencode, and Codex notes leave edit mode with Escape.
         function leaveTextRowSteps(prompt, q, grok) {
             const textRow = (q?.options?.length || 0) + 1;
-            if (prompt?.ui === 'antigravity_write_in') return [{ type: 'key', key: 'escape' }];
-            if (prompt?.ui === 'antigravity' || prompt?.cursor_row !== textRow) return [];
+            const ui = prompt?.ui || '';
+            if (ui === 'antigravity_write_in' || ui === 'opencode_write_in' || ui === 'codex_sync_notes') {
+                return [{ type: 'key', key: 'escape' }];
+            }
+            if (ui === 'antigravity' || ui === 'opencode' || ui === 'codex_sync' || prompt?.cursor_row !== textRow) {
+                return [];
+            }
             if (grok) {
                 prompt.cursor_row = Math.max(1, textRow - 1);
                 return [{ type: 'key', key: 'escape' }];
             }
             prompt.cursor_row = textRow - 1;
             return [{ type: 'key', key: 'up' }];
+        }
+
+        function navigationSteps(prompt, q, direction) {
+            const ui = prompt?.ui || '';
+            if (Array.isArray(prompt?.review)) {
+                if (direction >= 0) return [];
+                return [{ type: 'key', key: ui === 'codex_confirm' ? 'escape' : 'left' }];
+            }
+            if (ui === 'codex_async') {
+                return [{ type: 'key', key: direction < 0 ? 'shift_right' : 'shift_left' }];
+            }
+            const steps = leaveTextRowSteps(prompt, q, isGrokCard(prompt));
+            steps.push({ type: 'key', key: direction < 0 ? 'left' : 'right' });
+            return steps;
+        }
+
+        async function navigateQuestion(sessionId, direction) {
+            const { prompt, q } = currentQuestion(sessionId);
+            if (!prompt) return;
+            const qIdx = sessionQuestionIndex.get(sessionId) || 0;
+            const reviewing = Array.isArray(prompt.review);
+            if (!canNavigateQuestion(prompt, qIdx, reviewing, direction)) return;
+            const steps = navigationSteps(prompt, q, direction);
+            if (!steps.length) return;
+            try {
+                await postKeySequence(sessionId, steps);
+            } catch (err) {
+                console.error('Failed to navigate question:', err);
+            }
         }
 
         // Tick or untick one row of a multi-select page. Digit keys toggle
@@ -414,6 +503,15 @@ export const promptJs = `
                     steps.push(...clearTextSteps(existing), { type: 'text', text });
                 }
                 steps.push({ type: 'key', key: 'enter' });
+            } else if (prompt.ui?.startsWith('opencode')) {
+                if (text && text !== existing) {
+                    if (prompt.ui !== 'opencode_write_in') steps.push({ type: 'text', text: String(textRow) });
+                    steps.push(...clearTextSteps(existing), { type: 'text', text }, { type: 'delay', ms: 50 }, { type: 'key', key: 'enter' }, { type: 'delay', ms: 50 });
+                } else if (prompt.ui === 'opencode_write_in') {
+                    steps.push({ type: 'key', key: 'escape' });
+                }
+                const total = prompt.questions?.length || 0;
+                steps.push({ type: 'key', key: total > 1 ? 'right' : 'enter' });
             } else if (grok) {
                 steps.push(...leaveTextRowSteps(prompt, q, true));
                 if (text && text !== existing) {
@@ -457,14 +555,28 @@ export const promptJs = `
             }
         }
 
-        // "Submit answers" (1) or "Cancel" (2) on the review page; a digit
-        // picks straight away on that menu.
+        // "Submit answers" (1) or "Cancel" (2) on the review page (or Proceed / Go back
+        // on Codex's unanswered confirmation dialog).
         async function sendReviewChoice(sessionId, num) {
+            const prompt = sessionPromptData.get(sessionId);
+            const ui = prompt?.ui || '';
+            let steps;
+            if (ui === 'opencode') {
+                steps = [{ type: 'key', key: num === 1 ? 'enter' : 'escape' }];
+            } else if (ui === 'codex_confirm') {
+                steps = num === 1
+                    ? [{ type: 'text', text: '1' }, { type: 'key', key: 'enter' }]
+                    : [{ type: 'key', key: 'escape' }];
+            } else {
+                steps = [{ type: 'text', text: String(num) }];
+            }
             try {
-                if (!(await postKeySequence(sessionId, [{ type: 'text', text: String(num) }]))) return;
-                hidePromptPanel(sessionId);
-                sessionQuestionIndex.delete(sessionId);
-                forgetChecked(sessionId);
+                if (!(await postKeySequence(sessionId, steps))) return;
+                if (!(ui === 'codex_confirm' && num === 2)) {
+                    hidePromptPanel(sessionId);
+                    sessionQuestionIndex.delete(sessionId);
+                    forgetChecked(sessionId);
+                }
                 scrollToSession(sessionId);
             } catch (err) {
                 console.error('Failed to send review choice:', err);
@@ -616,6 +728,9 @@ export const promptJs = `
             const steps = [];
             if (prompt?.ui?.startsWith('antigravity')) {
                 if (prompt.ui !== 'antigravity_write_in') steps.push({ type: 'text', text: String(textRow) });
+                steps.push(...clearTextSteps(prompt.custom_text));
+            } else if (prompt?.ui?.startsWith('opencode')) {
+                if (prompt.ui !== 'opencode_write_in') steps.push({ type: 'text', text: String(textRow) });
                 steps.push(...clearTextSteps(prompt.custom_text));
             } else if (grok) {
                 steps.push({ type: 'text', text: 'z' });

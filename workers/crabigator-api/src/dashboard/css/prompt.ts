@@ -33,17 +33,57 @@ export const promptCss = `
     0%, 100% { opacity: 1; }
     50% { opacity: 0.5; }
 }
-/* Question tabs for multi-question prompts */
-.question-tab {
-    color: var(--text-dim);
-    font-size: 10px;
-    padding: 2px 6px;
-    border-radius: 3px;
-    background: transparent;
+/* Question pager for multi-question prompts */
+.question-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
 }
-.question-tab.current {
+.question-nav-counter {
+    color: var(--text-mid);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.question-nav-btn {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    font-weight: 600;
     color: var(--accent-cyan);
-    background: rgba(34, 211, 238, 0.15);
+    background: rgba(34, 211, 238, 0.1);
+    border: 1px solid rgba(34, 211, 238, 0.3);
+    border-radius: 6px;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+}
+.question-nav-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+.question-nav-btn:not(:disabled):hover {
+    background: rgba(34, 211, 238, 0.2);
+    border-color: var(--accent-cyan);
+}
+}
+.prompt-radio {
+    display: inline-block;
+    width: 14px;
+    margin-right: 6px;
+    color: var(--text-dim);
+    font-size: 11px;
+}
+.prompt-option.selected .prompt-radio {
+    color: var(--accent-cyan);
+}
+.prompt-other.selected input {
+    border-color: var(--accent-cyan);
+    background: rgba(34, 211, 238, 0.08);
 }
 .prompt-question {
     color: var(--text-bright);

@@ -30,6 +30,8 @@ import { deliverMcpEvent, type McpEventOccurrence } from '../mcp/subscriptions';
 const NAMED_KEY_BYTES: Record<string, string> = {
     option_up: '\x1b[1;3A',
     alt_up: '\x1b[1;3A',
+    shift_left: '\x1b[1;2D',
+    shift_right: '\x1b[1;2C',
 };
 
 /** Stored on each desktop socket; it survives hibernation. */
