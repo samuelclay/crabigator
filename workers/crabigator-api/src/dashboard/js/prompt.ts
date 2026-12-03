@@ -217,7 +217,7 @@ export const promptJs = `
         }
 
         function isGrokCard(prompt) {
-            return !!prompt && prompt.ui === 'grok_card';
+            return !!prompt && (prompt.ui === 'grok_card' || prompt.ui === 'grok_card_editing');
         }
 
         // Grok picks answers with 1-9 then a-f.
@@ -408,15 +408,11 @@ export const promptJs = `
         function leaveTextRowSteps(prompt, q, grok) {
             const textRow = (q?.options?.length || 0) + 1;
             const ui = prompt?.ui || '';
-            if (ui === 'antigravity_write_in' || ui === 'opencode_write_in' || ui === 'codex_sync_notes') {
+            if (ui === 'antigravity_write_in' || ui === 'opencode_write_in' || ui === 'codex_sync_notes' || ui === 'grok_card_editing') {
                 return [{ type: 'key', key: 'escape' }];
             }
-            if (ui === 'antigravity' || ui === 'opencode' || ui === 'codex_sync' || prompt?.cursor_row !== textRow) {
+            if (grok || ui === 'antigravity' || ui === 'opencode' || ui === 'codex_sync' || prompt?.cursor_row !== textRow) {
                 return [];
-            }
-            if (grok) {
-                prompt.cursor_row = Math.max(1, textRow - 1);
-                return [{ type: 'key', key: 'escape' }];
             }
             prompt.cursor_row = textRow - 1;
             return [{ type: 'key', key: 'up' }];
@@ -733,7 +729,7 @@ export const promptJs = `
                 if (prompt.ui !== 'opencode_write_in') steps.push({ type: 'text', text: String(textRow) });
                 steps.push(...clearTextSteps(prompt.custom_text));
             } else if (grok) {
-                steps.push({ type: 'text', text: 'z' });
+                if (prompt.ui !== 'grok_card_editing') steps.push({ type: 'text', text: 'z' });
                 steps.push(...backspaceSteps(prompt.custom_text));
             } else if (screenDriven) {
                 // The row's digit moves the cursor onto an empty row, but on
