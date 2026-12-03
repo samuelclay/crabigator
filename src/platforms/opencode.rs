@@ -175,6 +175,10 @@ fn listener_loop(
                 backfill_continued_session(port, &shared, &transcript_path);
             }
         }
+        if let Ok(pending) = sse::get_json(port, "/question") {
+            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+            events::sync_pending_questions(&mut state, &pending);
+        }
 
         let _ = sse::stream_events(port, "/event", &shutdown, &mut |data| {
             let Ok(event) = serde_json::from_str::<Value>(data) else {

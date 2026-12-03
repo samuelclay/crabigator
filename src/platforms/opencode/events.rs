@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::agents::AgentRoster;
 
 use crate::platforms::{
-    ActivePrompt, ClaudeMode, ContextUsage, HookEvent, PermissionDetails, PlatformStats,
-    SessionState,
+    ActivePrompt, ClaudeMode, ContextUsage, HookEvent, PermissionDetails, PlatformStats, Question,
+    QuestionOption, SessionState,
 };
 
 /// Rolling cap on the debug event history.
@@ -193,7 +193,10 @@ pub fn apply_event(state: &mut OpencodeState, event: &Value) -> Vec<TranscriptEn
     if matches!(event_type, "session.created" | "session.updated") {
         on_session_info(state, props);
     }
-    let child_reply = event_type == "permission.replied" && state.agents.owns_reply(props);
+    let child_reply = matches!(
+        event_type,
+        "permission.replied" | "question.replied" | "question.rejected"
+    ) && state.agents.owns_reply(props);
     state
         .agents
         .event(state.main_session.as_deref(), event_type, props, now_secs());
@@ -230,6 +233,12 @@ pub fn apply_event(state: &mut OpencodeState, event: &Value) -> Vec<TranscriptEn
             state.clear_permission();
             state.set_state(SessionState::Thinking);
             state.record_history("permission.replied");
+        }
+        "question.asked" => on_question_asked(state, props),
+        "question.replied" | "question.rejected" if !child_reply && state.is_main_event(props) => {
+            state.clear_permission();
+            state.set_state(SessionState::Thinking);
+            state.record_history(event_type);
         }
         _ => return entries,
     }
@@ -283,8 +292,10 @@ fn on_session_status(state: &mut OpencodeState, props: &Value) {
         .and_then(|s| s.get("type"))
         .and_then(Value::as_str);
     match status {
-        // A pending permission prompt keeps priority over busy/retry noise
-        Some("busy") | Some("retry") if state.stats.permission.is_none() => {
+        // A pending permission or question prompt keeps priority over busy/retry noise
+        Some("busy") | Some("retry")
+            if state.stats.permission.is_none() && state.stats.active_prompt.is_none() =>
+        {
             state.set_state(SessionState::Thinking);
         }
         Some("idle") => {
@@ -595,6 +606,69 @@ fn on_permission_asked(state: &mut OpencodeState, props: &Value) {
     });
     state.set_state(SessionState::Permission);
     state.record_history("permission.asked");
+}
+
+fn on_question_asked(state: &mut OpencodeState, props: &Value) {
+    if !state.is_main_event(props) {
+        return;
+    }
+    let Some(questions) = parse_questions(props) else {
+        return;
+    };
+    state.stats.permission = None;
+    state.stats.active_prompt = Some(ActivePrompt::Question { questions });
+    state.set_state(SessionState::Question);
+    state.record_history("question.asked");
+}
+
+/// Apply any open questions returned by `GET /question` for the main session.
+pub fn sync_pending_questions(state: &mut OpencodeState, pending: &Value) {
+    let Some(list) = pending.as_array() else {
+        return;
+    };
+    let Some(item) = list.iter().find(|entry| state.is_main_event(entry)) else {
+        return;
+    };
+    on_question_asked(state, item);
+}
+
+fn parse_questions(props: &Value) -> Option<Vec<Question>> {
+    let list = props.get("questions")?.as_array()?;
+    let questions: Vec<Question> = list
+        .iter()
+        .filter_map(|q| {
+            let question = q.get("question")?.as_str()?.to_string();
+            let header = q.get("header").and_then(Value::as_str).map(str::to_string);
+            let multi_select = q.get("multiple").and_then(Value::as_bool).unwrap_or(false);
+            let allows_other = q.get("custom").and_then(Value::as_bool);
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|opt| {
+                            Some(QuestionOption {
+                                label: opt.get("label")?.as_str()?.to_string(),
+                                description: opt
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string),
+                                preview: None,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Question {
+                question,
+                header,
+                options,
+                multi_select,
+                allows_other,
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
 }
 
 fn agent_mode(agent: &str) -> ClaudeMode {
@@ -1183,5 +1257,67 @@ mod tests {
         );
         assert_eq!(state.stats.flow_agents[0].state, PlatformAgentState::Done);
         assert!(!state.stats.flow_agents[0].ok);
+    }
+
+    #[test]
+    fn question_asked_sets_question_prompt_and_reply_clears_it() {
+        let mut state = adopted_state();
+        apply_event(
+            &mut state,
+            &json!({
+                "type": "question.asked",
+                "properties": {
+                    "id": "que_1",
+                    "sessionID": "ses_1",
+                    "questions": [
+                        {
+                            "question": "Which crust?",
+                            "header": "Crust",
+                            "options": [
+                                {"label": "Thin", "description": "Thin crust"},
+                                {"label": "Thick", "description": "Thick crust"}
+                            ]
+                        },
+                        {
+                            "question": "Which toppings?",
+                            "header": "Toppings",
+                            "multiple": true,
+                            "custom": false,
+                            "options": [{"label": "Cheese"}]
+                        }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(state.stats.state, SessionState::Question);
+        let Some(ActivePrompt::Question { questions }) = state.stats.active_prompt.as_ref() else {
+            panic!("expected question prompt");
+        };
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].header.as_deref(), Some("Crust"));
+        assert!(!questions[0].multi_select);
+        assert_eq!(questions[0].allows_other, None);
+        assert!(questions[1].multi_select);
+        assert_eq!(questions[1].allows_other, Some(false));
+
+        // Busy status updates while waiting on a question must not clear it.
+        apply_event(
+            &mut state,
+            &json!({
+                "type": "session.status",
+                "properties": {"sessionID": "ses_1", "status": {"type": "busy"}}
+            }),
+        );
+        assert_eq!(state.stats.state, SessionState::Question);
+
+        apply_event(
+            &mut state,
+            &json!({
+                "type": "question.replied",
+                "properties": {"sessionID": "ses_1", "requestID": "que_1", "answers": [["Thick"], ["Cheese"]]}
+            }),
+        );
+        assert_eq!(state.stats.state, SessionState::Thinking);
+        assert!(state.stats.active_prompt.is_none());
     }
 }
