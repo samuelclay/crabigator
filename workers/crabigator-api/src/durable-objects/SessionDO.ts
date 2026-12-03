@@ -1833,6 +1833,7 @@ export class SessionDO implements DurableObject {
      * Get current session state (for debugging)
      */
     private handleGetState(): Response {
+        const attentionPending = this.hasPendingAttention();
         return new Response(
             JSON.stringify({
                 state: this.persistentState.state,
@@ -1842,7 +1843,9 @@ export class SessionDO implements DurableObject {
                 event_sequence: this.ephemeralState.eventSequence,
                 prompt_revision: this.persistentState.promptRevision || 0,
                 answered_prompt_revision: this.persistentState.answeredRevision ?? null,
-                attention_pending: this.hasPendingAttention(),
+                attention_pending: attentionPending,
+                prompt: attentionPending ? this.persistentState.currentPrompt : null,
+                notification_prompt: attentionPending ? (this.persistentState.notificationPrompt || null) : null,
                 unstructured_attention_blocked: this.persistentState.unstructuredAttentionBlocked ?? false,
                 attention_prompt_count: this.persistentState.attentionPromptCount ?? null,
                 desktop_connected: this.liveDesktopSocket() !== null,

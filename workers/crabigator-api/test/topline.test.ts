@@ -1,0 +1,223 @@
+import { env } from 'cloudflare:test';
+import { expect, it } from 'vitest';
+import { hmacSign } from '../src/auth/tokens';
+import { getPrBoard, getTopline } from '../src/handlers/pr-board';
+import { dashboardJs } from '../src/dashboard/js/index';
+import {
+    buildToplineFingerprint,
+    fallbackTopline,
+    resolveToplines,
+    sanitizeToplineText,
+    type ToplineSessionInput,
+} from '../src/topline';
+import type { Env } from '../src/types/env';
+import { ensureAccountSchema } from './schema';
+
+function makeInput(overrides: Partial<ToplineSessionInput> = {}): ToplineSessionInput {
+    return {
+        session_id: 'sess-1',
+        active: true,
+        state: 'complete',
+        title: 'Premium Team plan proposal',
+        branch: 'premium-team',
+        repo: 'samuelclay/NewsBlur',
+        uncommitted: 0,
+        additions: 0,
+        deletions: 0,
+        activity_at: Math.floor(Date.now() / 1000) - 60,
+        recap: {
+            headline: 'Premium Team PR #2236 updated; waiting on five CI checks.',
+            bullets: ['Added team billing seat picker'],
+            next_prompt_notes: [],
+        },
+        prs: [],
+        livePrompt: null,
+        ...overrides,
+    };
+}
+
+it('synthesizes, caches, and invalidates 3-10 word toplines per session fingerprint', async () => {
+    const testEnv = { ...(env as Env), OPENAI_API_KEY: 'test-key' } as Env;
+    await ensureAccountSchema(testEnv);
+
+    let openAiCalls = 0;
+    const mockFetch: typeof fetch = async (_url, init) => {
+        openAiCalls++;
+        const req = JSON.parse(String(init?.body || '{}')) as {
+            messages: Array<{ role: string; content: string }>;
+        };
+        const userPayload = JSON.parse(req.messages[1].content) as { sessions: Array<{ id: string; live_ask: any }> };
+        const items = userPayload.sessions.map(s => ({
+            id: s.id,
+            text: s.live_ask
+                ? 'Grandfather existing users or migrate plans?'
+                : 'PR #2236 updated, CI running',
+            kind: s.live_ask ? 'done' : 'ready', // Intentionally try to downgrade ask to verify floor
+            needs_you: false,
+        }));
+        return new Response(JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ items }) } }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const askSession = makeInput({
+        session_id: 'sess-ask',
+        state: 'question',
+        livePrompt: {
+            attentionPending: true,
+            notificationPrompt: null,
+            prompt: {
+                prompt_type: 'question',
+                questions: [{
+                    question: 'Should we grandfather existing users or migrate them to the new team plan?',
+                    options: [{ label: 'Grandfather', value: '1' }, { label: 'Migrate', value: '2' }],
+                }],
+            },
+        },
+    });
+    const doneSession = makeInput({ session_id: 'sess-done', state: 'complete' });
+
+    const first = await resolveToplines(testEnv, 'grp-1', [askSession, doneSession], {
+        waitForRefresh: true,
+        fetcher: mockFetch,
+    });
+    expect(openAiCalls).toBe(1);
+    expect(first.get('sess-ask')).toMatchObject({
+        text: 'Grandfather existing users or migrate plans?',
+        kind: 'ask',
+        needs_you: true,
+    });
+    expect(first.get('sess-done')).toMatchObject({
+        text: 'PR #2236 updated, CI running',
+        kind: 'ready',
+        needs_you: false,
+    });
+
+    // Identical fingerprints hit D1 cache without calling OpenAI again.
+    const second = await resolveToplines(testEnv, 'grp-1', [askSession, doneSession], {
+        waitForRefresh: true,
+        fetcher: mockFetch,
+    });
+    expect(openAiCalls).toBe(1);
+    expect(second.get('sess-ask')?.text).toBe('Grandfather existing users or migrate plans?');
+
+    // Changing a session's recap invalidates only that session's fingerprint.
+    const updatedDone = makeInput({
+        session_id: 'sess-done',
+        state: 'complete',
+        recap: { headline: 'Merged PR #2236 after all checks turned green.', bullets: [], next_prompt_notes: [] },
+    });
+    expect(await buildToplineFingerprint(updatedDone)).not.toBe(await buildToplineFingerprint(doneSession));
+    await resolveToplines(testEnv, 'grp-1', [askSession, updatedDone], {
+        waitForRefresh: true,
+        fetcher: mockFetch,
+    });
+    expect(openAiCalls).toBe(2);
+});
+
+it('builds deterministic fallbacks for live asks, failing CI, and working sessions', () => {
+    const now = 1_700_000_000;
+    const ask = fallbackTopline(makeInput({
+        state: 'permission',
+        livePrompt: {
+            attentionPending: true,
+            notificationPrompt: null,
+            prompt: {
+                prompt_type: 'permission',
+                tool_name: 'Bash',
+                tool_input: { command: 'git push origin reader-redesign' },
+                options: [{ label: 'Yes', value: '1' }],
+            },
+        },
+    }), now);
+    expect(ask.needs_you).toBe(true);
+    expect(ask.kind).toBe('ask');
+    expect(ask.text.split(' ').length).toBeLessThanOrEqual(10);
+
+    const endedSession = fallbackTopline(makeInput({
+        active: false,
+        state: 'complete',
+        prs: [{
+            owner: 'samuelclay', repo: 'NewsBlur', number: 2236,
+            url: 'https://github.com/samuelclay/NewsBlur/pull/2236',
+            branch: 'premium-team', title: 'Premium Team', state: 'OPEN',
+            is_draft: false, additions: 10, deletions: 2, changed_files: 1,
+            mergeable: 'MERGEABLE', merge_state_status: 'CLEAN',
+            checks_passed: 4, checks_failed: 2, checks_pending: 0, checks_total: 6,
+            created_here: true, primary: true, refreshed_at: now,
+        }],
+    }), now);
+    expect(endedSession.needs_you).toBe(false);
+    expect(endedSession.kind).toBe('done');
+
+    const working = fallbackTopline(makeInput({ state: 'thinking', title: 'Rethink Conductor as Topline' }), now);
+    expect(working.needs_you).toBe(false);
+    expect(working.kind).toBe('working');
+    expect(sanitizeToplineText('  - "One two three four five six seven eight nine ten eleven twelve." ', 'fallback'))
+        .toBe('One two three four five six seven eight nine ten');
+});
+
+it('attaches live question prompts as needs_you toplines on /api/prs/board and /api/topline', async () => {
+    const testEnv = env as Env;
+    await ensureAccountSchema(testEnv);
+    await testEnv.DB.batch([
+        testEnv.DB.prepare('ALTER TABLE sessions ADD COLUMN work_seconds INTEGER'),
+        testEnv.DB.prepare('ALTER TABLE sessions ADD COLUMN compressions INTEGER NOT NULL DEFAULT 0'),
+        testEnv.DB.prepare('ALTER TABLE sessions ADD COLUMN slack_threads TEXT'),
+        testEnv.DB.prepare('ALTER TABLE sessions ADD COLUMN context_used INTEGER'),
+        testEnv.DB.prepare('ALTER TABLE sessions ADD COLUMN context_limit INTEGER'),
+        testEnv.DB.prepare('CREATE TABLE IF NOT EXISTS pr_overrides (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, scope_key TEXT, disposition TEXT)'),
+        testEnv.DB.prepare('CREATE TABLE IF NOT EXISTS watched_prs (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, url TEXT, added_at INTEGER, data TEXT, refreshed_at INTEGER)'),
+    ]);
+    const secret = 'c'.repeat(64);
+    const now = Math.floor(Date.now() / 1000);
+    await testEnv.DB.prepare("INSERT INTO devices (id, secret_hash, group_id, name, display_name) VALUES ('tl-device', ?, 'tl-group', 'claymac.local', 'ClayMac')")
+        .bind(secret).run();
+    await testEnv.DB.prepare(`INSERT INTO sessions
+        (id, device_id, client_session_id, cwd, platform, state, is_active, started_at, last_seen_at, prompts_changed_at, titles)
+        VALUES ('tl-sess', 'tl-device', 'local-tl', '/projects/NewsBlur', 'claude', 'question', 1, ?, ?, ?, ?)`)
+        .bind(now - 300, now, now - 10, JSON.stringify(['NewsBlur billing'])).run();
+
+    const wsRes = await testEnv.SESSION.get(testEnv.SESSION.idFromName('tl-sess'))
+        .fetch('https://internal/connect?sessionId=tl-sess', { headers: { Upgrade: 'websocket' } });
+    const ws = wsRes.webSocket!;
+    ws.accept();
+    ws.send(JSON.stringify({ type: 'state', state: 'question', timestamp: Date.now() }));
+    ws.send(JSON.stringify({
+        type: 'prompt',
+        prompt: {
+            prompt_type: 'question',
+            questions: [{ question: 'Ship Topline as a fourth tab?', options: [{ label: 'Yes', value: '1' }] }],
+        },
+    }));
+    await new Promise(resolve => setTimeout(resolve, 40));
+
+    const timestamp = String(Date.now());
+    const req = (path: string) => hmacSign(secret, `GET:${path}:${timestamp}`).then(sig =>
+        new Request(`https://example.com${path}`, {
+            headers: { 'X-Device-Id': 'tl-device', 'X-Timestamp': timestamp, 'X-Signature': sig },
+        })
+    );
+
+    const boardRes = await getPrBoard(await req('/api/prs/board'), testEnv);
+    expect(boardRes.status).toBe(200);
+    const board = await boardRes.json() as any;
+    expect(board.sessions[0].topline).toMatchObject({
+        kind: 'ask',
+        needs_you: true,
+        text: 'Ship Topline as a fourth tab?',
+    });
+
+    const toplineRes = await getTopline(await req('/api/topline'), testEnv);
+    expect(toplineRes.status).toBe(200);
+    const toplineBody = await toplineRes.json() as any;
+    expect(toplineBody.sessions[0].topline.needs_you).toBe(true);
+    ws.close();
+});
+
+it('bundles dashboardJs with valid JavaScript syntax including Topline helpers', () => {
+    expect(() => new Function(dashboardJs)).not.toThrow();
+    expect(dashboardJs).toContain('function showTopline()');
+    expect(dashboardJs).toContain('function renderToplineBody()');
+    expect(dashboardJs).toContain('function mountFlowCanvas(');
+});

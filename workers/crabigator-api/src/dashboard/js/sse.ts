@@ -115,6 +115,7 @@ export const sseJs = `
 
                 case 'question':
                     if (event.session?.id) playQuestionSound(allSessions.find(s => s.id === event.session.id) || event.session);
+                    if (typeof loadPrBoard === 'function') loadPrBoard(typeof toplineVisible !== 'undefined' && toplineVisible);
                     break;
 
                 case 'created':
@@ -122,6 +123,7 @@ export const sseJs = `
                     if (event.session) {
                         mergeSessionListUpdate(event.session);
                         syncRenderedSessions();
+                        if (typeof renderToplineBody === 'function') renderToplineBody();
                     }
                     break;
 
@@ -130,6 +132,11 @@ export const sseJs = `
                     if (event.session && event.session.id) {
                         mergeSessionListUpdate(event.session);
                         syncRenderedSessions();
+                        if (typeof renderToplineBody === 'function') renderToplineBody();
+                        if (typeof toplineVisible !== 'undefined' && toplineVisible
+                            && ['question', 'permission', 'complete'].includes(event.session.state)) {
+                            loadPrBoard(true);
+                        }
                     }
                     break;
 

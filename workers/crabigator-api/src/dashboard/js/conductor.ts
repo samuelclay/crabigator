@@ -34,22 +34,34 @@ function conductorBody(blocks, fallback) {
 function conductorDisclosure(id, title, body, initial = false) {
     return '<details data-disclosure="'+conductorEscape(id)+'"'+(conductorExpanded.has(id) || initial ? ' open' : '')+'><summary>'+title+'</summary>'+body+'</details>';
 }
-function showSessionList() { hideConductor(); if (prBoardVisible) togglePrBoard(); }
+function showSessionList() {
+    hideConductor();
+    if (typeof toplineVisible !== 'undefined' && toplineVisible) hideTopline();
+    if (prBoardVisible) togglePrBoard();
+    document.getElementById('sessions').style.display = '';
+    document.getElementById('session-list-btn').classList.add('active');
+    renderFilterBar();
+    rerenderSessions();
+}
 function hideConductor() {
     conductorVisible = false; conductorEpoch++; conductorArchiveEpoch++;
     clearTimeout(conductorTimer); clearTimeout(conductorSearchTimer);
     document.getElementById('conductor-view').hidden = true;
     document.getElementById('conductor-btn').classList.remove('active');
-    document.getElementById('sessions').style.display = prBoardVisible ? 'none' : '';
-    document.getElementById('session-list-btn').classList.toggle('active', !prBoardVisible);
+    const showingOther = prBoardVisible || (typeof toplineVisible !== 'undefined' && toplineVisible);
+    document.getElementById('sessions').style.display = showingOther ? 'none' : '';
+    document.getElementById('session-list-btn').classList.toggle('active', !showingOther);
 }
 function showConductor() {
     if (conductorVisible) return;
     if (prBoardVisible) togglePrBoard();
+    if (typeof toplineVisible !== 'undefined' && toplineVisible) hideTopline();
     conductorVisible = true; conductorEpoch++;
     document.getElementById('sessions').style.display = 'none';
     document.getElementById('session-list-btn').classList.remove('active');
+    document.getElementById('topline-btn')?.classList.remove('active');
     document.getElementById('conductor-btn').classList.add('active');
+    renderFilterBar();
     const view = document.getElementById('conductor-view'); view.hidden = false;
     if (!view.dataset.ready) {
         view.dataset.ready = '1';

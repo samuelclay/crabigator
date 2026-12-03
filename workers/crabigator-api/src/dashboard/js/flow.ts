@@ -23,22 +23,25 @@ export const flowJs = `
             return flowWasmLoading;
         }
 
-        function applyFlowEvent(sessionId, event) {
-            const data = sessions.get(sessionId);
-            if (data) data.flow = event;
-            const box = document.getElementById('module-flow-' + sessionId);
+        function mountFlowCanvas(viewKey, box, event) {
             if (!box) return;
-            let view = flowViews.get(sessionId);
+            let view = flowViews.get(viewKey);
+            if (view && view.box !== box) {
+                freeFlow(view);
+                flowViews.delete(viewKey);
+                view = null;
+            }
             if (!view) {
                 const canvas = box.querySelector('canvas');
+                if (!canvas) return;
                 view = { box, canvas, ctx: canvas.getContext('2d'), handle: 0, key: '', event: null, next: 0 };
-                flowViews.set(sessionId, view);
+                flowViews.set(viewKey, view);
             }
             view.event = event;
             box.hidden = !event || !event.scene;
             if (box.hidden) { freeFlow(view); return; }
             loadFlowWasm().then(wasm => {
-                if (!wasm || view.event !== event) return;
+                if (!wasm || view.event !== event || !view.box.isConnected) return;
                 const key = event.scene + '|' + event.seed + '|' + (typeof event.hue === 'number' ? event.hue : '');
                 if (key !== view.key) {
                     freeFlow(view);
@@ -53,6 +56,14 @@ export const flowJs = `
                     FLOW_TINTS[event.tint] || 0, event.boost || 0);
                 if (!flowLooping) { flowLooping = true; requestAnimationFrame(flowTick); }
             });
+        }
+
+        function applyFlowEvent(sessionId, event) {
+            const data = sessions.get(sessionId);
+            if (data) data.flow = event;
+            mountFlowCanvas(sessionId, document.getElementById('module-flow-' + sessionId), event);
+            const toplineBox = document.getElementById('topline-flow-' + sessionId);
+            if (toplineBox) mountFlowCanvas('topline:' + sessionId, toplineBox, event);
         }
 
         function freeFlow(view) {

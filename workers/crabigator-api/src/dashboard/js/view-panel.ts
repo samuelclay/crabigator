@@ -29,7 +29,7 @@ export const viewPanelJs = `
         // before pairing, in Conductor, and in the single-session view.
         function boardScope() {
             if (!isPaired || conductorVisible || isFocusedMode()) return null;
-            return prBoardVisible ? 'board' : 'list';
+            return (prBoardVisible || (typeof toplineVisible !== 'undefined' && toplineVisible)) ? 'board' : 'list';
         }
 
         // Every computer the account's sessions run on, by name.
@@ -181,6 +181,7 @@ export const viewPanelJs = `
             renderFilterBar();
             updateSidebarContent();
             if (prBoardVisible) renderPrBoardBody();
+            if (typeof renderToplineBody === 'function') renderToplineBody();
             if (chipMenuName === 'project') renderChipMenu('project');
             renderViewPanel();
         }

@@ -8,7 +8,7 @@ import type { Env } from './types/env';
 import type { SessionInfo } from './types/session';
 import { registerDevice, deviceHeartbeat, getLinkedDevices, revokeLinkedDevice } from './handlers/devices';
 import { getPrOverrides, setPrOverride, getPrActionPage } from './handlers/pr-overrides';
-import { getPrBoard, backfillSessionPrs, searchSessionScrollback } from './handlers/pr-board';
+import { getPrBoard, getTopline, backfillSessionPrs, searchSessionScrollback } from './handlers/pr-board';
 import { getWatchedPrs, setWatchedPr, relayWatchedPrStats } from './handlers/watched-prs';
 import { createSession, getSession, updateSession, deleteSession } from './handlers/sessions';
 import { generatePairingToken, claimPairingToken, getPairingStatus, getPairingCodePage, generateInviteCode } from './handlers/pairing';
@@ -260,6 +260,7 @@ router.post('/api/mobile/push', registerPush);
 router.get('/api/mobile/notifications', notificationHistory);
 router.get('/api/mobile/sessions/:id', mobileSnapshot);
 router.get('/api/prs/board', getPrBoard);
+router.get('/api/topline', getTopline);
 router.get('/api/prs/search', searchSessionScrollback);
 // Explicitly watched PRs: add/remove, list, and board-relayed GitHub stats
 router.get('/api/prs/watched', getWatchedPrs);

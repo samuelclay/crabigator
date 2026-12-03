@@ -78,6 +78,7 @@ export const prBoardJs = `
 
         function togglePrBoard() {
             if (typeof conductorVisible !== 'undefined' && conductorVisible) hideConductor();
+            if (typeof toplineVisible !== 'undefined' && toplineVisible) hideTopline();
             prBoardVisible = !prBoardVisible;
             const board = document.getElementById('pr-board-view');
             const sessionsEl = document.getElementById('sessions');
@@ -340,10 +341,11 @@ export const prBoardJs = `
             const next = (viewBandIndex(prBoardViewPrefs.maxAgeHours) + 1) % VIEW_BANDS.length;
             setBoardWindow(VIEW_BANDS[next].hours);
         }
-        async function loadPrBoard() {
+        async function loadPrBoard(refreshTopline = false) {
             const body = document.getElementById('prb-body');
+            const wantTopline = refreshTopline || (typeof toplineVisible !== 'undefined' && toplineVisible);
             try {
-                const res = await fetch('/api/prs/board',
+                const res = await fetch(wantTopline ? '/api/prs/board?topline=1' : '/api/prs/board',
                     { headers: getAuthHeaders() });
                 if (!res.ok) {
                     if (body && !prBoardLoaded) body.innerHTML = '<div class="prb-empty">Could not load the PR board ('
@@ -379,6 +381,7 @@ export const prBoardJs = `
                 renderFilterBar();
                 refreshListFilter();
                 if (prBoardVisible) renderPrBoardBody();
+                if (typeof renderToplineBody === 'function') renderToplineBody();
             } catch (e) {
                 if (body && !prBoardLoaded) body.innerHTML = '<div class="prb-empty">Could not load the PR board.</div>';
             }

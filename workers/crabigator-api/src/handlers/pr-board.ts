@@ -1,6 +1,7 @@
 import { projectFolder } from './project-folders';
 import { hasRecapContent } from '../recap';
 import { sessionPresence } from '../session-presence';
+import { resolveToplines, type SessionTopline, type ToplineSessionInput } from '../topline';
 import type { Env } from '../types/env';
 import type { FlowEvent, SessionPr } from '../types/session';
 import { jsonResponse } from '../router';
@@ -325,6 +326,8 @@ interface BoardEntry {
         recap: SessionRecapBrief | null;
         /** The live session's current flow scene and dials, or null when ended or off. */
         flow: FlowEvent | null;
+        /** Short 3-10 word status or rephrased ask for the Topline view. */
+        topline: SessionTopline | null;
     }[];
     /** Trackers that don't own this PR. Session view still groups them here. */
     touching: BoardEntry['sessions'];
@@ -453,6 +456,7 @@ function boardSession(row: BoardSessionRow, primary: boolean): BoardSession {
         device_name: deviceLabel(row.device_name),
         recap: sessionRecap(row.recap),
         flow: null,
+        topline: null,
     };
 }
 
@@ -609,11 +613,17 @@ function visiblePr(pr: SessionPr): boolean {
  * Accepts dashboard bearer auth or desktop HMAC auth (the TUI's all-sessions
  * view).
  */
-export async function getPrBoard(request: Request, env: Env): Promise<Response> {
+export async function getPrBoard(
+    request: Request,
+    env: Env,
+    _params?: Record<string, string>,
+    ctx?: ExecutionContext,
+): Promise<Response> {
     const groupId = await boardGroupId(request, env);
     if (groupId instanceof Response) return groupId;
+    const waitForRefresh = new URL(request.url).searchParams.get('topline') === '1';
     try {
-        return await buildPrBoard(env, groupId);
+        return await buildPrBoard(env, groupId, { waitForRefresh, ctx });
     } catch (error) {
         // Authed endpoint: the message helps the TUI/dashboard report failures.
         return jsonResponse(
@@ -623,7 +633,33 @@ export async function getPrBoard(request: Request, env: Env): Promise<Response> 
     }
 }
 
-async function buildPrBoard(env: Env, groupId: string): Promise<Response> {
+/**
+ * GET /api/topline - Board payload with freshly generated 3-10 word toplines
+ * awaited before responding.
+ */
+export async function getTopline(
+    request: Request,
+    env: Env,
+    _params?: Record<string, string>,
+    ctx?: ExecutionContext,
+): Promise<Response> {
+    const groupId = await boardGroupId(request, env);
+    if (groupId instanceof Response) return groupId;
+    try {
+        return await buildPrBoard(env, groupId, { waitForRefresh: true, ctx });
+    } catch (error) {
+        return jsonResponse(
+            { error: `Topline failed: ${error instanceof Error ? error.message : error}` },
+            500
+        );
+    }
+}
+
+async function buildPrBoard(
+    env: Env,
+    groupId: string,
+    options: { waitForRefresh?: boolean; ctx?: ExecutionContext } = {},
+): Promise<Response> {
     const overrides = await loadOverrides(env, groupId);
     const rows = await env.DB.prepare(
         `SELECT sp.owner, sp.repo, sp.number, sp.data, sp.updated_at, sp.session_id,
@@ -835,15 +871,75 @@ async function buildPrBoard(env: Env, groupId: string): Promise<Response> {
     const candidates = new Map(markPool.filter(session => session.active).map(session => [session.session_id, {
         id: session.session_id, lastSeen: session.last_seen_at || session.started_at,
     }]));
-    const { disconnected, flows } = await sessionPresence(env, [...candidates.values()]);
+    const { disconnected, flows, prompts, states } = await sessionPresence(env, [...candidates.values()]);
     for (const session of markPool) {
         if (disconnected.has(session.session_id)) {
             session.active = false;
             session.flow = null;
         } else if (session.active) {
             session.flow = flows.get(session.session_id) ?? null;
+            const liveState = states.get(session.session_id);
+            if (liveState) session.state = liveState;
         }
     }
+
+    const prsBySession = new Map<string, SessionPr[]>();
+    for (const entry of prs) {
+        const seenForPr = new Set<string>();
+        for (const session of [...entry.sessions, ...entry.touching]) {
+            if (seenForPr.has(session.session_id)) continue;
+            seenForPr.add(session.session_id);
+            let list = prsBySession.get(session.session_id);
+            if (!list) {
+                list = [];
+                prsBySession.set(session.session_id, list);
+            }
+            list.push(entry.pr);
+        }
+    }
+    const uniqueSessions = new Map<string, BoardSession>();
+    for (const session of markPool) {
+        if (!uniqueSessions.has(session.session_id)) {
+            uniqueSessions.set(session.session_id, session);
+        }
+    }
+    const toplineInputs: ToplineSessionInput[] = [...uniqueSessions.values()].map(session => {
+        const sessionPrs = prsBySession.get(session.session_id) ?? [];
+        const prActivity = sessionPrs.reduce(
+            (best, pr) => Math.max(best, Math.floor((pr.updated_at || 0) / 1000), Math.floor((pr.last_mentioned_at || 0) / 1000)),
+            0,
+        );
+        const activityAt = Math.max(
+            session.prompts_changed_at || 0,
+            session.completions_changed_at || 0,
+            session.ended_at || 0,
+            session.started_at || 0,
+            prActivity,
+        );
+        return {
+            session_id: session.session_id,
+            active: session.active,
+            state: session.state,
+            title: session.title,
+            branch: session.branch,
+            repo: [session.repo_owner, session.repo_name].filter(Boolean).join('/') || session.dir_name,
+            uncommitted: session.uncommitted,
+            additions: session.additions,
+            deletions: session.deletions,
+            activity_at: activityAt,
+            recap: session.recap,
+            prs: sessionPrs,
+            livePrompt: session.active ? (prompts.get(session.session_id) ?? null) : null,
+        };
+    });
+    const toplines = await resolveToplines(env, groupId, toplineInputs, {
+        waitForRefresh: options.waitForRefresh,
+        ctx: options.ctx,
+    });
+    for (const session of markPool) {
+        session.topline = toplines.get(session.session_id) ?? null;
+    }
+
     const marks = assignSessionMarks(markPool);
 
     return jsonResponse({

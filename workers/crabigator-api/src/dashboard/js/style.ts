@@ -209,6 +209,7 @@ export const styleJs = `
             applyGrouping();
             rerenderSessions();
             if (prBoardVisible) renderPrBoard();
+            if (typeof renderToplineBody === 'function' && toplineVisible) renderToplineBody();
         }
 
         function applyGrouping() {
@@ -232,6 +233,7 @@ export const styleJs = `
 
         function pageScrollSurface() {
             return (prBoardVisible && document.getElementById('prb-body'))
+                || (typeof toplineVisible !== 'undefined' && toplineVisible && document.getElementById('tl-body'))
                 || document.scrollingElement || document.documentElement;
         }
 
@@ -594,6 +596,7 @@ export const styleJs = `
 
                 updateFitLayout();
                 if (prBoardVisible) mountBoardTerminals();
+                if (typeof toplineVisible !== 'undefined' && toplineVisible) mountToplineTerminals();
                 restoreSessionFullscreen();
                 // A row names its computer unless a computer heading sits above it.
                 for (const id of shown.keys()) updateSessionHeaderContext(id);

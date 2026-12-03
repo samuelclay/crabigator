@@ -17,6 +17,7 @@ import { sidebarCss } from './sidebar';
 import { subscriptionCss } from './subscription';
 import { voiceCss } from './voice';
 import { prBoardCss } from './pr-board';
+import { toplineCss } from './topline';
 import { viewPanelCss } from './view-panel';
 
 export const dashboardCss = [
@@ -36,6 +37,7 @@ export const dashboardCss = [
     subscriptionCss,
     voiceCss,
     prBoardCss,
+    toplineCss,
     modulesCss,
     conductorCss,
     viewPanelCss,

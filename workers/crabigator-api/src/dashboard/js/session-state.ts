@@ -140,11 +140,12 @@ export const sessionStateJs = `
                 if (sessions.get(sessionId) !== data || !oldCard.isConnected) return;
                 preservePageScroll(() => {
                     createSessionCard(session, false, oldCard, expanded);
-                    if (!expanded && prBoardVisible) {
+                    if (!expanded && (prBoardVisible || (typeof toplineVisible !== 'undefined' && toplineVisible))) {
                         document.getElementById('sessions').appendChild(sessions.get(sessionId).element);
                     }
                     if (expanded) connectToSession(sessionId);
                     if (prBoardVisible) mountBoardTerminals();
+                    if (typeof toplineVisible !== 'undefined' && toplineVisible) mountToplineTerminals();
                 });
             }
             if (expanded) {

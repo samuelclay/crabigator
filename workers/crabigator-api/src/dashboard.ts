@@ -50,6 +50,9 @@ export const dashboardHtml = `<!DOCTYPE html>
                 <button class="pr-board-btn" id="pr-board-btn" onclick="togglePrBoard()" title="Cross-session PR board">
                     <span class="pr-board-btn-icon">⑆</span> PRs
                 </button>
+                <button class="pr-board-btn" id="topline-btn" onclick="showTopline()" title="Priority topline across sessions">
+                    <span class="topline-btn-icon">✦</span> Topline <span class="topline-btn-badge" id="topline-needs-badge" hidden></span>
+                </button>
                 <button class="pr-board-btn" id="conductor-btn" onclick="showConductor()">Conductor</button>
                 <button class="sessions-btn" id="sessions-btn" aria-label="Loading sessions" aria-busy="true" aria-expanded="false" aria-haspopup="true">
                     <span class="sessions-count" id="sessions-count">Loading</span>
@@ -138,6 +141,7 @@ export const dashboardHtml = `<!DOCTYPE html>
         <div class="filter-note" id="filter-note" role="status" hidden></div>
         <div id="sessions-parked" hidden></div>
         <div class="pr-board" id="pr-board-view" hidden></div>
+        <div class="topline-board" id="topline-view" hidden></div>
         <section id="conductor-view" hidden aria-label="Conductor"></section>
     </div>
     <div class="chip-menu" id="chip-menu" role="menu" hidden></div>
