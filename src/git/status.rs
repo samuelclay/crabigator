@@ -474,6 +474,20 @@ fn unquote_git_path(path: &str) -> String {
     }
 }
 
+/// Git lists the main checkout first, even when called from a linked worktree.
+pub fn main_worktree(dir: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    let listing = std::str::from_utf8(&output.stdout).ok()?;
+    let first = listing.split("\0\0").next()?;
+    let mut fields = first.split('\0');
+    let folder = fields.next()?.strip_prefix("worktree ")?;
+    (output.status.success() && !fields.any(|field| field == "bare")).then(|| folder.to_owned())
+}
+
 /// The scope this directory's PR dispositions should use: `path:<dir>` when
 /// it is a linked git worktree, so a dismissal there sticks to the worktree
 /// and future sessions in it inherit the decision. A main checkout returns
@@ -519,7 +533,7 @@ pub(crate) fn parse_remote_identity(remote: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_remote_identity, worktree_pr_scope};
+    use super::{main_worktree, parse_remote_identity, worktree_pr_scope};
 
     /// Only a linked worktree gets a path scope; the main checkout (shared by
     /// parallel sessions) and a non-repo directory key by session instead.
@@ -571,6 +585,9 @@ mod tests {
             ],
             &main,
         );
+        assert_eq!(main_worktree(&linked), main_worktree(&main));
+        assert_eq!(main_worktree(&main).as_deref(), main.canonicalize().unwrap().to_str());
+        assert_eq!(main_worktree(temp.path()), None);
         assert_eq!(
             worktree_pr_scope(&linked),
             Some(format!("path:{}", linked.display()))

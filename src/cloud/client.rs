@@ -548,6 +548,7 @@ impl CloudClient {
         struct CreateSessionRequest {
             client_session_id: String,
             cwd: String,
+            project_folder: Option<String>,
             platform: String,
             /// 'path:<cwd>' when the session runs in a linked git worktree,
             /// so boards can build worktree-scoped disposition links for it.
@@ -559,6 +560,7 @@ impl CloudClient {
         let request = CreateSessionRequest {
             client_session_id: client_session_id.to_string(),
             cwd: cwd.to_string(),
+            project_folder: crate::git::main_worktree(std::path::Path::new(cwd)),
             platform: platform.to_string(),
             pr_scope: pr_scope.map(str::to_string),
             session_mark: *session_mark,
