@@ -8,6 +8,7 @@ import SwiftUI
     @Published var seconds = 0
     @Published var error: String?
     private var recorder: AVAudioRecorder?, timer: Task<Void, Never>?, transcription: Task<Void, Never>?
+    private var audioSessionActive = false
     private var file: URL?, generation = 0, started = Date()
     /// A recording whose transcription failed. It is kept so the user can try again.
     @Published private(set) var failed: Upload?
@@ -45,6 +46,7 @@ import SwiftUI
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .measurement); try session.setActive(true)
+            audioSessionActive = true
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("crabigator-\(UUID().uuidString).m4a"); file = url
             recorder = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000])
             recorder?.isMeteringEnabled = true; recorder?.delegate = self
@@ -82,8 +84,13 @@ import SwiftUI
         let seconds = Date().timeIntervalSince(started)
         recorder?.stop(); recorder = nil; recording = false; timer?.cancel(); file = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        try? AVAudioSession.sharedInstance().setActive(false)
+        releaseAudioSession()
         transcribe(Upload(url: url, seconds: seconds, sessionID: sessionID, title: title), completion)
+    }
+    private func releaseAudioSession() {
+        guard audioSessionActive else { return }
+        audioSessionActive = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
     func retry(_ completion: @escaping (String) -> Void) {
         guard let upload = failed, !processing else { return }
@@ -122,6 +129,6 @@ import SwiftUI
         if let file { try? FileManager.default.removeItem(at: file) }; file = nil; recording = false; processing = false
         discardFailed()
         UIApplication.shared.isIdleTimerDisabled = false
-        try? AVAudioSession.sharedInstance().setActive(false)
+        releaseAudioSession()
     }
 }
