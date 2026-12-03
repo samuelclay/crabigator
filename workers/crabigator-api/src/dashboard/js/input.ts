@@ -78,17 +78,22 @@ export const inputJs = `
         const inputSuggestions = new Map(); // sessionId -> suggestion text
 
         function updateInputSuggestion(sessionId, suggestion) {
+            const text = typeof suggestion === 'string' ? suggestion.trim() : '';
+            if (text) {
+                inputSuggestions.set(sessionId, text);
+            } else {
+                inputSuggestions.delete(sessionId);
+            }
+
             const input = document.getElementById('input-' + sessionId);
             if (!input) return;
 
-            inputSuggestions.set(sessionId, suggestion || '');
-
-            if (suggestion) {
+            if (text) {
                 // Show suggestion as placeholder (gray ghost text)
-                input.placeholder = suggestion;
+                input.placeholder = text;
             } else {
                 // Suggestion cleared — restore default placeholder
-                input.placeholder = 'Send a message...';
+                input.placeholder = 'Type a command or answer...';
             }
             updateSendButton(sessionId);
         }

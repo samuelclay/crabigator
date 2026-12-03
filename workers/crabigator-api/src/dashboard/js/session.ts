@@ -611,7 +611,13 @@ export const sessionJs = `
             if (expanded) initSessionModules(session.id);
             applyWidgetsCollapsedState(session.id);
             applySessionCardStatsVisibility(card);
-            if (expanded) restoreInput(session.id);
+            if (expanded) {
+                restoreInput(session.id);
+                const cachedSuggestion = (session.state === 'ready' || session.state === 'complete')
+                    ? (previous?.stats?.suggestion || inputSuggestions.get(session.id) || null)
+                    : null;
+                updateInputSuggestion(session.id, cachedSuggestion);
+            }
             updateFitLayout();
 
             const terminal = document.getElementById('terminal-' + session.id);

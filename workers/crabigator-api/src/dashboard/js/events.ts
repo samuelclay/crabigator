@@ -227,6 +227,9 @@ export const eventsJs = `
                             sessionData.permission = null;
                             updatePromptPanel(sessionId, null);
                         }
+                        if (event.state !== 'ready' && event.state !== 'complete') {
+                            updateInputSuggestion(sessionId, null);
+                        }
                         updateStatsWidget(sessionId, sessionData.stats || {});
                         updateSessionSummary(sessionId, sessionData);
                     }
@@ -333,6 +336,7 @@ export const eventsJs = `
                                 session.moduleResize?.disconnect();
                                 closeSessionSocket(session);
                                 sessions.delete(sessionId);
+                                inputSuggestions.delete(sessionId);
                                 if (activeTerminalId === sessionId) activeTerminalId = null;
                             }
                             // Also remove from allSessions for accurate count

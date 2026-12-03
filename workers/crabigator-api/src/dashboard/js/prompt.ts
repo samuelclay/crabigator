@@ -651,14 +651,21 @@ export const promptJs = `
         async function sendAnswer(sessionId) {
             const input = document.getElementById('input-' + sessionId);
             // Use typed text, or fall back to suggestion placeholder
-            const text = input.value.trim() || (inputSuggestions.get(sessionId) || '');
+            const typed = input.value.trim();
+            const suggestion = inputSuggestions.get(sessionId) || '';
+            const text = typed || suggestion;
             if (!text) return;
+            const sentSuggestion = !typed && !!suggestion;
 
             const restoreFailedSend = () => {
-                input.value = text;
-                resizeMessageInput(input);
-                saveInputLocally(sessionId, text);
-                updateSendButton(sessionId);
+                if (sentSuggestion) {
+                    updateInputSuggestion(sessionId, suggestion);
+                } else {
+                    input.value = text;
+                    resizeMessageInput(input);
+                    saveInputLocally(sessionId, text);
+                    updateSendButton(sessionId);
+                }
             };
 
             // Cancel any pending debounced save
@@ -674,7 +681,11 @@ export const promptJs = `
             input.blur();
             clearLocalInput(sessionId);
             saveInputToServer(sessionId, '');
-            updateSendButton(sessionId);
+            if (sentSuggestion) {
+                updateInputSuggestion(sessionId, null);
+            } else {
+                updateSendButton(sessionId);
+            }
 
             try {
                 const resp = await fetch(API_BASE + '/sessions/' + sessionId + '/answer', {
