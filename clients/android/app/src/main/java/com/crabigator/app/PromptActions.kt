@@ -93,10 +93,10 @@ object PromptActions {
             } else {
                 val count = question(prompt)?.array("options")?.size ?: 0
                 val cursor = prompt.optInt("cursor_row", 1)
-                if (ui == "antigravity_write_in" || ui == "opencode_write_in" || ui == "codex_sync_notes") {
+                if (ui == "antigravity_write_in" || ui == "opencode_write_in" || ui == "codex_sync_notes" || ui == "grok_card_editing") {
                     key("escape")
-                } else if (ui != "antigravity" && ui != "opencode" && ui != "codex_sync" && cursor == count + 1) {
-                    key(if (ui == "grok_card") "escape" else "up")
+                } else if (!ui.startsWith("grok_card") && ui != "antigravity" && ui != "opencode" && ui != "codex_sync" && cursor == count + 1) {
+                    key("up")
                 }
                 key(if (navigate < 0) "left" else "right")
             }
@@ -123,16 +123,18 @@ object PromptActions {
         val q = question(prompt) ?: error("This question is no longer available.")
         val count = q.array("options").size
         var cursor = prompt.optInt("cursor_row", 1)
-        val grok = ui == "grok_card"
+        val grok = ui.startsWith("grok_card")
+        val grokEditing = ui == "grok_card_editing"
         if (ui.startsWith("antigravity")) {
             val editing = ui == "antigravity_write_in"
             if (option != null) {
                 if (editing) key("escape")
                 type((option + 1).toString())
             } else {
+                val existing = prompt.text("custom_text")
                 if (!text.isNullOrBlank()) {
                     if (!editing) type((count + 1).toString())
-                    if (editing) { type("\u0005"); repeat(prompt.text("custom_text").length) { key("backspace") } }
+                    if (existing.isNotEmpty()) { type("\u0005"); repeat(existing.length.coerceAtMost(2000)) { key("backspace") } }
                     type(text)
                 }
                 key("enter")
@@ -167,8 +169,8 @@ object PromptActions {
                 type((option + 1).toString()); key("enter")
                 return Action("key-sequence", JSONObject().put("steps", steps))
             }
-            if (ui == "codex_sync_notes") key("escape")
-            else if (ui != "codex_sync" && cursor == count + 1) { key(if (grok) "escape" else "up"); cursor-- }
+            if (ui == "codex_sync_notes" || grokEditing) key("escape")
+            else if (!grok && ui != "codex_sync" && cursor == count + 1) { key("up"); cursor-- }
             when {
                 grok && q.optBoolean("multi_select") -> { move(option + 1); key("space") }
                 grok -> type(grokKey(option + 1))
@@ -179,7 +181,7 @@ object PromptActions {
             if (!text.isNullOrBlank()) {
                 require(q.optBoolean("allows_other", true)) { "This question requires one of its choices." }
                 val existing = prompt.text("custom_text")
-                if (grok) type("z")
+                if (grok) { if (!grokEditing) type("z") }
                 // The row's number moves onto an empty text row but sends the text already on it.
                 else if (!q.optBoolean("multi_select") && existing.isEmpty()) {
                     if (cursor != count + 1) type((count + 1).toString())

@@ -109,10 +109,10 @@ enum PromptActions {
             } else {
                 let count = question(p)?.array("options").count ?? 0
                 let cursor = p.int("cursor_row", 1)
-                if ui == "antigravity_write_in" || ui == "opencode_write_in" || ui == "codex_sync_notes" {
+                if ui == "antigravity_write_in" || ui == "opencode_write_in" || ui == "codex_sync_notes" || ui == "grok_card_editing" {
                     key("escape")
-                } else if ui != "antigravity" && ui != "opencode" && ui != "codex_sync" && cursor == count + 1 {
-                    key(ui == "grok_card" ? "escape" : "up")
+                } else if !ui.hasPrefix("grok_card") && ui != "antigravity" && ui != "opencode" && ui != "codex_sync" && cursor == count + 1 {
+                    key("up")
                 }
                 key(navigate < 0 ? "left" : "right")
             }
@@ -144,7 +144,7 @@ enum PromptActions {
             return TerminalAction(route: "key-sequence", body: ["steps": steps])
         }
         guard let q = question(p) else { throw invalid("This question is no longer available.") }
-        let count = q.array("options").count, grok = ui == "grok_card", multi = q.bool("multi_select")
+        let count = q.array("options").count, grok = ui.hasPrefix("grok_card"), grokEditing = ui == "grok_card_editing", multi = q.bool("multi_select")
         if ui.hasPrefix("antigravity") {
             let editing = ui == "antigravity_write_in"
             if editing && (option != nil || !toggling.isEmpty) { key("escape") }
@@ -152,9 +152,10 @@ enum PromptActions {
             if let option {
                 type(String(option + 1))
             } else {
+                let existing = p.text("custom_text")
                 if let text, !text.isEmpty {
                     if !editing || !toggling.isEmpty { type(String(count + 1)) }
-                    if editing { type("\u{5}"); for _ in p.text("custom_text") { key("backspace") } }
+                    if !existing.isEmpty { type("\u{5}"); for _ in 0..<min(2000, existing.count) { key("backspace") } }
                     type(text)
                 }
                 key("enter")
@@ -187,8 +188,8 @@ enum PromptActions {
             if hasPreview(p) {
                 type(String(option + 1)); key("enter"); return
             }
-            if ui == "codex_sync_notes" { key("escape") }
-            else if ui != "codex_sync" && cursor == count + 1 { key(grok ? "escape" : "up"); cursor -= 1 }
+            if ui == "codex_sync_notes" || grokEditing { key("escape") }
+            else if !grok && ui != "codex_sync" && cursor == count + 1 { key("up"); cursor -= 1 }
             if grok && multi { move(option + 1); key("space") }
             else if grok { type(grokKey(option + 1)) }
             else if p["cursor_row"] != nil || multi { type(String(option + 1)) }
@@ -201,7 +202,7 @@ enum PromptActions {
             if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 guard q.bool("allows_other", true) else { throw invalid("This question requires one of its choices.") }
                 let existing = p.text("custom_text")
-                if grok { type("z") }
+                if grok { if !grokEditing { type("z") } }
                 // The row's number moves onto an empty text row but sends the text already on it.
                 else if !multi && existing.isEmpty { if cursor != count + 1 { type(String(count + 1)) }; cursor = count + 1 }
                 else { move(count + 1) }
