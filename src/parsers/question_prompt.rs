@@ -709,7 +709,7 @@ fn parse_review_answers(body: &[&str]) -> Vec<ReviewAnswer> {
         if trimmed.is_empty() || trimmed == "Review your answers" {
             continue;
         }
-        if trimmed.starts_with("Ready to submit") {
+        if trimmed.starts_with("Ready to submit") || row_regex().is_match(line) {
             break;
         }
         if let Some(rest) = trimmed.strip_prefix('●') {
@@ -1348,6 +1348,18 @@ fn parse_opencode(screen_content: &str) -> Option<QuestionScreen> {
     })
 }
 
+/// Whether Grok's question card currently has the `z` custom-answer text
+/// input open for editing (`Enter:submit  │  Esc:back` below the card).
+pub fn grok_question_editing(screen_content: &str) -> bool {
+    let stripped = strip_ansi_codes(screen_content);
+    stripped
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(5)
+        .any(|l| l.contains("Esc:back"))
+}
+
 /// Whether opencode's custom-answer text editor is currently open under the
 /// `"Type your own answer"` row.
 pub fn opencode_question_write_in(screen_content: &str) -> bool {
@@ -1365,6 +1377,7 @@ pub fn opencode_question_write_in(screen_content: &str) -> bool {
     while start_idx > 0 && lines[start_idx - 1].contains('┃') {
         start_idx -= 1;
     }
+    let card_lines = &lines[start_idx..footer_idx];
     let card_texts = &texts[start_idx..footer_idx];
     let Some(type_idx) = card_texts
         .iter()
@@ -1372,15 +1385,20 @@ pub fn opencode_question_write_in(screen_content: &str) -> bool {
     else {
         return false;
     };
-    let rest: Vec<&str> = card_texts[type_idx + 1..]
+    let Some((rel_idx, line)) = card_texts[type_idx + 1..]
         .iter()
-        .map(String::as_str)
-        .filter(|t| !t.is_empty())
-        .collect();
-    // An open blank editor repeats "Type your own answer" on the line below,
-    // or shows a live caret / non-checked text input when the row isn't confirmed.
-    rest.first()
-        .is_some_and(|line| *line == "Type your own answer")
+        .enumerate()
+        .find(|(_, t)| !t.is_empty())
+    else {
+        return false;
+    };
+    if line == "Type your own answer" {
+        return true;
+    }
+    // When re-editing a saved custom answer, opencode renders the input in
+    // bright foreground instead of the muted description gray (`38;2;128;128;128`).
+    let raw_input = card_lines[type_idx + 1 + rel_idx];
+    raw_input.contains("\x1b[38;2;238;238;238m")
 }
 
 #[cfg(test)]
@@ -2290,6 +2308,31 @@ esc to cancel
         assert_eq!(answers[0].question, "Crust");
         assert_eq!(answers[0].answer, "Thick");
         assert_eq!(answers[2].answer, "(not answered)");
+    }
+
+    #[test]
+    fn parses_claude_review_with_unanswered_questions_without_leaking_choices() {
+        let screen = "\
+←  ☒ Crust  ☐ Toppings  ☐ Size  ✔ Submit  →
+Review your answers
+⚠ Some questions are unanswered
+ ● Which crust?
+   → Thick
+❯ 1. Submit answers
+  2. Cancel
+";
+        let QuestionScreen::Review { answers } = QuestionScreen::parse(screen).unwrap() else {
+            panic!("expected review page");
+        };
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].question, "Which crust?");
+        assert_eq!(answers[0].answer, "Thick");
+    }
+
+    #[test]
+    fn detects_grok_edit_mode_from_footer() {
+        assert!(grok_question_editing("┃ z (●) ❯ Sourdough\nEnter:submit │ Esc:back\n"));
+        assert!(!grok_question_editing("┃ z (●) ❯ Sourdough\nTab:next answer │ Esc:unselect\n"));
     }
 
     #[test]

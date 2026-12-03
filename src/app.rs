@@ -175,7 +175,13 @@ fn codex_waiting_question_steps(steps: Vec<KeyStep>) -> Vec<KeyStep> {
 /// which keys select options, navigate back/forth, and confirm review pages.
 fn question_ui_for_screen(platform: PlatformKind, screen: &str) -> Option<&'static str> {
     match platform {
-        PlatformKind::Grok => Some("grok_card"),
+        PlatformKind::Grok => Some(
+            if crate::parsers::question_prompt::grok_question_editing(screen) {
+                "grok_card_editing"
+            } else {
+                "grok_card"
+            },
+        ),
         PlatformKind::Opencode => Some(
             if crate::parsers::question_prompt::opencode_question_write_in(screen) {
                 "opencode_write_in"
