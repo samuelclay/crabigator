@@ -461,3 +461,7 @@ pub mod key {
         format!("\x1b[9;{}~", modifier).into_bytes()
     }
 }
+
+/// Ring the host terminal's bell.
+#[cfg(not(target_os = "macos"))]
+pub const BELL: &[u8] = b"\x07";

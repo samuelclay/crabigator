@@ -28,3 +28,21 @@ pub use osc::OscScanner;
 pub use pty::PlatformPty;
 pub use queries::QueryResponder;
 pub use redraw::{FilterAction, ScrollRegionFilter};
+
+/// Play the user's alert sound, independently of cloud streaming.
+#[cfg(target_os = "macos")]
+pub fn ring_question_alert() {
+    #[link(name = "AudioToolbox", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioServicesPlayAlertSound(sound_id: u32);
+    }
+    // kSystemSoundID_UserPreferredAlert is a built-in, process-wide sound ID.
+    unsafe { AudioServicesPlayAlertSound(0x1000) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn ring_question_alert() {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(escape::BELL).and_then(|()| out.flush());
+}

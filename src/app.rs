@@ -333,6 +333,7 @@ pub struct App {
     port_monitor: PortMonitor,
     /// Rotatable status-bar modules (`Stats`, `Left-Mid`, `Right-Mid`) and pickers
     status_modules: StatusModules,
+    question_sound: bool,
     /// Where the last per-tick transcript scan for PR links left off, so the
     /// scan skips unchanged transcripts and re-reads only the current turn.
     transcript_scan_cursor: Option<crate::recap::TranscriptCursor>,
@@ -409,6 +410,37 @@ pub struct App {
     last_cwd_detection: Instant,
     /// Attach clients currently connected to this session's socket.
     attach_clients: usize,
+}
+
+/// Keep one alert per question, including a replacement that arrives between state polls.
+#[derive(Default)]
+struct QuestionAlert {
+    waiting: bool,
+    questions: Option<Vec<crate::platforms::Question>>,
+}
+
+impl QuestionAlert {
+    fn update(
+        &mut self,
+        state: SessionState,
+        prompt: Option<&crate::platforms::ActivePrompt>,
+    ) -> bool {
+        if state != SessionState::Question {
+            self.waiting = false;
+            self.questions = None;
+            return false;
+        }
+        let mut alert = !self.waiting;
+        self.waiting = true;
+        // Log prompts contain the full question set across page and cursor changes.
+        if let Some(crate::platforms::ActivePrompt::Question { questions }) = prompt {
+            if self.questions.as_ref() != Some(questions) {
+                alert |= self.questions.is_some();
+                self.questions = Some(questions.clone());
+            }
+        }
+        alert
+    }
 }
 
 impl App {
@@ -514,6 +546,7 @@ impl App {
 
         let mut app = Self {
             running: true,
+            question_sound: config.question_sound,
             platform,
             platform_pty,
             git_state,
@@ -961,11 +994,21 @@ impl App {
         let mut flow_next = tokio::time::Instant::now();
         let mut flow_unpainted: Option<crate::flow::FlowChange> = None;
 
+        let mut question_alert = QuestionAlert::default();
+
         // Event-driven main loop using tokio::select!
         // This replaces the polling loop - we only wake up when something actually happens
         loop {
             // Check if throbber animation is needed (for conditional timer)
             let effective_state = self.session_stats.effective_state();
+            if self.question_sound
+                && question_alert.update(
+                    effective_state,
+                    self.session_stats.platform_stats.active_prompt.as_ref(),
+                )
+            {
+                crate::terminal::ring_question_alert();
+            }
             let needs_throbber = matches!(
                 effective_state,
                 SessionState::Thinking | SessionState::Permission
@@ -3807,6 +3850,26 @@ fn session_state_label(state: SessionState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alert_once_per_question_including_replacements() {
+        use crate::platforms::{ActivePrompt, Question};
+        let prompt = |text: &str| ActivePrompt::Question {
+            questions: vec![Question {
+                question: text.into(),
+                ..Default::default()
+            }],
+        };
+        let mut alert = QuestionAlert::default();
+        let first = prompt("Which folder?");
+        assert!(!alert.update(SessionState::Permission, None));
+        assert!(alert.update(SessionState::Question, None));
+        assert!(!alert.update(SessionState::Question, Some(&first)));
+        assert!(!alert.update(SessionState::Question, Some(&first)));
+        assert!(alert.update(SessionState::Question, Some(&prompt("Which assistant?"))));
+        assert!(!alert.update(SessionState::Thinking, None));
+        assert!(alert.update(SessionState::Question, Some(&first)));
+    }
 
     #[test]
     fn remote_answer_keeps_a_single_line() {

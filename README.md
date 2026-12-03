@@ -236,6 +236,7 @@ default_platform = "claude"   # or "codex", "opencode", "grok", "antigravity"
 ide = "vscode"                # file links: vscode, cursor, idea, zed, sublime, none
 terminal = "ghostty"          # terminal, ghostty (detected when unset)
 check_for_updates = true      # check GitHub Releases on startup
+question_sound = true         # play an alert when the assistant asks a question
 recap_enabled = true          # recaps (needs an API key: crabigator key)
 recap_model = "claude-haiku-4-5"  # optional model for recaps
 

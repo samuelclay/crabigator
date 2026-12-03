@@ -29,6 +29,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
 
+    /// Play the system alert when a session starts waiting for an answer.
+    #[serde(default = "default_true")]
+    pub question_sound: bool,
+
     /// Whether automatic turn recaps are enabled.
     #[serde(default = "default_true")]
     pub recap_enabled: bool,
@@ -305,6 +309,7 @@ impl Default for Config {
             ide: None,
             check_for_updates: true,
             terminal: None,
+            question_sound: true,
             recap_enabled: true,
             recap_model: None,
             pr_board: PrBoardPreferences::default(),
