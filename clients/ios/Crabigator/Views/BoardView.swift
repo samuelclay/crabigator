@@ -246,12 +246,13 @@ struct BoardView: View {
         let anyPrs = bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty }
         let prColumn = anyPrs && contentWidth >= 720
         let sideTimes = contentWidth >= 480
+        let layoutKey = "\(fullScreen)-\(prColumn)-\(sideTimes)-\(flowWidth > 0)"
         return ScrollView {
             LazyVStack(spacing: spacing.gap(7)) {
                 if !bands.needsYou.isEmpty {
                     toplineBandHeader(title: "Needs you", count: bands.needsYou.count, accent: Crab.orange)
                     ForEach(bands.needsYou) { entry in
-                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
                     }
                 }
                 if !bands.activeRecent.isEmpty {
@@ -285,7 +286,7 @@ struct BoardView: View {
                                         .padding(.horizontal, 8).padding(.top, spacing.gap(4))
                                 }
                                 ForEach(project.entries) { entry in
-                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
                                 }
                             }
                         }
@@ -295,6 +296,8 @@ struct BoardView: View {
                     Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24)
                 }
             }
+            // Lazy rows must discard cached wide/narrow geometry in both directions.
+            .id(layoutKey).transition(.identity)
             .padding(.horizontal, 12).padding(.bottom, bottomInset)
             .accessibilityHidden(!toplineMode)
         }.refreshable { await model.refresh() }
@@ -351,7 +354,7 @@ struct BoardView: View {
         }
         .accessibilityAddTraits(.isHeader)
     }
-    private func toplineButton(_ entry: ToplineEntry, showProject: Bool, showMachine: Bool, prColumn: Bool, sideTimes: Bool, flowWidth: CGFloat, flowPaused: Bool, order: [Session], projectOptions: [ProjectFilterOption]) -> some View {
+    private func toplineButton(_ entry: ToplineEntry, showProject: Bool, showMachine: Bool, prColumn: Bool, sideTimes: Bool, layoutKey: String, flowWidth: CGFloat, flowPaused: Bool, order: [Session], projectOptions: [ProjectFilterOption]) -> some View {
         let session = entry.session
         let selected = !(wide && expanded) && model.selectionID == session.id
         let shape = RoundedRectangle(cornerRadius: 8)
@@ -367,6 +370,11 @@ struct BoardView: View {
                 flowPaused: flowPaused,
                 projectOptions: projectOptions
             )
+            // Rebuild the column layout when switching between full width
+            // and the sidebar, without retaining an animated wide layout.
+            .animation(spacingAnimation, value: model.preferences.density)
+            .id(layoutKey)
+            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 ZStack {
@@ -580,7 +588,10 @@ struct ToplineRow: View {
         let rawRepo = session.repo.isEmpty ? session.projectKey : session.repo
         let repo = showProject ? BoardProjects.displayLabel(rawRepo, options: projectOptions) : ""
         let machine = (showMachine && preferences.boardComputer.isEmpty) ? session.machine : ""
-        let title = session.title.caseInsensitiveCompare(entry.text) == .orderedSame ? "" : session.title
+        let rawTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (rawTitle.caseInsensitiveCompare(entry.text) == .orderedSame
+            || (!repo.isEmpty && rawTitle.caseInsensitiveCompare(repo) == .orderedSame))
+            ? "" : rawTitle
         let scale = max(0.85, textSize / 14)
         let recencyColWidth: CGFloat = (72 * scale).rounded()
         let timesWidth: CGFloat = 14 + 8 + recencyColWidth * 2 + 8

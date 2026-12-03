@@ -323,7 +323,8 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
     val repo = if (showProject) BoardFilters.projectDisplayLabel(session.projectKey, projectLabels) else ""
     val machine = if (showMachine) session.machineGroup else ""
-    val title = if (session.title.equals(entry.text, ignoreCase = true)) "" else session.title
+    val rawTitle = session.title.trim()
+    val title = if (rawTitle.equals(entry.text, ignoreCase = true) || (repo.isNotEmpty() && rawTitle.equals(repo, ignoreCase = true))) "" else rawTitle
     val textColor = when {
         entry.needsYou -> Color(0xFFF7D2A8)
         session.active -> Color(0xFFE6EDF3)

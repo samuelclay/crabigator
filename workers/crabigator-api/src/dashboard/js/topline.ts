@@ -353,7 +353,8 @@ export const toplineJs = `
                 const machine = showMachine && !computer ? prbDeviceLabel(session) : '';
                 const showFlow = !!(session.active && session.flow && session.flow.scene);
                 const metaParts = [];
-                if (title && title.toLowerCase() !== text.toLowerCase()) {
+                if (title && title.toLowerCase() !== text.toLowerCase()
+                    && (!projLabel || title.toLowerCase() !== projLabel.toLowerCase())) {
                     metaParts.push('<span class="tl-title">' + escapeHtml(title) + '</span>');
                 }
                 if (projLabel) metaParts.push('<span class="tl-proj">' + escapeHtml(projLabel) + '</span>');
