@@ -103,6 +103,10 @@ export const dashboardHtml = `<!DOCTYPE html>
                                 <span>This browser</span>
                                 <span class="account-muted" id="account-device-meta"></span>
                             </div>
+                            <label class="account-row">
+                                <span>Question sound</span>
+                                <input type="checkbox" id="question-sound" onchange="setQuestionSound(this.checked)">
+                            </label>
                             <a class="account-row" href="/privacy">Privacy policy</a>
                             <button type="button" class="account-row account-danger" onclick="confirmUnpair()">Unpair this device</button>
                         </div>

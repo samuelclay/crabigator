@@ -15,6 +15,7 @@ import { keyboardJs } from './keyboard';
 import { layoutJs } from './layout';
 import { ansiJs } from './ansi';
 import { utilsJs } from './utils';
+import { questionSoundJs } from './question-sound';
 import { sessionJs } from './session';
 import { sessionStateJs } from './session-state';
 import { formatJs } from './format';
@@ -51,6 +52,7 @@ export const dashboardJs = [
     layoutJs,
     ansiJs,
     utilsJs,
+    questionSoundJs,
     sessionJs,
     sessionStateJs,
     formatJs,

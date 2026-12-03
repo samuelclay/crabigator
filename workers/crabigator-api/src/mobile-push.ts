@@ -58,10 +58,10 @@ async function accessToken(account: ServiceAccount, deadline: number): Promise<s
 export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: string): Promise<void> {
     if (!env.FIREBASE_SERVICE_ACCOUNT && !env.APNS_CREDENTIALS) return;
     const deadline = Date.now() + 25000;
-    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound FROM mobile_push_tokens p
+    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound, p.question_sound FROM mobile_push_tokens p
         JOIN linked_devices l ON l.mobile_id = p.mobile_id AND l.mobile_token_hash = p.token_hash
         JOIN devices d ON d.id = l.desktop_id
-        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number }>();
+        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number; question_sound: number | null }>();
     if (!rows.results.length) return;
     // Cache each platform's preparation independently. A provider outage must not
     // prevent the other platform from receiving its notifications.
@@ -71,11 +71,17 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
         return { account, bearer: await accessToken(account, deadline) };
     })();
     const stub = env.SESSION.get(env.SESSION.idFromName(sessionId));
+    type Snapshot = { state: string; prompt?: { prompt_type?: string }; attention_pending: boolean; desktop_connected: boolean;
+        notification_id: string; notification_prompt: string | null; prompt_revision: number; title: string | null };
+    const isQuestion = (s: Snapshot) => s.state === 'question' || s.prompt?.prompt_type === 'question';
+    // A silent permission banner can precede a question while the desktop
+    // identifies its prompt. Reserve the audible question separately in that case.
+    const alertKey = (s: Snapshot, device: { sound: number; question_sound: number | null }) =>
+        !isQuestion(s) && !device.sound && device.question_sound ? s.notification_id + ':silent' : s.notification_id;
     const readSnapshot = async () => {
         const response = await stub.fetch('https://internal/snapshot');
         if (!response.ok) throw new Error('Could not read notification state');
-        return response.json<{ attention_pending: boolean; desktop_connected: boolean;
-            notification_id: string; notification_prompt: string | null; prompt_revision: number; title: string | null }>();
+        return response.json<Snapshot>();
     };
     const snapshot = await readSnapshot();
     const pending = Boolean(snapshot.attention_pending && snapshot.desktop_connected);
@@ -86,7 +92,7 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
         // Apple edits must not make another banner. Android data pushes refresh its
         // existing panel, so those follow the answer revision instead.
         const kind = row.platform === 'ios' && pending ? 'alert' : 'refresh';
-        const key = kind === 'alert' ? snapshot.notification_id
+        const key = kind === 'alert' ? alertKey(snapshot, row)
             : `${snapshot.prompt_revision}:${pending}:${snapshot.desktop_connected}`;
         const claim = await env.DB.prepare(`INSERT INTO notification_deliveries
             (id, group_id, session_id, mobile_id, platform, environment, notification_key, kind,
@@ -110,6 +116,7 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
             // that was answered while credentials and the audit reservation loaded.
             const current = await readSnapshot();
             if (current.notification_id !== snapshot.notification_id
+                || (kind === 'alert' && alertKey(current, row) !== key)
                 || Boolean(current.attention_pending && current.desktop_connected) !== pending
                 || (kind === 'refresh' && pending && current.prompt_revision !== snapshot.prompt_revision)) {
                 superseded = true;
@@ -120,7 +127,8 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
             if (row.platform === 'ios') {
                 // Thinking/complete updates advance the revision without scheduling
                 // another dismissal. Keep the resolution and use its latest revision.
-                await sendApplePush(env, row, sessionId, { pending, revision: current.prompt_revision }, send);
+                await sendApplePush(env, row, sessionId, { pending, revision: current.prompt_revision,
+                    question: isQuestion(current) }, send);
             } else {
                 const { account, bearer } = firebaseAuth!;
                 const response = await fetchWithRetry(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {

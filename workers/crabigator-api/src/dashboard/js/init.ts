@@ -1,5 +1,8 @@
 // Dashboard JavaScript - init
 export const initJs = `
+        document.addEventListener('pointerup', unlockQuestionAudio);
+        document.addEventListener('keydown', unlockQuestionAudio);
+
         // Initial load (wrapped in async IIFE for await support)
         (async function() {
             // Single session focus mode renders only the focused card in the main view.

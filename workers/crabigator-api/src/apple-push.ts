@@ -2,7 +2,7 @@ import type { PushFetch } from './notification-history';
 import type { Env } from './types/env';
 
 interface AppleCredentials { team_id: string; key_id: string; private_key: string; topic: string }
-export interface AppleDevice { mobile_id: string; token: string; environment: string; sound: number }
+export interface AppleDevice { mobile_id: string; token: string; environment: string; sound: number; question_sound?: number | null }
 let cached: { identity: string; token: string; expires: number } | undefined;
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 const json64 = (value: unknown) => encode(new TextEncoder().encode(JSON.stringify(value)));
@@ -22,14 +22,15 @@ async function providerToken(account: AppleCredentials): Promise<string> {
 
 /** Alert content is generic. The service extension authenticates to load the current prompt.
  * Resolution sends a background refresh, never a new visible alert. */
-export async function sendApplePush(env: Env, device: AppleDevice, sessionId: string, state: { pending: boolean; revision: number }, send: PushFetch = fetch): Promise<void> {
+export async function sendApplePush(env: Env, device: AppleDevice, sessionId: string, state: { pending: boolean; revision: number; question?: boolean }, send: PushFetch = fetch): Promise<void> {
     if (!env.APNS_CREDENTIALS) return;
     const { pending, revision } = state;
     const account = JSON.parse(env.APNS_CREDENTIALS) as AppleCredentials;
     const host = device.environment === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
+    const sound = state.question ? device.question_sound ?? device.sound : device.sound;
     const aps = pending
         ? { alert: { title: 'Crabigator', body: 'A session needs your attention.' }, 'mutable-content': 1, 'content-available': 1,
-            'thread-id': sessionId, ...(device.sound ? { sound: 'default' } : {}) }
+            'thread-id': sessionId, ...(sound ? { sound: 'default' } : {}) }
         : { 'content-available': 1 };
     const response = await send(`https://${host}/3/device/${device.token}`, {
         method: 'POST', headers: {
@@ -37,7 +38,7 @@ export async function sendApplePush(env: Env, device: AppleDevice, sessionId: st
             'apns-push-type': pending ? 'alert' : 'background', 'apns-priority': pending ? '10' : '5',
             'apns-collapse-id': sessionId, 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300),
             'content-type': 'application/json',
-        }, body: JSON.stringify({ aps, session_id: sessionId, ...(!pending ? { resolved_revision: revision } : {}) }), signal: AbortSignal.timeout(10000),
+        }, body: JSON.stringify({ aps, session_id: sessionId, ...(pending ? { question: !!state.question } : {}), ...(!pending ? { resolved_revision: revision } : {}) }), signal: AbortSignal.timeout(10000),
     });
     if (response.ok) return;
     const result = await response.json() as { reason?: string; timestamp?: number };

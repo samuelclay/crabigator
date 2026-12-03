@@ -766,6 +766,7 @@ export const viewPanelJs = `
         }
 
         function toggleSettingsPopover() {
+            document.getElementById('question-sound').checked = questionSoundEnabled();
             if (accountPopoverOpen()) {
                 closeSettingsPopover(true);
                 return;

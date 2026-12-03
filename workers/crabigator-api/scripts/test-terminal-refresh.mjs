@@ -131,3 +131,27 @@ test('new board sessions remain visible and selectable before their first prompt
     session.active = false;
     assert.equal(api.freshness(session, now), now - 5, 'Ended sessions do not stay fresh');
 });
+
+test('question notifications use the system sound, respect the browser mute, and honor session focus', () => {
+    const calls = [];
+    class Notification {
+        static permission = 'granted';
+        constructor(title, options) { calls.push({ title, options }); }
+    }
+    const storage = new Map();
+    const context = { window: { Notification }, Notification, singleSessionId: null,
+        sessionMatchesFocus: s => s.id === context.singleSessionId,
+        localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) } };
+    const api = runInNewContext(embedded('question-sound') + '\n({ setQuestionSound, playQuestionSound })', context);
+    api.playQuestionSound({ id: 'a' });
+    assert.equal(calls[0].options.renotify, true);
+    api.setQuestionSound(false);
+    api.playQuestionSound({ id: 'a' });
+    assert.equal(calls.length, 1);
+    api.setQuestionSound(true);
+    context.singleSessionId = 'b';
+    api.playQuestionSound({ id: 'a' });
+    api.playQuestionSound({ id: 'b' });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].options.tag, 'question-b');
+});

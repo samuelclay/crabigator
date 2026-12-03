@@ -227,6 +227,14 @@ export const sessionJs = `
                 }
 
                 // Store all sessions for sidebar and visibility-limit accounting
+                if (pollingInterval) {
+                    const previous = new Map(allSessions.map(s => [s.id, s.state]));
+                    for (const session of data.sessions) {
+                        if (session.state === 'question' && previous.has(session.id) && previous.get(session.id) !== 'question') {
+                            playQuestionSound(session);
+                        }
+                    }
+                }
                 allSessions = data.sessions;
                 await loadPrBoard();
                 claimMarksFor(allSessions);

@@ -113,6 +113,10 @@ export const sseJs = `
                     loadSessions();
                     break;
 
+                case 'question':
+                    if (event.session?.id) playQuestionSound(allSessions.find(s => s.id === event.session.id) || event.session);
+                    break;
+
                 case 'created':
                     // New session - keep the full list, then render only sessions allowed by plan.
                     if (event.session) {

@@ -7,6 +7,7 @@ import type { Env } from '../src/types/env';
 import type { CloudToDesktopMessage } from '../src/types/session';
 import { ensureAccountSchema } from './schema';
 import migration from '../migrations/0022_mobile_push.sql?raw';
+import questionSoundMigration from '../migrations/0031_question_sound.sql?raw';
 import appleMigration from '../migrations/0023_apple_push.sql?raw';
 import historyMigration from '../migrations/0024_notification_history.sql?raw';
 
@@ -17,6 +18,7 @@ beforeAll(async () => {
     await testEnv.DB.prepare(migration).run();
     for (const sql of historyMigration.split(';').map(s => s.trim()).filter(Boolean)) await testEnv.DB.prepare(sql).run();
     for (const sql of appleMigration.split(';').map(s => s.trim()).filter(Boolean)) await testEnv.DB.prepare(sql).run();
+    await testEnv.DB.prepare(questionSoundMigration).run();
 });
 
 async function pairedMobile(name: string, group = 'mobile-group') {
@@ -60,7 +62,7 @@ it('keeps mobile snapshots within the paired device group', async () => {
     expect((await mobileSnapshot(stranger.request('/api/mobile/sessions/mobile-snapshot'), testEnv, params)).status).toBe(403);
     const response = await mobileSnapshot(owner.request('/api/mobile/sessions/mobile-snapshot'), testEnv, params);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ prompt: null, prompt_revision: 0, desktop_connected: false });
+    expect(await response.json()).toMatchObject({ prompt: null, notification_id: 'legacy:0', prompt_revision: 0, desktop_connected: false });
 });
 
 it('recovers cached terminal output over HTTP without a viewer socket', async () => {
@@ -360,6 +362,9 @@ it('signs Apple alerts and sends silent background refreshes for resolution', as
     try {
         await sendApplePush(appleEnv, device, 'apple-session', { pending: true, revision: 7 });
         await sendApplePush(appleEnv, { ...device, environment: 'production' }, 'apple-session', { pending: false, revision: 8 });
+        await sendApplePush(appleEnv, { ...device, question_sound: 1 }, 'apple-session', { pending: true, question: true, revision: 9 });
+        expect(calls[2].body.aps.sound).toBe('default');
+        expect(calls[2].body.question).toBe(true);
         expect(calls[0].url).toContain('api.sandbox.push.apple.com');
         expect(calls[0].headers.get('apns-push-type')).toBe('alert');
         expect(calls[0].headers.get('apns-topic')).toBe('com.newsblur.crabigator');
@@ -496,6 +501,33 @@ it('resolves connected panels after an answer and never replays the consumed pro
     } finally { viewer.close(); desktop.close(); }
 });
 
+it('alerts a dashboard viewer once per new question even with no session card open', async () => {
+    const group = 'browser-alerts', id = 'browser-question';
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const list = testEnv.SESSION_LIST.get(testEnv.SESSION_LIST.idFromName('global'));
+    const viewer = (await list.fetch('https://internal/subscribe?group_id=' + group, { headers: { Upgrade: 'websocket' } })).webSocket!;
+    viewer.accept();
+    const alerts: string[] = [];
+    viewer.addEventListener('message', e => {
+        const event = JSON.parse(String(e.data));
+        if (event.type === 'question') alerts.push(event.session.id);
+    });
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&group_id=' + group + '&device_name=Desk',
+        { headers: { Upgrade: 'websocket' } })).webSocket!;
+    desktop.accept();
+    const send = (event: unknown) => desktop.send(JSON.stringify(event));
+    try {
+        send({ type: 'state', state: 'permission' });
+        send({ type: 'state', state: 'question' });
+        await expect.poll(() => alerts.length).toBe(1);
+        const prompt = { prompt_type: 'question', questions: [{ question: 'Which folder?', options: [] }] };
+        send({ type: 'prompt', prompt });
+        send({ type: 'prompt', prompt: { ...prompt, cursor: 1 } });
+        send({ type: 'prompt', prompt: { ...prompt, questions: [{ question: 'Which assistant?', options: [] }] } });
+        await expect.poll(() => alerts).toEqual([id, id]);
+    } finally { viewer.close(); desktop.close(); }
+});
+
 it('sends one Apple alert while answering locally, across concurrent sends and hibernation', async () => {
     const group = 'dedupe-group', sessionId = 'dedupe-session';
     const owner = await pairedMobile('dedupe-ipad', group);
@@ -575,10 +607,10 @@ it('sends one Apple alert while answering locally, across concurrent sends and h
     } finally { mocked.mockRestore(); desktop.close(); }
 });
 
-it('keeps one Apple alert when a question first reads as a permission request', async () => {
-    const group = 'kind-flip-group', sessionId = 'kind-flip-session';
-    const owner = await pairedMobile('kind-flip-phone', group);
-    await registerPush(owner.request('/api/mobile/push', { platform: 'ios', token: 'd'.repeat(64), environment: 'sandbox' }), testEnv);
+it.each([false, true])('alerts on a permission that becomes a question with question sound %s', async questionSound => {
+    const group = 'kind-flip-group-' + questionSound, sessionId = group + '-session';
+    const owner = await pairedMobile(group + '-phone', group);
+    await registerPush(owner.request('/api/mobile/push', { platform: 'ios', token: (questionSound ? '8' : 'd').repeat(64), environment: 'sandbox', question_sound: questionSound }), testEnv);
     const { account } = await appleCredentials('KINDFLIP');
     const pushEnv = { ...testEnv, APNS_CREDENTIALS: JSON.stringify(account) };
     const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(sessionId));
@@ -588,7 +620,9 @@ it('keeps one Apple alert when a question first reads as a permission request', 
         await (instance as unknown as { handleEvent(value: unknown): Promise<void> }).handleEvent(value);
     });
     const calls: string[] = [];
+    const sounds: unknown[] = [];
     const mocked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        sounds.push(JSON.parse(String(init?.body)).aps.sound);
         calls.push(new Headers(init?.headers).get('apns-push-type')!);
         return new Response(null, { status: 200, headers: { 'apns-id': 'apple-receipt-id' } });
     });
@@ -604,7 +638,9 @@ it('keeps one Apple alert when a question first reads as a permission request', 
         await event({ type: 'state', state: 'question' });
         await event({ type: 'prompt', prompt });
         await notify();
-        expect(calls).toEqual(['alert']);
+        expect(calls).toEqual(questionSound ? ['alert', 'alert'] : ['alert']);
+        expect(sounds).toEqual(questionSound ? [undefined, 'default'] : [undefined]);
+        calls.length = 0;
         await event({ type: 'state', state: 'thinking' });
         await notify();
         // Once a request without content is answered, a permission request
@@ -616,7 +652,7 @@ it('keeps one Apple alert when a question first reads as a permission request', 
         await notify();
         await event({ type: 'state', state: 'permission' });
         await notify();
-        expect(calls).toEqual(['alert', 'background', 'alert', 'background', 'alert']);
+        expect(calls).toEqual(['background', 'alert', 'background', 'alert']);
     } finally { mocked.mockRestore(); desktop.close(); }
 });
 

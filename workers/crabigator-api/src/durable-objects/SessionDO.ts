@@ -1197,7 +1197,17 @@ export class SessionDO implements DurableObject {
             persistentChanged = true;
         }
         if (this.hasPendingAttention()) {
+            const previousId = this.persistentState.notificationId;
+            const previousKind = this.persistentState.notificationKind;
             if (this.updateNotificationIdentity()) persistentChanged = true;
+            if (this.sessionInfo && this.persistentState.state === 'question'
+                && (previousKind !== 'question' || previousId !== this.persistentState.notificationId)) {
+                const { id, group_id, device_name } = this.sessionInfo;
+                const list = this.env.SESSION_LIST.get(this.env.SESSION_LIST.idFromName('global'));
+                this.state.waitUntil(list.fetch('https://internal/notify', {
+                    method: 'POST', body: JSON.stringify({ type: 'question', session: { id, group_id, device_name } }),
+                }).then(() => {}));
+            }
         } else if (hadPendingAttention) {
             this.persistentState.notificationLapsed = true;
             persistentChanged = true;
