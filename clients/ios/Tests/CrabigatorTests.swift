@@ -1228,4 +1228,27 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(bands.needsYou.first?.text, "Grandfather old plans or migrate?")
         XCTAssertEqual(bands.activeRecent.map(\.id), ["s-work", "s-done"])
     }
+    @MainActor
+    func testSessionStreamTracksAndClearsSuggestion() {
+        let stream = SessionStream()
+        stream.selected = Session(["session_id": "s-1", "state": "complete", "active": true])
+        stream.receive(["type": "stats", "suggestion": "Run it"])
+        XCTAssertEqual(stream.suggestion, "Run it")
+
+        // Absent suggestion clears the previous one
+        stream.receive(["type": "stats", "prompts": 1])
+        XCTAssertNil(stream.suggestion)
+
+        // Leaving ready/complete clears the suggestion
+        stream.receive(["type": "stats", "suggestion": "delete it"])
+        XCTAssertEqual(stream.suggestion, "delete it")
+        stream.receive(["type": "state", "state": "thinking"])
+        XCTAssertNil(stream.suggestion)
+
+        // Disconnect clears the suggestion
+        stream.receive(["type": "stats", "suggestion": "push it"])
+        XCTAssertEqual(stream.suggestion, "push it")
+        stream.receive(["type": "desktop_status", "connected": false])
+        XCTAssertNil(stream.suggestion)
+    }
 }

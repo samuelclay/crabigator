@@ -16,6 +16,11 @@ struct SessionComposer: View {
     private var contentTransition: AnyTransition { reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)) }
     var enabled: Bool { active && stream.connected && !stream.sending && !voice.processing }
     var blank: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var suggestion: String {
+        guard active else { return "" }
+        return (stream.suggestion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var hasSendable: Bool { !blank || !suggestion.isEmpty }
     var body: some View {
         VStack(spacing: 0) {
             Divider()
@@ -50,7 +55,18 @@ struct SessionComposer: View {
                                 .font(.system(size: 11, design: .monospaced)).foregroundStyle(Crab.muted).contentTransition(.numericText())
                         }.padding(.horizontal, 10).padding(.vertical, 8).transition(contentTransition)
                     } else {
-                        MessageField(placeholder: "Message", text: $draft, focused: $focused) { if enabled && !blank { send() } }
+                        MessageField(
+                            placeholder: suggestion.isEmpty ? "Message" : suggestion,
+                            accessibilityName: "Message",
+                            text: $draft,
+                            focused: $focused,
+                            allowEmptyReturn: !suggestion.isEmpty,
+                            onTab: {
+                                guard blank, !suggestion.isEmpty else { return false }
+                                draft = suggestion
+                                return true
+                            }
+                        ) { if enabled && hasSendable { send() } }
                             .padding(.horizontal, 12).padding(.vertical, 11).frame(minHeight: 44).transition(contentTransition)
                     }
                 }.frame(maxWidth: .infinity)
@@ -59,7 +75,7 @@ struct SessionComposer: View {
                 if voiceVisible {
                     IconButton(icon: "pencil", label: "Edit recording", enabled: voice.recording) { finish(send: false) }.transition(controlTransition)
                 }
-                if voiceVisible || !blank {
+                if voiceVisible || hasSendable {
                     IconButton(icon: "arrow.up", label: voiceVisible ? "Send recording" : "Send", selected: true, enabled: voiceVisible ? voice.recording && stream.connected : enabled) {
                         if voiceVisible { finish(send: true) } else { send() }
                     }.transition(controlTransition)
@@ -69,7 +85,7 @@ struct SessionComposer: View {
             .animation(composerAnimation, value: voiceVisible)
             .animation(composerAnimation, value: voice.processing)
             .animation(composerAnimation, value: voice.error)
-            .animation(composerAnimation, value: blank)
+            .animation(composerAnimation, value: hasSendable)
             .onAppear { draft = model.drafts[sessionID] ?? ""; voice.timedOut = { finish(send: false) } }
             .onChange(of: draft) { _, value in model.drafts[sessionID] = value }
             .onChange(of: active) { _, value in if !value { voice.leave(); focused = false; keys = false } }
@@ -90,8 +106,17 @@ struct SessionComposer: View {
         if immediately { send() } else { focused = true }
     }
     func send() {
-        guard active, model.selectionID == sessionID else { return }; let text = draft
-        stream.send(TerminalAction(route: "answer", body: ["text": text])) { if draft == text { draft = "" } }
+        guard active, model.selectionID == sessionID else { return }
+        let sentSuggestion = blank && !suggestion.isEmpty
+        let text = sentSuggestion ? suggestion : draft
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        stream.send(TerminalAction(route: "answer", body: ["text": text])) {
+            if sentSuggestion {
+                if stream.suggestion == text { stream.suggestion = nil }
+            } else if draft == text {
+                draft = ""
+            }
+        }
     }
 }
 /// Real microphone energy, with enough height and contrast to read at a glance.

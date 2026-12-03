@@ -12,6 +12,7 @@ import OSLog
     @Published var sending = false
     @Published var prompt: JSON?
     @Published var revision: Int?
+    @Published var suggestion: String?
     @Published var details: [String: JSON] = [:]
     @Published var error: String?
     private var task: Task<Void, Never>?, heartbeat: Task<Void, Never>?, promptTask: Task<Void, Never>?
@@ -27,10 +28,10 @@ import OSLog
     func select(_ session: Session) {
         if selected?.id == session.id { return }
         stop(); selected = session; screen = ""; history = ""; screenLoaded = false; historyLoaded = false
-        prompt = nil; details = [:]; error = nil; sending = false
+        prompt = nil; suggestion = nil; details = [:]; error = nil; sending = false
         if foreground { start() }
     }
-    func close() { stop(); selected = nil; screen = ""; history = ""; details = [:]; prompt = nil; sending = false }
+    func close() { stop(); selected = nil; screen = ""; history = ""; details = [:]; prompt = nil; suggestion = nil; sending = false }
     func stop() {
         generation += 1; snapshotRequest += 1; task?.cancel(); task = nil; heartbeat?.cancel(); heartbeat = nil
         promptTask?.cancel(); promptTask = nil
@@ -129,12 +130,20 @@ import OSLog
         case "scrollback": historyRevision += 1; socketHistoryReceived = true; history = String((history + e.text("diff")).suffix(250000)); historyLoaded = true
         case "desktop_status":
             connected = e.bool("connected"); desktopStatusKnown = true
-            if !connected { prompt = nil }
+            if !connected { prompt = nil; suggestion = nil }
         // Socket replays can still contain a consumed prompt. Only the snapshot
         // knows whether it is answerable; keep the card disabled until it arrives.
         case "prompt": revision = nil
-        case "state": selected?.state = e.text("state"); revision = nil; if !["question", "permission"].contains(e.text("state")) { prompt = nil }
-        case "git", "changes", "recap", "recap_history", "prs", "commit_history", "stats", "flow": details[e.text("type")] = e
+        case "state":
+            let nextState = e.text("state")
+            selected?.state = nextState; revision = nil
+            if !["question", "permission"].contains(nextState) { prompt = nil }
+            if !["ready", "complete"].contains(nextState) { suggestion = nil }
+        case "stats":
+            details["stats"] = e
+            let next = e.text("suggestion").trimmingCharacters(in: .whitespacesAndNewlines)
+            suggestion = next.isEmpty ? nil : next
+        case "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow": details[e.text("type")] = e
         default: break
         }
         if ["prompt", "state", "desktop_status"].contains(e.text("type")) { schedulePromptRefresh(reconcile: true) }

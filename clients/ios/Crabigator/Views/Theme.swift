@@ -216,20 +216,44 @@ struct BrandHeader: View {
 /// vertical TextField consumes a hardware Return before `onKeyPress` sees it.
 struct MessageField: View {
     var placeholder: String
+    var accessibilityName: String? = nil
     @Binding var text: String
     @Binding var focused: Bool
     var maxLines = 6
+    var allowEmptyReturn = false
+    var onTab: (() -> Bool)? = nil
     var onReturn: () -> Void
     var body: some View {
-        ReturnTextField(placeholder: placeholder, text: $text, focused: $focused, maxLines: maxLines, onReturn: onReturn)
-            .overlay(alignment: .topLeading) { if text.isEmpty { Text(placeholder).foregroundStyle(Color(uiColor: .placeholderText)).allowsHitTesting(false).accessibilityHidden(true) } }
+        ReturnTextField(
+            placeholder: placeholder,
+            accessibilityName: accessibilityName ?? placeholder,
+            text: $text,
+            focused: $focused,
+            maxLines: maxLines,
+            allowEmptyReturn: allowEmptyReturn,
+            onTab: onTab,
+            onReturn: onReturn
+        )
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(Color(uiColor: .placeholderText))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
     }
 }
 private struct ReturnTextField: UIViewRepresentable {
     var placeholder: String
+    var accessibilityName: String
     @Binding var text: String
     @Binding var focused: Bool
     var maxLines: Int
+    var allowEmptyReturn: Bool
+    var onTab: (() -> Bool)?
     var onReturn: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> ReturnTextView {
@@ -239,12 +263,20 @@ private struct ReturnTextField: UIViewRepresentable {
         view.backgroundColor = .clear; view.textColor = .label
         view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        view.accessibilityLabel = placeholder; view.accessibilityIdentifier = placeholder
+        view.accessibilityLabel = accessibilityName; view.accessibilityIdentifier = accessibilityName
+        view.enablesReturnKeyAutomatically = !allowEmptyReturn
         return view
     }
     func updateUIView(_ view: ReturnTextView, context: Context) {
         context.coordinator.parent = self
         view.onReturn = onReturn
+        view.onTab = onTab
+        view.accessibilityHint = placeholder == accessibilityName ? "" : placeholder
+        let shouldAutoEnable = !allowEmptyReturn
+        if view.enablesReturnKeyAutomatically != shouldAutoEnable {
+            view.enablesReturnKeyAutomatically = shouldAutoEnable
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
         if view.text != text { view.text = text }
         if focused != view.isFirstResponder {
             DispatchQueue.main.async { _ = focused ? view.becomeFirstResponder() : view.resignFirstResponder() }
@@ -267,6 +299,7 @@ private struct ReturnTextField: UIViewRepresentable {
 }
 final class ReturnTextView: UITextView {
     var onReturn: (() -> Void)?
+    var onTab: (() -> Bool)?
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)
         returnKeyType = .send
@@ -278,17 +311,24 @@ final class ReturnTextView: UITextView {
             onReturn()
         } else { super.insertText(text) }
     }
-    /// The Return press taken for sending. Only its own release is withheld: the
-    /// text system must see every other press end, or Shift can stay held.
+    /// The Return or Tab press taken by the composer. Only its own release is withheld:
+    /// the text system must see every other press end, or Shift can stay held.
     private var taken: UIPress?
     // Only presses carry the key; a UIKeyCommand for Return never fires in a text view.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if let press = presses.first, presses.count == 1, onReturn != nil, markedTextRange == nil, let key = press.key,
-           [.keyboardReturnOrEnter, .keypadEnter].contains(key.keyCode),
-           key.modifierFlags.isDisjoint(with: [.alternate, .command, .control]) {
-            taken = press
-            if key.modifierFlags.contains(.shift) { super.insertText("\n") } else { onReturn?() }
-        } else { super.pressesBegan(presses, with: event) }
+        if let press = presses.first, presses.count == 1, markedTextRange == nil, let key = press.key {
+            if onReturn != nil, [.keyboardReturnOrEnter, .keypadEnter].contains(key.keyCode),
+               key.modifierFlags.isDisjoint(with: [.alternate, .command, .control]) {
+                taken = press
+                if key.modifierFlags.contains(.shift) { super.insertText("\n") } else { onReturn?() }
+                return
+            }
+            if key.keyCode == .keyboardTab, key.modifierFlags.isEmpty, onTab?() == true {
+                taken = press
+                return
+            }
+        }
+        super.pressesBegan(presses, with: event)
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let rest = release(presses); if !rest.isEmpty { super.pressesEnded(rest, with: event) }
