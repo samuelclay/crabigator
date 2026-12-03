@@ -1189,4 +1189,43 @@ final class CrabigatorTests: XCTestCase {
         var single = q; single["multi_select"] = false
         XCTAssertThrowsError(try PromptActions.action(["prompt_type": "question", "questions": [single]], submit: true, toggling: [0]))
     }
+    func testToplineBandsPrioritizeAsksAndExcludeEndedSessions() {
+        let now = 2_000_000
+        let ask = Session([
+            "session_id": "s-ask", "state": "question", "active": true, "title": "Old ask",
+            "repo_owner": "samuelclay", "repo_name": "NewsBlur", "device_name": "Studio",
+            "prompts_changed_at": now - 10_000,
+            "topline": ["text": "Grandfather old plans or migrate?", "kind": "ask", "needs_you": true, "updated_at": now],
+        ])
+        let working = Session([
+            "session_id": "s-work", "state": "thinking", "active": true, "title": "Crabigator",
+            "repo_owner": "samuelclay", "repo_name": "crabigator", "device_name": "ClayBook",
+            "prompts_changed_at": now - 60,
+            "topline": ["text": "Building Topline board view", "kind": "working", "needs_you": true, "updated_at": now],
+        ])
+        let endedWithNeeds = Session([
+            "session_id": "s-dead", "state": "complete", "active": false, "title": "Dead session",
+            "repo_owner": "samuelclay", "repo_name": "NewsBlur", "device_name": "Studio",
+            "prompts_changed_at": now - 600,
+            "topline": ["text": "Old question from dead session", "kind": "ask", "needs_you": true, "updated_at": now],
+        ])
+        let done = Session([
+            "session_id": "s-done", "state": "complete", "active": true, "title": "Android bug",
+            "repo_owner": "samuelclay", "repo_name": "NewsBlur", "device_name": "Studio",
+            "prompts_changed_at": now - 900,
+            "topline": ["text": "PR #2251 green and clean", "kind": "ready", "needs_you": false, "updated_at": now],
+        ])
+        var prefs = Preferences()
+        prefs.boardAgeHours = 1 // 1h window; live ask stays pinned, dead session stays hidden.
+        let bands = buildToplineBands(
+            sessions: [done, working, endedWithNeeds, ask],
+            prsBySession: [:],
+            preferences: prefs,
+            query: "",
+            now: now
+        )
+        XCTAssertEqual(bands.needsYou.map(\.id), ["s-ask"])
+        XCTAssertEqual(bands.needsYou.first?.text, "Grandfather old plans or migrate?")
+        XCTAssertEqual(bands.activeRecent.map(\.id), ["s-work", "s-done"])
+    }
 }

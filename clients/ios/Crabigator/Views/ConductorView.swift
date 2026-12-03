@@ -4,37 +4,58 @@ struct BrowserModeControl: View {
     @ObservedObject var model: SessionModel
     var wide = false
     var body: some View {
-        HStack(spacing: 3) {
+        let needsCount = buildToplineBands(
+            sessions: model.sessions,
+            prsBySession: model.ordering.prsBySession,
+            preferences: model.preferences,
+            query: "",
+            now: Int(Date().timeIntervalSince1970)
+        ).needsYou.count
+        HStack(spacing: wide ? 3 : 2) {
             segment("List", "list.bullet", 0)
-            segment("PR board", "rectangle.split.3x1", 1)
-            segment("Conductor", "point.3.connected.trianglepath.dotted", 2)
-        }.padding(5).background(.ultraThinMaterial, in: Capsule())
+            segment("PRs", "rectangle.split.3x1", 1)
+            segment("Topline", "sparkles", 2, badge: needsCount)
+            segment("Conductor", "point.3.connected.trianglepath.dotted", 3)
+        }.padding(wide ? 5 : 4).background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
             .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
     }
-    private var selected: Int { model.navigation.conductor ? 2 : (model.navigation.listMode ? 0 : 1) }
-    private func segment(_ label: String, _ icon: String, _ mode: Int) -> some View {
+    private var selected: Int {
+        if model.navigation.conductor { return 3 }
+        if model.navigation.topline { return 2 }
+        return model.navigation.listMode ? 0 : 1
+    }
+    private func segment(_ label: String, _ icon: String, _ mode: Int, badge: Int = 0) -> some View {
         Button {
+            let enteringTopline = mode == 2 && selected != 2
             withAnimation(.easeInOut(duration: 0.36)) {
-                if mode == 2 { model.navigation.conductor = true }
+                if mode == 3 { model.navigation.conductor = true }
                 else {
                     if selected == mode && wide { model.navigation.expanded.toggle() }
                     model.navigation.conductor = false
-                    model.navigation.listMode = mode == 0
+                    model.navigation.topline = mode == 2
+                    if mode == 0 || mode == 1 { model.navigation.listMode = mode == 0 }
                 }
             }
+            if enteringTopline { Task { await model.refresh() } }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                Text(label).font(.system(size: 12, weight: .medium))
-                if wide && selected == mode && mode != 2 {
+            HStack(spacing: wide ? 5 : 3) {
+                Image(systemName: icon).font(.system(size: wide ? 12 : 11))
+                Text(label).font(.system(size: wide ? 12 : 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
+                if badge > 0 && mode == 2 {
+                    Text("\(badge)").font(.system(size: 10, weight: .bold)).monospacedDigit()
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Crab.orange.opacity(0.24), in: Capsule())
+                        .foregroundStyle(Crab.orange)
+                }
+                if wide && selected == mode && mode != 3 {
                     Image(systemName: model.navigation.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right").font(.system(size: 10))
                 }
-            }.padding(.horizontal, 9).frame(minHeight: 40)
+            }.padding(.horizontal, wide ? 9 : 7).frame(minHeight: 40)
                 .background(selected == mode ? Crab.orange.opacity(0.18) : .clear, in: Capsule())
                 .foregroundStyle(selected == mode ? Crab.orange : Crab.muted)
         }.buttonStyle(.plain).accessibilityIdentifier(label)
-            .accessibilityValue(selected == mode ? (wide && mode != 2 ? (model.navigation.expanded ? "Selected, full width" : "Selected, sidebar") : "Selected") : "")
+            .accessibilityValue(selected == mode ? (wide && mode != 3 ? (model.navigation.expanded ? "Selected, full width" : "Selected, sidebar") : "Selected") : "")
     }
 }
 

@@ -106,7 +106,7 @@ final class ViewPanelTests: XCTestCase {
         capture("list-with-context-git-changes")
 
         // The PR board keeps its own row set.
-        app.buttons["PR board"].tap()
+        app.buttons["PRs"].tap()
         panel = openView("PR board")
         reveal(app.buttons["Flow scene"], in: panel)
         XCTAssertFalse(app.buttons["Git status"].isSelected, "Turning Git status on for the List leaves the PR board alone")
@@ -321,7 +321,7 @@ final class ViewPanelTests: XCTestCase {
         closeView()
 
         // On the PR board, both Project and Computer menus toggle their shared grouping.
-        app.buttons["PR board"].tap()
+        app.buttons["PRs"].tap()
         waitUntilHittable(project)
         project.tap()
         let boardGroupProject = app.buttons["Group by project"]

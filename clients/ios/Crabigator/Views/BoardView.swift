@@ -14,6 +14,7 @@ struct BoardView: View {
     @State private var collapsed: Set<String> = []
     var spacing: BoardSpacing { BoardSpacing(density: model.preferences.density) }
     var spacingAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.3) }
+    var toplineMode: Bool { model.navigation.topline }
     var floatingToolbar: Bool { wide && expanded }
     /// Full-screen board: always on phones, and on tablets while expanded (hidden in the sidebar).
     var fullScreen: Bool { !wide || expanded }
@@ -30,7 +31,7 @@ struct BoardView: View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: tabletop || sharedRow ? 0 : 60).animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
                 if searching && !sharedRow { searchField(width: controlWidth) }
-                BoardFilterBar(model: model, list: listMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
+                BoardFilterBar(model: model, list: !toplineMode && listMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
                     .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
                 if searching && sharedRow { searchField(width: controlWidth) }
                 if model.sessions.isEmpty && model.prs.isEmpty {
@@ -44,8 +45,18 @@ struct BoardView: View {
                 } else {
                     GeometryReader { geometry in
                         ZStack {
-                            boardContent(list: true, width: geometry.size.width, bottomInset: tabletop ? 148 : 88).opacity(listMode ? 1 : 0).allowsHitTesting(listMode).accessibilityHidden(!listMode)
-                            boardContent(list: false, width: geometry.size.width, bottomInset: tabletop ? 148 : 88).opacity(listMode ? 0 : 1).allowsHitTesting(!listMode).accessibilityHidden(listMode)
+                            boardContent(list: true, width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
+                                .opacity(!toplineMode && listMode ? 1 : 0)
+                                .allowsHitTesting(!toplineMode && listMode)
+                                .accessibilityHidden(toplineMode || !listMode)
+                            boardContent(list: false, width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
+                                .opacity(!toplineMode && !listMode ? 1 : 0)
+                                .allowsHitTesting(!toplineMode && !listMode)
+                                .accessibilityHidden(toplineMode || listMode)
+                            toplineContent(width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
+                                .opacity(toplineMode ? 1 : 0)
+                                .allowsHitTesting(toplineMode)
+                                .accessibilityHidden(!toplineMode)
                         }
                     }.environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
                 }
@@ -133,7 +144,7 @@ struct BoardView: View {
         let cardWidth = (width - 24 - CGFloat(max(0, columns - 1)) * 8) / CGFloat(columns)
         let flowWidth: CGFloat = fullScreen && model.preferences.shows("flow", in: list ? .listRow : .boardRow)
             ? ((list ? cardWidth : width) * 0.15).rounded() : 0
-        let paused = (list != listMode) || model.navigation.conductor || (!wide && model.selectionID != nil)
+        let paused = toplineMode || (list != listMode) || model.navigation.conductor || (!wide && model.selectionID != nil)
         let wideRow = !list && (flowWidth > 0 ? width - flowWidth - 10 : width) >= 840
         return ScrollViewReader { proxy in
             ScrollView {
@@ -210,9 +221,172 @@ struct BoardView: View {
                 }.id(!list && wideRow).transition(.identity)
                     .padding(.horizontal, 12).padding(.bottom, bottomInset)
                     // Hiding only the scroll view left the other mode's rows in a tablet's accessibility tree.
-                    .accessibilityHidden(list != listMode)
+                    .accessibilityHidden(toplineMode || list != listMode)
             }.refreshable { await model.refresh() }
         }.animation(spacingAnimation, value: model.preferences.density)
+    }
+    func toplineContent(width: CGFloat, bottomInset: CGFloat) -> some View {
+        let now = Int(Date().timeIntervalSince1970)
+        let projectOptions = model.filterProjects(list: false, now: now)
+        let bands = buildToplineBands(
+            sessions: model.sessions,
+            prsBySession: model.ordering.prsBySession,
+            preferences: model.preferences,
+            query: query,
+            now: now
+        )
+        let byComputer = model.preferences.groupByComputer
+        let byProject = model.preferences.grouping == "project"
+        let activeGroups = toplineActiveGroups(bands.activeRecent, byComputer: byComputer, byProject: byProject)
+        let order = (bands.needsYou + activeGroups.flatMap { $0.projects.flatMap(\.entries) }).map(\.session)
+        let flowWidth: CGFloat = fullScreen && model.preferences.shows("flow", in: .boardRow)
+            ? (width * 0.15).rounded() : 0
+        let paused = !toplineMode || model.navigation.conductor || (!wide && model.selectionID != nil)
+        let contentWidth = width - 24 - (flowWidth > 0 ? flowWidth + 10 : 0)
+        let anyPrs = bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty }
+        let prColumn = anyPrs && contentWidth >= 720
+        let sideTimes = contentWidth >= 480
+        return ScrollView {
+            LazyVStack(spacing: spacing.gap(7)) {
+                if !bands.needsYou.isEmpty {
+                    toplineBandHeader(title: "Needs you", count: bands.needsYou.count, accent: Crab.orange)
+                    ForEach(bands.needsYou) { entry in
+                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                    }
+                }
+                if !bands.activeRecent.isEmpty {
+                    toplineBandHeader(title: "Active & recent", count: bands.activeRecent.count, accent: Crab.cyan)
+                    ForEach(activeGroups) { group in
+                        if byComputer {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    let key = "tl:\(group.machine)"
+                                    if !collapsed.insert(key).inserted { collapsed.remove(key) }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "desktopcomputer")
+                                    Text(group.machine).foregroundStyle(Crab.computer(group.machine)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    Spacer()
+                                    Text("\(group.count) \(group.count == 1 ? "session" : "sessions")").boardFont(11)
+                                    Image(systemName: collapsed.contains("tl:\(group.machine)") ? "chevron.right" : "chevron.down").boardFont(11)
+                                }
+                                .boardFont(13, weight: .medium).foregroundStyle(Crab.muted)
+                                .padding(.vertical, spacing.gap(8)).padding(.horizontal, 8)
+                            }.buttonStyle(.plain)
+                        }
+                        if !byComputer || !collapsed.contains("tl:\(group.machine)") {
+                            ForEach(group.projects) { project in
+                                if byProject && !project.project.isEmpty {
+                                    Text(BoardProjects.displayLabel(project.project, options: projectOptions))
+                                        .boardFont(12, weight: .medium)
+                                        .foregroundStyle(Crab.yellow)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 8).padding(.top, spacing.gap(4))
+                                }
+                                ForEach(project.entries) { entry in
+                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                                }
+                            }
+                        }
+                    }
+                }
+                if bands.needsYou.isEmpty && bands.activeRecent.isEmpty {
+                    Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24)
+                }
+            }
+            .padding(.horizontal, 12).padding(.bottom, bottomInset)
+            .accessibilityHidden(!toplineMode)
+        }.refreshable { await model.refresh() }
+            .animation(spacingAnimation, value: model.preferences.density)
+    }
+    private struct ToplineProjectGroup: Identifiable {
+        var id: String
+        var project: String
+        var entries: [ToplineEntry]
+    }
+    private struct ToplineMachineGroup: Identifiable {
+        var id: String
+        var machine: String
+        var projects: [ToplineProjectGroup]
+        var count: Int { projects.reduce(0) { $0 + $1.entries.count } }
+    }
+    private func toplineActiveGroups(_ entries: [ToplineEntry], byComputer: Bool, byProject: Bool) -> [ToplineMachineGroup] {
+        var machineOrder: [String] = []
+        var byMach: [String: [ToplineEntry]] = [:]
+        for entry in entries {
+            let m = byComputer ? entry.session.machine : ""
+            if byMach[m] == nil { machineOrder.append(m) }
+            byMach[m, default: []].append(entry)
+        }
+        return machineOrder.map { machine in
+            let list = byMach[machine] ?? []
+            if !byProject {
+                return ToplineMachineGroup(id: "m:\(machine)", machine: machine, projects: [ToplineProjectGroup(id: "p:\(machine):", project: "", entries: list)])
+            }
+            var projOrder: [String] = []
+            var byProj: [String: [ToplineEntry]] = [:]
+            for entry in list {
+                let p = entry.session.projectKey
+                if byProj[p] == nil { projOrder.append(p) }
+                byProj[p, default: []].append(entry)
+            }
+            return ToplineMachineGroup(
+                id: "m:\(machine)",
+                machine: machine,
+                projects: projOrder.map { p in ToplineProjectGroup(id: "p:\(machine):\(p)", project: p, entries: byProj[p] ?? []) }
+            )
+        }
+    }
+    private func toplineBandHeader(title: String, count: Int, accent: Color) -> some View {
+        HStack {
+            Text(title).boardFont(12, weight: .semibold).foregroundStyle(accent)
+            Spacer()
+            Text("\(count)").boardFont(11, weight: .medium).foregroundStyle(accent.opacity(0.85)).monospacedDigit()
+        }
+        .padding(.horizontal, 10).padding(.vertical, spacing.gap(6))
+        .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 3)
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+    private func toplineButton(_ entry: ToplineEntry, showProject: Bool, showMachine: Bool, prColumn: Bool, sideTimes: Bool, flowWidth: CGFloat, flowPaused: Bool, order: [Session], projectOptions: [ProjectFilterOption]) -> some View {
+        let session = entry.session
+        let selected = !(wide && expanded) && model.selectionID == session.id
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return Button { select(session, order) } label: {
+            ToplineRow(
+                entry: entry,
+                preferences: model.preferences,
+                showProject: showProject,
+                showMachine: showMachine,
+                prColumn: prColumn,
+                sideTimes: sideTimes,
+                flowWidth: flowWidth,
+                flowPaused: flowPaused,
+                projectOptions: projectOptions
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    shape.fill(entry.needsYou ? Crab.orange.opacity(0.06) : Crab.panel.opacity(0.65)).opacity(selected ? 0 : 1)
+                    shape.fill(Crab.orange.opacity(0.14)).opacity(selected ? 1 : 0)
+                }
+            }
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(
+                    selected ? Crab.orange : (entry.needsYou ? Crab.orange.opacity(0.32) : Color.white.opacity(0.07)),
+                    lineWidth: selected ? 2 : 0.75
+                )
+            }
+            .opacity(session.active ? 1 : 0.58)
+            .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
+        }.buttonStyle(.plain)
+            .accessibilityIdentifier("Topline \(session.id)")
+            .accessibilityValue(selected ? "Selected" : "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
     func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil, projectOptions: [ProjectFilterOption] = []) -> some View {
         let selected = !(wide && expanded) && model.selectionID == session.id
@@ -384,5 +558,188 @@ struct PRRow: View {
     func badge(compact: Bool) -> some View {
             let color = pr.state == "MERGED" ? Crab.purple : pr.state == "CLOSED" ? Crab.red : pr.draft ? Crab.muted : Crab.mint
             return Text(pr.draft && pr.state == "OPEN" ? "Draft" : pr.state.isEmpty ? "Pending" : pr.state.capitalized).padding(.horizontal, compact ? 3 : 5).padding(.vertical, 2).foregroundStyle(color).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4)).boardFont(11).lineLimit(1)
+    }
+}
+
+struct ToplineRow: View {
+    var entry: ToplineEntry
+    var preferences: Preferences
+    var showProject = true
+    var showMachine = true
+    var prColumn = false
+    var sideTimes = true
+    var flowWidth: CGFloat = 0
+    var flowPaused = false
+    var projectOptions: [ProjectFilterOption] = []
+    @Environment(\.boardSpacing) private var spacing
+    @Environment(\.boardTextSize) private var textSize
+    var body: some View {
+        let session = entry.session
+        let rowFlow = (flowWidth > 0 && session.active) ? session.flow : nil
+        let reserveFlow = flowWidth > 0 && (sideTimes || rowFlow != nil)
+        let rawRepo = session.repo.isEmpty ? session.projectKey : session.repo
+        let repo = showProject ? BoardProjects.displayLabel(rawRepo, options: projectOptions) : ""
+        let machine = (showMachine && preferences.boardComputer.isEmpty) ? session.machine : ""
+        let title = session.title.caseInsensitiveCompare(entry.text) == .orderedSame ? "" : session.title
+        let scale = max(0.85, textSize / 14)
+        let recencyColWidth: CGFloat = (72 * scale).rounded()
+        let timesWidth: CGFloat = 14 + 8 + recencyColWidth * 2 + 8
+        let prColWidth: CGFloat = (254 * min(1.25, scale)).rounded()
+        HStack(alignment: .center, spacing: 12) {
+            IdentityChip(session: session)
+            VStack(alignment: .leading, spacing: spacing.gap(4)) {
+                Text(entry.text)
+                    .boardFont(sideTimes ? 17 : 15.5, weight: entry.needsYou ? .semibold : .medium)
+                    .foregroundStyle(entry.needsYou ? Crab.hex("F7D2A8") : (session.active ? Crab.text : Crab.muted))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let meta = metaLine(title: title, repo: repo, machine: machine) {
+                    meta
+                        .boardFont(12)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !sideTimes {
+                    statusAndRecency(columnWidth: recencyColWidth)
+                }
+                if !prColumn && !entry.prs.isEmpty {
+                    ToplinePRColumn(prs: entry.prs, aligned: false)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if prColumn {
+                ToplinePRColumn(prs: entry.prs, aligned: true)
+                    .frame(width: prColWidth, alignment: .leading)
+            }
+            if sideTimes {
+                statusAndRecency(columnWidth: recencyColWidth)
+                    .frame(width: timesWidth, alignment: .leading)
+            }
+        }
+        .padding(.trailing, reserveFlow ? flowWidth + 10 : 0)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10).padding(.vertical, spacing.gap(10))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) {
+            if let rowFlow {
+                FlowView(flow: rowFlow, paused: flowPaused)
+                    .frame(width: flowWidth).frame(maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5) }
+                    .padding(.vertical, spacing.gap(4))
+                    .padding(.trailing, 8)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+    private func metaLine(title: String, repo: String, machine: String) -> Text? {
+        var parts: [Text] = []
+        if !title.isEmpty { parts.append(Text(title).foregroundColor(Crab.title)) }
+        if !repo.isEmpty { parts.append(Text(repo).foregroundColor(Crab.yellow)) }
+        if !machine.isEmpty { parts.append(Text(machine).foregroundColor(Crab.computer(machine))) }
+        guard let first = parts.first else { return nil }
+        return parts.dropFirst().reduce(first) { acc, next in
+            acc + Text(" · ").foregroundColor(Crab.dim) + next
+        }
+    }
+    private func statusAndRecency(columnWidth: CGFloat) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            HStack(spacing: 8) {
+                SessionStatus(session: entry.session)
+                RecencyColumns(
+                    session: entry.session,
+                    now: Int(timeline.date.timeIntervalSince1970),
+                    showPrompt: true,
+                    showCompletion: true,
+                    fontSize: 12,
+                    columnWidth: columnWidth
+                )
+            }
+        }
+    }
+}
+
+private struct ToplinePRColumn: View {
+    var prs: [PullRequest]
+    var aligned: Bool
+    var body: some View {
+        let shown = Array(prs.prefix(2))
+        let overflow = max(0, prs.count - shown.count)
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, pr in
+                ToplinePRLine(pr: pr, aligned: aligned, overflow: index == shown.count - 1 ? overflow : 0)
+            }
+        }
+    }
+}
+
+private struct ToplinePRLine: View {
+    var pr: PullRequest
+    var aligned: Bool
+    var overflow: Int
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(verbatim: "#\(pr.number)")
+                .foregroundStyle(pr.primary || pr.watched ? Crab.purple : Crab.muted)
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(width: aligned ? 46 : nil, alignment: .leading)
+            stateBadge
+            Text(pr.checks.isEmpty ? "—" : pr.checks)
+                .foregroundStyle(pr.checks.isEmpty ? Crab.muted : pr.checksFailed > 0 ? Crab.red : pr.checksPending > 0 ? Crab.yellow : Crab.mint)
+                .lineLimit(1)
+                .frame(width: aligned ? 48 : nil, alignment: .leading)
+            if aligned || pr.unresolvedComments > 0 {
+                HStack(spacing: 2) {
+                    if pr.unresolvedComments > 0 {
+                        Image(systemName: "bubble.left")
+                        Text("\(pr.unresolvedComments)")
+                    }
+                }
+                .foregroundStyle(Crab.orange)
+                .frame(width: aligned ? 28 : nil, alignment: .leading)
+            }
+            if aligned || pr.state == "OPEN" {
+                Text(approval.symbol)
+                    .foregroundStyle(approval.color)
+                    .frame(width: aligned ? 14 : nil, alignment: .center)
+            }
+            if aligned || pr.state == "OPEN" {
+                Text(mergeStatus)
+                    .foregroundStyle(mergeStatus == "Conflicts" ? Crab.red : mergeStatus == "Behind" ? Crab.yellow : mergeStatus == "Clean" ? Crab.mint : Crab.muted)
+                    .lineLimit(1)
+                    .frame(width: aligned ? 52 : nil, alignment: .leading)
+            }
+            if overflow > 0 {
+                Text("+\(overflow)").foregroundStyle(Crab.dim).lineLimit(1)
+            }
+        }
+        .boardFont(11)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+    }
+    private var stateBadge: some View {
+        let color = pr.state == "MERGED" ? Crab.purple : pr.state == "CLOSED" ? Crab.red : pr.draft ? Crab.muted : Crab.mint
+        let label = pr.draft && pr.state == "OPEN" ? "Draft" : pr.state.isEmpty ? "Pending" : pr.state.capitalized
+        return Text(label)
+            .padding(.horizontal, 5).padding(.vertical, 2)
+            .foregroundStyle(color)
+            .background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .lineLimit(1)
+    }
+    private var approval: (symbol: String, color: Color) {
+        guard pr.state == "OPEN" else { return ("—", Crab.muted) }
+        if pr.review == "APPROVED" { return ("✓", Crab.mint) }
+        if pr.review == "CHANGES_REQUESTED" { return ("✗", Crab.red) }
+        if pr.reviewDismissed { return ("⊘", Crab.orange) }
+        return ("◌", Crab.muted)
+    }
+    private var mergeStatus: String {
+        guard pr.state == "OPEN" else { return "—" }
+        if pr.mergeable == "CONFLICTING" { return "Conflicts" }
+        if pr.mergeState == "BEHIND" { return "Behind" }
+        return pr.mergeable == "MERGEABLE" ? "Clean" : "—"
     }
 }

@@ -87,11 +87,15 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
     fun retryRoster() = viewModelScope.launch {
         if (foreground && state.value.paired) refresh()
     }
+    fun refreshTopline() = viewModelScope.launch {
+        if (foreground && state.value.paired) refresh()
+    }
     suspend fun refresh() {
         val epoch = rosterEpoch
         state.update { if (it.rosterStatus == RosterStatus.Ready) it else it.copy(rosterStatus = RosterStatus.Loading, error = null) }
         try {
-            val data = api.call("/api/prs/board")
+            val path = if (navigation.value.topline) "/api/prs/board?topline=1" else "/api/prs/board"
+            val data = api.call(path)
             if (epoch != rosterEpoch) return
             val prs = data.array("prs").map(PullRequest::parse)
             val sessions = (data.array("sessions").map(Session::parse) + prs.flatMap { it.sessions }).distinctBy { it.id }

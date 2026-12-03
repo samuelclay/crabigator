@@ -252,7 +252,8 @@ import OSLog
         let generation = epoch
         if rosterStatus != .ready { rosterStatus = .loading }
         do {
-            let result = try await api.call("/api/prs/board")
+            let path = navigation.topline ? "/api/prs/board?topline=1" : "/api/prs/board"
+            let result = try await api.call(path)
             guard !Task.isCancelled, generation == epoch else { return }
             prs = result.array("prs").map(PullRequest.init)
             var seen = Set<String>()

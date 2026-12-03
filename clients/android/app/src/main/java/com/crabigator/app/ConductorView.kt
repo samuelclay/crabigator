@@ -225,7 +225,16 @@ import java.util.UUID
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             val navigation by model.navigation.collectAsStateWithLifecycle()
-            BoardModeFooter(navigation.listMode, { list -> model.navigate { it.copy(conductor = false, listMode = list) } }, null, conductor = true)
+            BoardModeFooter(
+                navigation.listMode,
+                { list -> model.navigate { it.copy(conductor = false, topline = false, listMode = list) } },
+                null,
+                conductor = true,
+                onTopline = {
+                    model.navigate { it.copy(conductor = false, topline = true) }
+                    model.refreshTopline()
+                },
+            )
         }
     }
 }

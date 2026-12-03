@@ -10,14 +10,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-data class NavigationState(val listMode: Boolean = true, val expanded: Boolean = true, val selectedId: String? = null, val conductor: Boolean = false)
+data class NavigationState(val listMode: Boolean = true, val expanded: Boolean = true, val selectedId: String? = null, val conductor: Boolean = false, val topline: Boolean = false)
 
 class NavigationStore(context: Context) {
     private val storage = context.getSharedPreferences("navigation", Context.MODE_PRIVATE)
-    fun load() = NavigationState(storage.getBoolean("listMode", true), storage.getBoolean("expanded", true), storage.getString("selectedId", null), storage.getBoolean("conductor", false))
+    fun load() = NavigationState(storage.getBoolean("listMode", true), storage.getBoolean("expanded", true), storage.getString("selectedId", null), storage.getBoolean("conductor", false), storage.getBoolean("topline", false))
     fun save(state: NavigationState) {
         storage.edit().putBoolean("listMode", state.listMode).putBoolean("expanded", state.expanded)
-            .putString("selectedId", state.selectedId).putBoolean("conductor", state.conductor).apply()
+            .putString("selectedId", state.selectedId).putBoolean("conductor", state.conductor)
+            .putBoolean("topline", state.topline).apply()
     }
 }
 

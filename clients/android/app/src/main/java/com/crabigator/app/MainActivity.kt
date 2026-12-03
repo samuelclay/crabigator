@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
     val s by model.state.collectAsStateWithLifecycle()
     val navigation by model.navigation.collectAsStateWithLifecycle()
     val listMode = navigation.listMode
+    val toplineMode = navigation.topline
     val browserExpanded = navigation.expanded
     var handledNavigation by rememberSaveable { mutableLongStateOf(0L) }
     var menu by remember { mutableStateOf<String?>(null) }
@@ -136,15 +137,21 @@ class MainActivity : ComponentActivity() {
             val board: @Composable () -> Unit = {
                 Board(s.sessions, s.prs, s.selected?.id, s.rosterStatus, model,
                     listMode, { next ->
-                        if (listMode == next) { if (wide) model.navigate { it.copy(expanded = !it.expanded) } }
-                        else { model.navigate { it.copy(listMode = next) } }
+                        if (!toplineMode && listMode == next) { if (wide) model.navigate { it.copy(expanded = !it.expanded) } }
+                        else { model.navigate { it.copy(listMode = next, topline = false) } }
+                    }, toplineMode, {
+                        if (toplineMode) { if (wide) model.navigate { it.copy(expanded = !it.expanded) } }
+                        else {
+                            model.navigate { it.copy(topline = true, conductor = false) }
+                            model.refreshTopline()
+                        }
                     }, if (wide) fullBoard else null, { model.navigate { it.copy(expanded = false) } },
                         viewOpen = menu == "View List" || menu == "View PR board",
                         flowPaused = (!wide && s.selected != null) || navigation.conductor,
                         newSession = { menuAnchor = it; menu = "Create session" },
                         watch = { menuAnchor = it; menu = "Watch PR" },
                         account = { menuAnchor = it; menu = "Account" },
-                        view = { menuAnchor = it; menu = if (listMode) "View List" else "View PR board" })
+                        view = { menuAnchor = it; menu = if (!toplineMode && listMode) "View List" else "View PR board" })
             }
             val entrance = remember(s.selected != null) { Animatable(1f) }
             var swipe by remember(s.selected?.id) { mutableStateOf<Float?>(null) }
@@ -244,7 +251,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun Board(roster: List<Session>, pullRequests: List<PullRequest>, selectedId: String?, rosterStatus: RosterStatus, model: SessionModel,
-    list: Boolean, mode: (Boolean) -> Unit, expanded: Boolean?, selected: () -> Unit, viewOpen: Boolean, flowPaused: Boolean = false, newSession: (Rect) -> Unit, watch: (Rect) -> Unit, account: (Rect) -> Unit, view: (Rect) -> Unit) {
+    list: Boolean, mode: (Boolean) -> Unit, topline: Boolean, onTopline: () -> Unit, expanded: Boolean?, selected: () -> Unit, viewOpen: Boolean, flowPaused: Boolean = false, newSession: (Rect) -> Unit, watch: (Rect) -> Unit, account: (Rect) -> Unit, view: (Rect) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }; var searching by rememberSaveable { mutableStateOf(false) }
     val now = remember { flow { while (true) { emit(System.currentTimeMillis() / 1000); delay(1000) } } }
         .collectAsStateWithLifecycle(initialValue = System.currentTimeMillis() / 1000)
@@ -257,6 +264,7 @@ class MainActivity : ComponentActivity() {
     var collapsedMachines by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val gridState = rememberLazyGridState()
     val boardState = rememberLazyListState()
+    val toplineState = rememberLazyListState()
     val machines = remember(roster, machineOrder) { retainMachineOrder(machineOrder, roster) }
     SideEffect { if (machineOrder != machines) machineOrder = machines }
     val ordering = remember { RosterOrder() }
@@ -276,10 +284,13 @@ class MainActivity : ComponentActivity() {
     // A full-width tablet board floats its toolbar in the middle of the filter bar's row. Search gives the toolbar a row of its own.
     val shareRow = floating && !searching
     val headerSpace by animateDpAsState(if (shareRow) 0.dp else 60.dp, tween(360), label = "Board header space")
-    val projects = remember(roster, pullRequests, prefs.boardAgeHours, prefs.showEnded, prefs.boardComputer, prefs.boardProjects, list, minute) {
-        BoardFilters.projects(roster, pullRequests, prefs, list, now.value)
+    val projects = remember(roster, pullRequests, prefs.boardAgeHours, prefs.showEnded, prefs.boardComputer, prefs.boardProjects, list, topline, minute) {
+        BoardFilters.projects(roster, pullRequests, prefs, !topline && list, now.value)
     }
     val computers = remember(roster, prefs.boardComputer) { BoardFilters.computers(roster, prefs.boardComputer) }
+    val needsCount = remember(roster, pullRequests, prefs.showEnded, prefs.boardAgeHours, prefs.boardComputer, prefs.boardProjects, minute) {
+        buildToplineBands(roster, pullRequests, prefs, "", now.value).needsYou.size
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val floatingWidth = if (expanded != null && selectedId != null) 328.dp else 276.dp
         val toolbarWidth by animateDpAsState(if (floating) floatingWidth else maxWidth, tween(360), label = "Board toolbar width")
@@ -291,6 +302,19 @@ class MainActivity : ComponentActivity() {
                 if (roster.isEmpty() && pullRequests.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     RosterPlaceholder(rosterStatus, model::retryRoster) { EmptyPairing(model) }
                 }
+                else if (topline) ToplineBoard(
+                    roster = roster,
+                    pullRequests = pullRequests,
+                    clock = now,
+                    query = query,
+                    selectedId = selectedId.takeUnless { expanded == true },
+                    state = toplineState,
+                    select = ::select,
+                    prefs = prefs,
+                    fullScreen = expanded != false,
+                    flowPaused = flowPaused,
+                    projectLabels = projects,
+                )
                 else if (list) BoxWithConstraints(Modifier.weight(1f)) {
                     val count = if (prefs.columns == 0) (maxWidth.value / 320).toInt().coerceAtLeast(1) else prefs.columns.coerceAtMost((maxWidth.value / 280).toInt().coerceAtLeast(1))
                     val cardWidth = (maxWidth - 24.dp - 8.dp * (count - 1)) / count
@@ -339,11 +363,11 @@ class MainActivity : ComponentActivity() {
                 }
                 Control(R.drawable.ic_search, "Search", selected = searching) { searching = !searching; if (!searching) query = "" }
                 // On a tablet with a session open, the board is either a sidebar beside it or the whole screen.
-                if (expanded != null && selectedId != null) Control(if (expanded) R.drawable.ic_collapse else R.drawable.ic_expand, if (expanded) "Return to session" else "Expand List / PR board") { mode(list) }
+                if (expanded != null && selectedId != null) Control(if (expanded) R.drawable.ic_collapse else R.drawable.ic_expand, if (expanded) "Return to session" else "Expand List / PR board") { if (topline) onTopline() else mode(list) }
                 Control(R.drawable.ic_account, "Account and notifications", modifier = Modifier.onGloballyPositioned { accountAnchor = it.boundsInRoot() }) { account(accountAnchor) }
             }
         }
-        BoardModeFooter(list, mode, expanded, Modifier.align(Alignment.BottomCenter).padding(12.dp), onConductor = { model.navigate { it.copy(conductor = true) } })
+        BoardModeFooter(list, mode, expanded, Modifier.align(Alignment.BottomCenter).padding(12.dp), onConductor = { model.navigate { it.copy(conductor = true) } }, topline = topline, onTopline = onTopline, needsCount = needsCount)
     }
 }
 @Composable internal fun MachineHeader(name: String, count: Int, collapsed: Boolean, modifier: Modifier = Modifier, countNoun: String = "session", toggle: () -> Unit) {

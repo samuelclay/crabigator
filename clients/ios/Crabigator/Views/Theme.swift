@@ -123,15 +123,17 @@ struct SessionExtras: View {
 struct RecencyColumns: View {
     var session: Session, now: Int
     var showPrompt = true, showCompletion = true
+    var fontSize: CGFloat = 11
+    var columnWidth: CGFloat = 66
     var body: some View {
         HStack(spacing: 8) {
             if showPrompt { column("⟩", timestamp: session.promptAt, label: "Last prompt", color: Crab.orange) }
             if showCompletion { column("⋖", timestamp: session.completionAt, label: "Last completion", color: Crab.deepOrange) }
-        }.boardFont(11).monospacedDigit().lineLimit(1)
+        }.boardFont(fontSize).monospacedDigit().lineLimit(1)
     }
     func column(_ symbol: String, timestamp: Int, label: String, color: Color) -> some View {
         Text(symbol + " " + ageText(timestamp, now: now)).foregroundStyle(color)
-            .minimumScaleFactor(0.65).frame(width: 66, alignment: .leading)
+            .minimumScaleFactor(0.65).frame(width: columnWidth, alignment: .leading)
             .accessibilityLabel(label + ": " + ageText(timestamp, now: now))
     }
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -171,20 +172,22 @@ import androidx.compose.ui.unit.sp
     }
 }
 
-@Composable internal fun BoardRecency(session: Session, clock: State<Long>, showPrompt: Boolean = true, showCompletion: Boolean = true, showStatus: Boolean = false) {
+@Composable internal fun BoardRecency(session: Session, clock: State<Long>, showPrompt: Boolean = true, showCompletion: Boolean = true, showStatus: Boolean = false, fontSize: TextUnit = 11.sp) {
     val spacing = LocalBoardSpacing.current
     val now = clock.value
     val count = (if (showPrompt) 1 else 0) + (if (showCompletion) 1 else 0)
     if (count == 0 && !showStatus) return
-    val columnWidth = with(LocalDensity.current) { 66.sp.toDp() }
+    val scale = fontSize.value / 11f
+    val columnWidth = with(LocalDensity.current) { (66f * scale).sp.toDp() }
     val statusWidth = with(LocalDensity.current) { 14.sp.toDp() } + 8.dp
+    val lineHeight = spacing.lineHeight(if (fontSize.value >= 12f) 16 else 15)
     Row(Modifier.width(columnWidth * count + (if (count == 2) 8.dp else 0.dp) + if (showStatus) statusWidth else 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showStatus) SessionStatus(session)
         if (showPrompt) Text("⟩ ${if (session.stats.promptAt > 0) sessionAge(session.stats.promptAt, now) else "—"}", color = CrabColors.Orange,
-            fontSize = 11.sp, lineHeight = spacing.lineHeight(15), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            fontSize = fontSize, lineHeight = lineHeight, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clearAndSetSemantics { contentDescription = "Last prompt: ${if (session.stats.promptAt > 0) sessionAge(session.stats.promptAt, now) else "unknown"}" })
         if (showCompletion) Text("⋖ ${if (session.stats.completionAt > 0) sessionAge(session.stats.completionAt, now) else "—"}", color = CrabColors.DarkOrange,
-            fontSize = 11.sp, lineHeight = spacing.lineHeight(15), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            fontSize = fontSize, lineHeight = lineHeight, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clearAndSetSemantics { contentDescription = "Last completion: ${if (session.stats.completionAt > 0) sessionAge(session.stats.completionAt, now) else "unknown"}" })
     }
 }
@@ -226,7 +229,7 @@ import androidx.compose.ui.unit.sp
     }
 }
 
-@Composable private fun PrState(pr: PullRequest, modifier: Modifier = Modifier, compact: Boolean = false) {
+@Composable internal fun PrState(pr: PullRequest, modifier: Modifier = Modifier, compact: Boolean = false) {
     val color = when { pr.state == "MERGED" -> CrabColors.Purple; pr.state == "CLOSED" -> CrabColors.Red; pr.draft || pr.state.isBlank() -> Muted; else -> Mint }
     FittedStatusText(if (pr.draft && pr.state == "OPEN") "Draft" else pr.state.lowercase().replaceFirstChar { it.uppercase() }.ifBlank { "Pending" },
         color, modifier.background(color.copy(alpha = .12f), RoundedCornerShape(4.dp)).padding(horizontal = if (compact) 3.dp else 5.dp, vertical = 2.dp))
@@ -272,7 +275,7 @@ import androidx.compose.ui.unit.sp
     FittedStatusText(text, color, Modifier.width(width).semantics { contentDescription = description })
 }
 
-@Composable private fun FittedStatusText(text: String, color: Color, modifier: Modifier = Modifier) {
+@Composable internal fun FittedStatusText(text: String, color: Color, modifier: Modifier = Modifier) {
     val minimumSize = with(LocalDensity.current) { 8.dp.toSp() }.value.coerceAtMost(11f).sp
     BasicText(text, modifier = modifier,
         style = TextStyle(color = color, fontSize = 11.sp, lineHeight = 14.sp),

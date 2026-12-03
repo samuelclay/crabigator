@@ -49,8 +49,8 @@ final class NavigationTests: XCTestCase {
         app.launchEnvironment["CRABIGATOR_TEST_COMPUTERS"] = "1"
         app.launch()
         XCTAssertTrue(app.buttons["Board view"].waitForExistence(timeout: 10))
-        for mode in ["PR board", "List"] {
-            let control = app.buttons[mode]
+        for (tab, mode) in [("PRs", "PR board"), ("List", "List")] {
+            let control = app.buttons[tab]
             if !(control.value as? String ?? "").hasPrefix("Selected") { control.tap() }
             XCTAssertTrue(app.buttons["Machine First computer"].waitForExistence(timeout: 5), "\(mode): a grouped board starts with computer headings")
             checkRows(in: app, mode, "grouped", contain: "computer", false)

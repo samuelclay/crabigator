@@ -35,7 +35,7 @@ final class NotificationTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.buttons["PR board"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
+        XCTAssertTrue(app.buttons["PRs"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
         if app.buttons["Back to list"].exists { app.buttons["Back to list"].tap() }
         app.buttons["Search"].tap()
         let search = app.textFields["Search sessions"]

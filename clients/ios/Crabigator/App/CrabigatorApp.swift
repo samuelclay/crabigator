@@ -8,7 +8,16 @@ import UserNotifications
     var body: some Scene {
         WindowGroup {
             content.preferredColorScheme(.dark).tint(Crab.orange)
-                .onAppear { delegate.model = model; model.start() }
+                .onAppear {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.environment["CRABIGATOR_OPEN_TOPLINE"] == "1" {
+                        model.navigation.conductor = false
+                        model.navigation.topline = true
+                        model.navigation.expanded = true
+                    }
+                    #endif
+                    delegate.model = model; model.start()
+                }
                 .onChange(of: phase) { _, phase in if phase == .active { model.start() } else { model.stop() } }
                 .onOpenURL { url in
                     if url.scheme == "crabigator", url.host == "session", let id = url.pathComponents.dropFirst().first { Task { await model.open(id) } }

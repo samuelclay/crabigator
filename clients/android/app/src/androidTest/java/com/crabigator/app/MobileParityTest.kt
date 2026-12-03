@@ -152,7 +152,7 @@ class MobileParityTest {
             compose.onNodeWithText("Ended sessions").performScrollTo().assertIsOff().performClick().assertIsOn()
             compose.runOnIdle { assertTrue(PreferenceStore(context).load().showEnded) }
             compose.onNodeWithText("Done").performClick()
-            compose.onNodeWithText("PR board").performClick()
+            compose.onNodeWithText("PRs").performClick()
             compose.onNode(hasText("All projects") and hasStateDescription("Projects")).performClick()
             compose.onNodeWithText("Group by project").assertIsSelected().performClick()
             compose.runOnIdle { assertEquals(false to "all", PreferenceStore(context).load().let { it.groupByComputer to it.grouping }) }
@@ -223,8 +223,8 @@ class MobileParityTest {
         model.navigate { it.copy(listMode = true, expanded = false, selectedId = session.id) }
         try {
             compose.setContent { CompositionLocalProvider(LocalDensity provides Density(1f)) { MaterialTheme { App(model) {} } } }
-            for (mode in listOf("List", "PR board")) {
-                if (mode == "PR board") compose.onNodeWithText(mode).performClick()
+            for (mode in listOf("List", "PRs")) {
+                if (mode == "PRs") compose.onNodeWithText(mode).performClick()
                 compose.runOnIdle { model.style { it.copy(density = "comfortable", boardFontSize = 14) } }
                 val row = compose.onNode(hasText(session.title) and hasClickAction())
                 val normalHeight = row.fetchSemanticsNode().boundsInRoot.height
@@ -331,8 +331,8 @@ class MobileParityTest {
                     MaterialTheme { App(model) {} }
                 }
             }
-            for (mode in listOf("List", "PR board")) {
-                if (mode == "PR board") compose.onNodeWithText(mode).performClick()
+            for (mode in listOf("List", "PRs")) {
+                if (mode == "PRs") compose.onNodeWithText(mode).performClick()
                 val row = compose.onNode(hasText(session.title) and hasClickAction())
                 row.assertIsSelected()
                 compose.onNodeWithText(mode).performClick()

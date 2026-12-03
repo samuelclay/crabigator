@@ -33,7 +33,7 @@ class NewSessionTest {
         model.navigate { it.copy(conductor = false, listMode = true, expanded = true, selectedId = null) }
         try {
             compose.setContent { MaterialTheme(colorScheme = CrabTheme) { Surface(Modifier.fillMaxSize()) { App(model) {} } } }
-            listOf("List", "PR board", "Conductor").forEach { mode ->
+            listOf("List", "PRs", "Topline", "Conductor").forEach { mode ->
                 compose.onNodeWithText(mode).performClick()
                 // The board's + offers New session and Watch a pull request. The Conductor's + opens the picker at once.
                 if (mode == "Conductor") compose.onNodeWithContentDescription("New session").assertIsDisplayed().performClick()

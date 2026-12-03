@@ -61,7 +61,7 @@ final class ReadingTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let mode = app.buttons["PR board"]
+        let mode = app.buttons["PRs"]
         XCTAssertTrue(mode.waitForExistence(timeout: 25))
         if !(mode.value as? String ?? "").hasPrefix("Selected") { mode.tap() }
         app.buttons["Search"].tap()
@@ -106,7 +106,7 @@ final class ReadingTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["CRABIGATOR_TEST_STALL_TERMINAL_SOCKET"] = "1"
         app.launch()
-        XCTAssertTrue(app.buttons["PR board"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
+        XCTAssertTrue(app.buttons["PRs"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
         if app.buttons["Back to list"].exists { app.buttons["Back to list"].tap() }
         if let query = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_SESSION_QUERY"] {
             app.buttons["Search"].tap()
@@ -136,7 +136,7 @@ final class ReadingTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let mode = app.buttons["PR board"]
+        let mode = app.buttons["PRs"]
         XCTAssertTrue(mode.waitForExistence(timeout: 25))
         if !(mode.value as? String ?? "").hasPrefix("Selected") { mode.tap() }
         if mode.value as? String == "Selected, full width" { mode.tap() }
@@ -174,8 +174,8 @@ final class ReadingTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.buttons["Account"].waitForExistence(timeout: 25))
-        for name in ["List", "PR board"] {
-            let mode = app.buttons[name]
+        for (tab, name) in [("List", "List"), ("PRs", "PR board")] {
+            let mode = app.buttons[tab]
             if !(mode.value as? String ?? "").hasPrefix("Selected") { tapCenter(mode, in: app) }
             if mode.value as? String != "Selected, full width" { tapCenter(mode, in: app) }
             capture("Fullscreen \(name) before gap tap")
@@ -229,8 +229,8 @@ final class ReadingTests: XCTestCase {
         XCTAssertFalse(app.buttons["Line spacing Normal"].exists, "The board's View has no terminal controls")
         capture("List and PR board View controls")
         closePanel()
-        for name in ["List", "PR board"] {
-            let mode = app.buttons[name]
+        for (tab, name) in [("List", "List"), ("PRs", "PR board")] {
+            let mode = app.buttons[tab]
             if !(mode.value as? String ?? "").hasPrefix("Selected") { mode.tap() }
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in (mode.value as? String ?? "").hasPrefix("Selected") }, object: mode)
             XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 15), .completed)
@@ -298,7 +298,7 @@ final class ReadingTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeRight
         let app = XCUIApplication()
         app.launch()
-        let mode = app.buttons["PR board"]
+        let mode = app.buttons["PRs"]
         XCTAssertTrue(mode.waitForExistence(timeout: 25))
         if !(mode.value as? String ?? "").hasPrefix("Selected") { mode.tap() }
         if mode.value as? String != "Selected, full width" { mode.tap() }
@@ -404,9 +404,9 @@ final class ReadingTests: XCTestCase {
         app.launch()
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Session "))
         // A prior run may have left a phone on its restored terminal page.
-        XCTAssertTrue(app.buttons["PR board"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
+        XCTAssertTrue(app.buttons["PRs"].waitForExistence(timeout: 25) || app.buttons["Back to list"].exists)
         if app.buttons["Back to list"].exists { app.buttons["Back to list"].tap() }
-        if !(app.buttons["PR board"].value as? String ?? "").hasPrefix("Selected") { app.buttons["PR board"].tap() }
+        if !(app.buttons["PRs"].value as? String ?? "").hasPrefix("Selected") { app.buttons["PRs"].tap() }
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 25))
         let requestedID = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_SESSION_ID"]
         let initialRow = try XCTUnwrap(requestedID.map { app.buttons["Session " + $0] } ?? rows.allElementsBoundByIndex.first { $0.isHittable })
@@ -424,15 +424,15 @@ final class ReadingTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Selected session " + id].waitForExistence(timeout: 25))
         capture("Restored selected session")
         if app.frame.width >= 720 {
-            XCTAssertEqual(app.buttons["PR board"].value as? String, "Selected, sidebar")
-            app.buttons["PR board"].tap()
+            XCTAssertEqual(app.buttons["PRs"].value as? String, "Selected, sidebar")
+            app.buttons["PRs"].tap()
             app.terminate(); app.launch()
             XCTAssertTrue(row.waitForExistence(timeout: 25))
-            XCTAssertEqual(app.buttons["PR board"].value as? String, "Selected, full width")
+            XCTAssertEqual(app.buttons["PRs"].value as? String, "Selected, full width")
             XCTAssertNotEqual(row.value as? String, "Selected")
             XCTAssertFalse(app.staticTexts["Selected session " + id].isHittable)
             capture("Full width PR board remembers session without highlighting it")
-            app.buttons["PR board"].tap()
+            app.buttons["PRs"].tap()
             XCTAssertTrue(app.staticTexts["Selected session " + id].waitForExistence(timeout: 5))
             XCTAssertEqual(row.value as? String, "Selected")
             app.buttons["List"].tap()
@@ -448,7 +448,7 @@ final class ReadingTests: XCTestCase {
             app.buttons["Close session"].tap()
         } else {
             app.buttons["Back to list"].tap()
-            XCTAssertEqual(app.buttons["PR board"].value as? String, "Selected")
+            XCTAssertEqual(app.buttons["PRs"].value as? String, "Selected")
         }
         if !(app.buttons["List"].value as? String ?? "").hasPrefix("Selected") { app.buttons["List"].tap() }
         app.terminate(); app.launch()
@@ -516,7 +516,7 @@ final class ReadingTests: XCTestCase {
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Session "))
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 25))
         capture("Live list")
-        app.buttons["PR board"].tap()
+        app.buttons["PRs"].tap()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
         capture("Live PR board")
         let sessionID = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_SESSION_ID"]
@@ -595,7 +595,7 @@ final class ReadingTests: XCTestCase {
         closePanel()
         XCTAssertEqual(try terminalSize(), oldTerminal)
         capture("Larger list text")
-        app.buttons["PR board"].tap()
+        app.buttons["PRs"].tap()
         capture("Larger PR board text")
         app.terminate(); app.launch()
         XCTAssertTrue(app.buttons["Board view"].waitForExistence(timeout: 20))
