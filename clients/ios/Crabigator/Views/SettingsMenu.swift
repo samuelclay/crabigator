@@ -91,7 +91,7 @@ struct AccountScreen: View {
     }
     /// "On, silent" in the design's words, from the notifications page's own status.
     private var notificationSummary: (text: String, color: Color) {
-        if notifications == "Notifications on" { return (Credentials.defaults.bool(forKey: "notificationSound") ? "On, with sound" : "On, silent", Crab.mint) }
+        if notifications == "Notifications on" { return ((NotificationContent.questionSound || Credentials.defaults.bool(forKey: "notificationSound")) ? "On, with sound" : "On, silent", Crab.mint) }
         if notifications == "Notifications off" { return ("Off", Crab.dim) }
         return (notifications, Crab.yellow)
     }
@@ -396,12 +396,21 @@ struct BoardActionForm: View {
 }
 struct NotificationSettings: View {
     @State private var status = ""
+    @State private var questions = NotificationContent.questionSound
     @State private var sound = Credentials.defaults.bool(forKey: "notificationSound")
     var body: some View {
         Form {
             Section("Questions and permissions") {
                 Text(status).foregroundStyle(Crab.cyan)
-                Toggle("Sound", isOn: $sound).onChange(of: sound) { _, value in Credentials.defaults.set(value, forKey: "notificationSound"); Task { await Notifications.shared.register() } }
+                Toggle("Question sound", isOn: $questions).onChange(of: questions) { _, value in
+                    Credentials.defaults.set(value, forKey: "questionSound")
+                    Task { await Notifications.shared.register() }
+                }
+                Toggle("Permission sound", isOn: $sound).onChange(of: sound) { _, value in
+                    Credentials.defaults.set(questions, forKey: "questionSound")
+                    Credentials.defaults.set(value, forKey: "notificationSound")
+                    Task { await Notifications.shared.register() }
+                }
                 Button("Enable notifications") { Task { await Notifications.shared.requestPermission(); await refresh() } }
                 Link("iOS notification settings", destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
             }

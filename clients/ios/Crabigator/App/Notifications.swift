@@ -22,7 +22,7 @@ import UserNotifications
     func register() async {
         guard !api.credentials.connection().token.isEmpty, let token = Credentials.defaults.string(forKey: "apnsToken") else { return }
         do {
-            let result = try await api.call("/api/mobile/push", body: ["platform": "ios", "token": token, "environment": Self.pushEnvironment, "sound": Credentials.defaults.bool(forKey: "notificationSound")])
+            let result = try await api.call("/api/mobile/push", body: ["platform": "ios", "token": token, "environment": Self.pushEnvironment, "sound": Credentials.defaults.bool(forKey: "notificationSound"), "question_sound": NotificationContent.questionSound])
             Credentials.defaults.set(result.bool("configured"), forKey: "pushConfigured"); Credentials.defaults.removeObject(forKey: "pushError")
         } catch { Credentials.defaults.set(error.localizedDescription, forKey: "pushError") }
     }

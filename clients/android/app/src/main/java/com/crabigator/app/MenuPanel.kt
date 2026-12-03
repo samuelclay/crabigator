@@ -179,7 +179,7 @@ internal val LocalAccountSource = compositionLocalOf<(suspend () -> JSONObject)?
     AccountGroup("Alerts and history") {
         val status = remember { Notifications.status(context) }
         val on = status == "Notifications on"
-        AccountRow("Notifications", value = if (on) (if (Notifications.soundEnabled(context)) "On, with sound" else "On, silent") else if (status == "Notifications off") "Off" else status, valueColor = if (on) Mint else MutedText, chevron = true) { navigate("Notifications") }
+        AccountRow("Notifications", value = if (on) (if (Notifications.soundEnabled(context) || Notifications.questionSoundEnabled(context)) "On, with sound" else "On, silent") else if (status == "Notifications off") "Off" else status, valueColor = if (on) Mint else MutedText, chevron = true) { navigate("Notifications") }
         AccountDivider()
         AccountRow("Voice transcripts", chevron = true) { navigate("Voice transcripts") }
     }
@@ -429,11 +429,13 @@ internal val LocalAccountSource = compositionLocalOf<(suspend () -> JSONObject)?
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var status by remember { mutableStateOf(Notifications.status(context)) }
+    var questions by remember { mutableStateOf(Notifications.questionSoundEnabled(context)) }
     var sound by remember { mutableStateOf(Notifications.soundEnabled(context)) }
     DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 status = Notifications.status(context)
+                questions = Notifications.questionSoundEnabled(context)
                 sound = Notifications.soundEnabled(context)
             }
         }
@@ -442,7 +444,8 @@ internal val LocalAccountSource = compositionLocalOf<(suspend () -> JSONObject)?
     }
     MenuSection("Questions and permissions") {
         Text(status, color = Cyan, fontSize = 15.sp)
-        CheckRow("Sound", sound) { sound = !sound; Notifications.setSoundEnabled(context, sound) }
+        CheckRow("Question sound", questions) { questions = !questions; Notifications.setQuestionSound(context, questions) }
+        CheckRow("Permission sound", sound) { sound = !sound; Notifications.setSoundEnabled(context, sound) }
         TextButton(requestPermission) { Text("Enable notifications") }
         TextButton({ context.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, Notifications.CHANNEL)) }) { Text("Android notification settings") }
     }

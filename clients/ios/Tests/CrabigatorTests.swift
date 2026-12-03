@@ -1122,6 +1122,23 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(content.categoryIdentifier, NotificationContent.category)
         XCTAssertEqual(content.threadIdentifier, "session")
     }
+    func testQuestionSoundFollowsAnExplicitMuteAndDefaultsOn() {
+        let defaults = Credentials.defaults
+        let oldQuestion = defaults.object(forKey: "questionSound"), oldSound = defaults.object(forKey: "notificationSound")
+        defer {
+            defaults.set(oldQuestion, forKey: "questionSound")
+            defaults.set(oldSound, forKey: "notificationSound")
+        }
+        defaults.removeObject(forKey: "questionSound")
+        defaults.removeObject(forKey: "notificationSound")
+        let question: JSON = ["state": "question"]
+        XCTAssertNotNil(NotificationContent.content(question, id: "q").sound)
+        defaults.set(false, forKey: "notificationSound")
+        XCTAssertNil(NotificationContent.content(question, id: "q").sound)
+        defaults.set(true, forKey: "questionSound")
+        XCTAssertNotNil(NotificationContent.content(question, id: "q").sound)
+        XCTAssertNil(NotificationContent.content(["state": "permission"], id: "p").sound)
+    }
     func testNotificationBodyListsEveryChoiceAfterTheQuestion() {
         let labels = ["Thin", "Thick", "Stuffed", "Deep dish", "Gluten free", "Cauliflower"]
         let snapshot: JSON = ["prompt_revision": 3, "prompt": ["prompt_type": "question", "questions": [["question": "Which pizza crust?", "options": labels.map { ["label": $0] }]]]]

@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task {
             let info = notification.request.content.userInfo
             if let id = info["session_id"] as? String, let snap = try? await API.shared.snapshot(id), !snap.bool("attention_pending") { completionHandler([]); return }
-            completionHandler(Credentials.defaults.bool(forKey: "notificationSound") ? [.banner, .list, .sound] : [.banner, .list])
+            completionHandler(notification.request.content.sound != nil ? [.banner, .list, .sound] : [.banner, .list])
         }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {

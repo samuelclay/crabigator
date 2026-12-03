@@ -28,8 +28,13 @@ object Notifications {
     fun channel(context: Context) { context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Questions and permissions", NotificationManager.IMPORTANCE_HIGH).apply { description = "Answer your Crabigator sessions"; lockscreenVisibility = Notification.VISIBILITY_PRIVATE }) }
     private fun preferences(context: Context) = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
     fun soundEnabled(context: Context): Boolean = preferences(context).getBoolean("sound", false)
-    fun setSoundEnabled(context: Context, enabled: Boolean) { preferences(context).edit().putBoolean("sound", enabled).apply() }
-    private fun builder(context: Context) = NotificationCompat.Builder(context, CHANNEL).setSilent(!soundEnabled(context))
+    fun questionSoundEnabled(context: Context): Boolean {
+        val prefs = preferences(context)
+        return prefs.getBoolean("questionSound", prefs.getBoolean("sound", true))
+    }
+    fun setQuestionSound(context: Context, enabled: Boolean) { preferences(context).edit().putBoolean("questionSound", enabled).apply() }
+    fun setSoundEnabled(context: Context, enabled: Boolean) { preferences(context).edit().putBoolean("questionSound", questionSoundEnabled(context)).putBoolean("sound", enabled).apply() }
+    private fun builder(context: Context, sound: Boolean = soundEnabled(context)) = NotificationCompat.Builder(context, CHANNEL).setSilent(!sound)
 
     fun register(context: Context, api: Api) {
         if (FirebaseApp.getApps(context).isEmpty() || api.credentials.token.isBlank()) return
@@ -66,18 +71,25 @@ object Notifications {
         if (BuildConfig.DEBUG) android.util.Log.d("CrabigatorPush", "session=$id pending=${snap.optBoolean("attention_pending")} revision=${snap.optLong("prompt_revision")} structured=${snap.optJSONObject("prompt") != null}")
         if (!snap.optBoolean("attention_pending", snap.optJSONObject("prompt") != null) || !snap.optBoolean("desktop_connected")) { cancel(context, id); return }
         val prompt = snap.optJSONObject("prompt") ?: JSONObject().put("prompt_type", "text").put("state", snap.text("state"))
-        show(context, id, snap.text("title", "Crabigator"), prompt, snap.optLong("prompt_revision"))
+        show(context, id, snap.text("title", "Crabigator"), prompt, snap.optLong("prompt_revision"),
+            snap.text("notification_id"), snap.text("state") == "question" || prompt.text("prompt_type") == "question")
     }
     fun cancel(context: Context, id: String) { NotificationManagerCompat.from(context).cancel(id, 1) }
     @Suppress("MissingPermission")
-    fun show(context: Context, id: String, title: String, prompt: JSONObject, revision: Long) {
+    fun show(context: Context, id: String, title: String, prompt: JSONObject, revision: Long,
+             notificationId: String = "", question: Boolean = prompt.text("prompt_type") == "question" || prompt.text("state") == "question") {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         val open = PendingIntent.getActivity(context, id.hashCode(), Intent(context, MainActivity::class.java).putExtra("session_id", id).setData(android.net.Uri.parse("crabigator://session/$id")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         // Question tool input repeats the choices already offered as actions.
         val details = if (prompt.text("prompt_type") == "question") "" else PromptActions.details(prompt)
         val text = listOf(PromptActions.title(prompt), details.take(2000) + if (details.length > 2000) "…" else "").filter { it.isNotBlank() }.joinToString("\n")
-        val builder = builder(context).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setOnlyAlertOnce(true).setAutoCancel(false).setAllowSystemGeneratedContextualActions(false).setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(3600000).setExtras(android.os.Bundle().apply { putString("session_id", id); putLong("revision", revision) })
+        val active = context.getSystemService(NotificationManager::class.java).activeNotifications.firstOrNull { it.tag == id && it.id == 1 }
+        val previous = active?.notification?.extras
+        val sameRequest = notificationId.isEmpty() || previous?.getString("notification_id") == notificationId
+        val formerlySilentPermission = previous?.getBoolean("silent_permission") == true
+        val sound = if (question) questionSoundEnabled(context) else soundEnabled(context)
+        val builder = builder(context, sound).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setOnlyAlertOnce(sameRequest && !(question && formerlySilentPermission)).setAutoCancel(false).setAllowSystemGeneratedContextualActions(false).setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(3600000).setExtras(android.os.Bundle().apply { putString("session_id", id); putLong("revision", revision); putString("notification_id", notificationId); putBoolean("silent_permission", !question && !sound) })
         fun pending(action: String, option: Int = -1, mutable: Boolean = false): PendingIntent {
             val intent = Intent(context, ReplyReceiver::class.java).setAction(action).setData(android.net.Uri.parse("crabigator://reply/$id/$revision/$option")).putExtra("session_id", id).putExtra("revision", revision).putExtra("option", option)
             return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)

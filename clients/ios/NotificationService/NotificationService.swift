@@ -6,7 +6,13 @@ final class NotificationService: UNNotificationServiceExtension {
     private var work: Task<Void, Never>?
     private let lock = NSLock()
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-        lock.lock(); handler = contentHandler; fallback = request.content.mutableCopy() as? UNMutableNotificationContent; fallback?.sound = nil; lock.unlock()
+        lock.lock()
+        handler = contentHandler
+        fallback = request.content.mutableCopy() as? UNMutableNotificationContent
+        if let question = request.content.userInfo["question"] as? Bool {
+            fallback?.sound = NotificationContent.soundEnabled(question: question) ? .default : nil
+        } else { fallback?.sound = nil }
+        lock.unlock()
         work = Task {
             guard let id = request.content.userInfo["session_id"] as? String else { finish(fallback ?? UNMutableNotificationContent()); return }
             await NotificationContent.removeStale(excluding: id)
@@ -15,6 +21,11 @@ final class NotificationService: UNNotificationServiceExtension {
                 await NotificationContent.remove(id: id)
                 if NotificationContent.answerable(snapshot) {
                     let content = NotificationContent.content(snapshot, id: id)
+                    if request.content.userInfo["question"] as? Bool == false && !NotificationContent.soundEnabled(question: false) {
+                        // If the server upgraded this silent permission to a question,
+                        // its question push owns the sound.
+                        content.sound = nil
+                    }
                     await NotificationContent.register()
                     finish(content)
                 } else {

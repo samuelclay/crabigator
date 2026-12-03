@@ -10,6 +10,16 @@ enum NotificationContent {
         [category] + (0...3).flatMap { count in ["\(category)_\(count)_0", "\(category)_\(count)_1"] }
             + (0..<24).map { "CRABIGATOR_PROMPT_SLOT_" + String($0) }
     }
+    static var questionSound: Bool {
+        let defaults = Credentials.defaults
+        return defaults.object(forKey: "questionSound") as? Bool
+            ?? defaults.object(forKey: "notificationSound") as? Bool ?? true
+    }
+
+    static func soundEnabled(question: Bool) -> Bool {
+        question ? questionSound : Credentials.defaults.bool(forKey: "notificationSound")
+    }
+
     static let detailLimit = 2000
 
     static func prompt(_ snapshot: JSON) -> JSON { snapshot["prompt"] as? JSON ?? ["prompt_type": "text", "state": snapshot.text("state")] }
@@ -27,7 +37,8 @@ enum NotificationContent {
         // The content extension draws this copy at once; it never leaves the device.
         if let data = try? JSONSerialization.data(withJSONObject: prompt), data.count <= 32_000 { info["prompt"] = String(decoding: data, as: UTF8.self) }
         content.userInfo = info
-        content.sound = Credentials.defaults.bool(forKey: "notificationSound") ? .default : nil
+        let question = snapshot.text("state") == "question" || prompt.text("prompt_type") == "question"
+        content.sound = soundEnabled(question: question) ? .default : nil
         content.interruptionLevel = .active
         return content
     }
