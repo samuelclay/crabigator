@@ -113,4 +113,42 @@ class PromptActionsTest {
             assertThrows(IllegalArgumentException::class.java) { pairingRequest(origin, "ABC-DEF-GHI", "id", "Phone") }
         }
     }
+    @Test fun navigationAndSelectionMatchAllFiveAssistants() {
+        fun keys(p: JSONObject, navigate: Int? = null, option: Int? = null): List<String> {
+            val steps = PromptActions.action(p, option = option, navigate = navigate).body.getJSONArray("steps")
+            return (0 until steps.length()).map { steps.getJSONObject(it).let { s -> s.optString("key", s.optString("text")) } }
+        }
+        val base = """{"prompt_type":"question","current_question":0,"cursor_row":1,"questions":[{"question":"Crust?","options":[{"label":"Thin"},{"label":"Thick"}]},{"question":"Toppings?","options":[{"label":"Cheese"},{"label":"Olives"}]},{"question":"Size?","options":[{"label":"Small"},{"label":"Large"}]}]}"""
+        val claude = JSONObject(base)
+        assertFalse(PromptActions.canGoBack(claude))
+        assertTrue(PromptActions.canGoForward(claude))
+        assertEquals("1 of 3", PromptActions.pageCounter(claude))
+        assertEquals("Skip", PromptActions.forwardLabel(claude))
+        assertEquals(listOf("right"), keys(claude, navigate = 1))
+
+        claude.put("cursor_row", 3).put("checked", org.json.JSONArray("[2]"))
+        assertTrue(PromptActions.isSelected(claude, 1))
+        assertEquals("Next", PromptActions.forwardLabel(claude))
+        assertEquals(listOf("up", "right"), keys(claude, navigate = 1))
+
+        val grokLast = JSONObject(base).put("current_question", 2).put("ui", "grok_card")
+        assertFalse(PromptActions.canGoForward(grokLast))
+        assertEquals(listOf("2"), keys(grokLast, option = 1))
+
+        val codexConfirm = JSONObject(base).put("review", org.json.JSONArray()).put("ui", "codex_confirm")
+        assertEquals(listOf("escape"), keys(codexConfirm, navigate = -1))
+        assertEquals(listOf("1", "enter"), keys(codexConfirm, option = 0))
+
+        val codexAsync = JSONObject(base).put("current_question", 1).put("ui", "codex_async")
+        assertEquals(listOf("shift_right"), keys(codexAsync, navigate = -1))
+        assertEquals(listOf("shift_left"), keys(codexAsync, navigate = 1))
+
+        val ocReview = JSONObject(base).put("review", org.json.JSONArray()).put("ui", "opencode")
+        assertEquals(listOf("enter"), keys(ocReview, option = 0))
+        assertEquals(listOf("escape"), keys(ocReview, option = 1))
+        assertEquals(listOf("left"), keys(ocReview, navigate = -1))
+
+        val agyWrite = JSONObject(base).put("current_question", 1).put("ui", "antigravity_write_in")
+        assertEquals(listOf("escape", "left"), keys(agyWrite, navigate = -1))
+    }
 }

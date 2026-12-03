@@ -431,22 +431,62 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable internal fun PromptPanel(prompt: JSONObject, disabled: Boolean, send: (PromptActions.Action) -> Unit) {
-    var other by remember(PromptActions.pageId(prompt)) { mutableStateOf("") }
+    val pageKey = PromptActions.pageId(prompt)
+    var other by remember(pageKey) { mutableStateOf(prompt.text("custom_text")) }
+    val customText = prompt.text("custom_text")
+    LaunchedEffect(pageKey, customText) { if (other.isEmpty() && customText.isNotEmpty()) other = customText }
+    val accent = Color(0xFFFB923C)
     Surface(color = Color(0xFF28251F)) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 330.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PromptActions.pageCounter(prompt)?.let { counter ->
+                val canBack = PromptActions.canGoBack(prompt)
+                val canNext = PromptActions.canGoForward(prompt)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { send(PromptActions.action(prompt, navigate = -1)) }, enabled = !disabled && canBack) { Text("← Back") }
+                    Text(counter, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Muted)
+                    TextButton(onClick = { send(PromptActions.action(prompt, navigate = 1)) }, enabled = !disabled && canNext) { Text("${PromptActions.forwardLabel(prompt)} →") }
+                }
+            }
             Text(PromptActions.title(prompt), fontWeight = FontWeight.Medium, fontSize = 16.sp)
             if (prompt.has("tool_input")) SelectionContainer { Text(PromptActions.details(prompt), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp, color = Muted) }
             prompt.array("review").forEach { Text("${it.text("question")}\n${it.text("answer")}", fontSize = 13.sp, color = Muted) }
             val q = PromptActions.question(prompt)
+            val isQuestion = prompt.text("prompt_type") == "question"
             PromptActions.options(prompt).forEachIndexed { index, option ->
-                val checked = prompt.optJSONArray("checked")?.let { a -> (0 until a.length()).any { a.optInt(it) == index + 1 } } == true
-                OutlinedButton(onClick = { send(PromptActions.action(prompt, option = index)) }, enabled = !disabled, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Column(Modifier.fillMaxWidth()) { Text((if (q?.optBoolean("multi_select") == true) if (checked) "☑ " else "☐ " else if (prompt.text("prompt_type") == "question") "○ " else "") + option.text("label")); if (option.text("description").isNotBlank()) Text(option.text("description"), fontSize = 11.sp, color = Muted) } }
+                val selected = isQuestion && !prompt.has("review") && PromptActions.isSelected(prompt, index)
+                val prefix = when {
+                    q?.optBoolean("multi_select") == true -> if (selected) "☑ " else "☐ "
+                    isQuestion && !prompt.has("review") -> if (selected) "● " else "○ "
+                    isQuestion -> "○ "
+                    else -> ""
+                }
+                OutlinedButton(
+                    onClick = { send(PromptActions.action(prompt, option = index)) },
+                    enabled = !disabled,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    border = if (selected) BorderStroke(1.5.dp, accent.copy(alpha = 0.8f)) else ButtonDefaults.outlinedButtonBorder(enabled = !disabled),
+                    colors = if (selected) ButtonDefaults.outlinedButtonColors(containerColor = accent.copy(alpha = 0.14f)) else ButtonDefaults.outlinedButtonColors()
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(prefix + option.text("label"), fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                        if (option.text("description").isNotBlank()) Text(option.text("description"), fontSize = 11.sp, color = Muted)
+                    }
+                }
                 (option.opt("preview") as? String)?.let { preview ->
                     Text(preview, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 13.sp, letterSpacing = 0.sp, softWrap = false,
                         modifier = Modifier.horizontalScroll(rememberScrollState()).padding(8.dp))
                 }
             }
-            if (q != null && !prompt.has("review") && !PromptActions.hasPreview(prompt) && q.optBoolean("allows_other", true)) OutlinedTextField(other, { other = it }, label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+            if (q != null && !prompt.has("review") && !PromptActions.hasPreview(prompt) && q.optBoolean("allows_other", true)) {
+                val customSelected = PromptActions.isCustomSelected(prompt)
+                OutlinedTextField(
+                    other, { other = it },
+                    label = { Text(if (customSelected) "Your answer (selected)" else "Your answer") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3
+                )
+            }
             if (q != null && !prompt.has("review") && (q.optBoolean("multi_select") || (!PromptActions.hasPreview(prompt) && q.optBoolean("allows_other", true)))) {
                 Button(onClick = { send(PromptActions.action(prompt, text = other.ifBlank { null }, submit = true)) }, enabled = !disabled && (other.isNotBlank() || q.optBoolean("multi_select"))) { Text(if (q.optBoolean("multi_select")) "Submit selections" else "Answer") }
             }
