@@ -1,136 +1,390 @@
 //! Autocomplete suggestion parser
 //!
-//! Extracts autocomplete/suggestion text from Claude Code's PTY output.
-//! Claude Code shows suggestions as dim/gray text on the input line (e.g., "push it").
-//! The user can press Enter to accept or Tab to edit.
+//! Extracts Claude Code's end-of-turn autocomplete suggestions from the vt100
+//! screen snapshot (`rows_formatted()`).
 //!
-//! The suggestion text appears in two forms:
-//! 1. Raw PTY bytes from ink: `❯ \x1b[7m{first}\x1b[27m\x1b[2m{rest}\x1b[22m`
-//! 2. vt100 regenerated: `❯ \x1b[7m{first}\x1b[2;27m{rest}\x1b[m`
+//! Claude Code renders suggestions as dim text on the active `❯` input line:
+//! 1. Current Claude Code (hardware cursor):
+//!    `❯\u{a0}\x1b[2mRun it\x1b[0m`
+//!    (spaces may be encoded as `\x1b[C` / `\x1b[nC` or split across dim runs)
+//! 2. Older Claude Code (fake reverse-video cursor):
+//!    `❯\u{a0}\x1b[7mR\x1b[2;27mun it\x1b[m` or `❯ \x1b[7mR\x1b[27m\x1b[2mun it\x1b[22m`
 //!
-//! The vt100 crate combines SGR parameters (e.g., `\x1b[2;27m` instead of
-//! `\x1b[27m\x1b[2m`) and uses short reset (`\x1b[m` instead of `\x1b[22m`).
-//! We handle both formats.
+//! Startup placeholders (`Try "..."`) and queued-message hints
+//! (`Press up to edit queued messages`) use the same dim style and are ignored.
 
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Tracks autocomplete suggestions from raw PTY output.
-///
-/// Claude Code renders suggestions using this ANSI pattern:
-/// `❯ \x1b[7m{first_char}` + dim/no-reverse transition + `{rest}` + reset
-///
-/// - `❯` prompt marker (with non-breaking space)
-/// - Reverse video (`\x1b[7m`) on the first character (cursor highlight)
-/// - Dim + no-reverse for remaining text (separate or combined SGR)
-/// - Reset to end (dim-off or full reset)
+/// Tracks the current Claude Code autocomplete suggestion from screen snapshots.
 pub struct SuggestionTracker {
-    /// Current suggestion text (None if no suggestion visible)
+    /// Current suggestion text (`None` if no suggestion is visible).
     current: Option<String>,
-    /// Buffer for incomplete PTY chunks (suggestion may span chunks)
-    buffer: Vec<u8>,
 }
 
-/// Regex matching the suggestion pattern in both raw PTY and vt100 output.
-/// Handles two ANSI formats:
-/// - Raw PTY: `\x1b[27m\x1b[2m` (separate) + `\x1b[22m` (dim-off)
-/// - vt100:   `\x1b[2;27m` (combined)       + `\x1b[m` or `\x1b[0m` (reset)
-fn suggestion_regex() -> &'static Regex {
+fn cuf_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"❯[\x20\xa0]+\x1b\[7m([\x20-\x7e])(?:\x1b\[27m\x1b\[2m|\x1b\[2;27m)([^\x1b]+)\x1b\[(?:22|0?)m"
-        ).unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"\x1b\[(\d*)C").unwrap())
 }
 
-/// Regex matching any ❯ prompt line (with or without content).
-/// Used to detect when the suggestion should be cleared — if the ❯ prompt
-/// appears but doesn't match the suggestion pattern, the user started typing
-/// or the prompt is empty.
-fn prompt_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        // ❯ + space or nbsp, followed by any ANSI sequence
-        Regex::new(r"❯[\x20\xa0]+\x1b\[").unwrap()
-    })
+/// Replace vt100 cursor-forward sequences (`ESC[C`, `ESC[nC`) with literal spaces.
+fn expand_cursor_forward(text: &str) -> String {
+    cuf_regex()
+        .replace_all(text, |caps: &regex::Captures| {
+            let n: usize = caps
+                .get(1)
+                .and_then(|m| m.as_str().parse().ok())
+                .unwrap_or(1);
+            " ".repeat(n)
+        })
+        .into_owned()
+}
+
+/// Parse one CSI escape sequence starting at `bytes[0] == 0x1b && bytes[1] == b'['`.
+/// Returns `(final_byte, params_slice, total_bytes_consumed)`.
+fn parse_csi(s: &str) -> Option<(u8, &str, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 3 || bytes[0] != 0x1b || bytes[1] != b'[' {
+        return None;
+    }
+    let mut i = 2;
+    while i < bytes.len() && (0x30..=0x3f).contains(&bytes[i]) {
+        i += 1;
+    }
+    let param_end = i;
+    while i < bytes.len() && (0x20..=0x2f).contains(&bytes[i]) {
+        i += 1;
+    }
+    if i >= bytes.len() || !(0x40..=0x7e).contains(&bytes[i]) {
+        return None;
+    }
+    Some((bytes[i], &s[2..param_end], i + 1))
+}
+
+/// Parse semicolon-separated numeric SGR parameters (empty means `[0]`).
+fn parse_sgr_params(params: &str) -> Vec<u32> {
+    if params.is_empty() {
+        return vec![0];
+    }
+    params
+        .split(';')
+        .map(|part| part.parse::<u32>().unwrap_or(0))
+        .collect()
+}
+
+/// Skip an OSC sequence (`ESC ] ... (BEL | ST)`), returning bytes consumed.
+fn skip_osc(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || bytes[0] != 0x1b || bytes[1] != b']' {
+        return None;
+    }
+    let mut i = 2;
+    while i < bytes.len() {
+        if bytes[i] == 0x07 {
+            return Some(i + 1);
+        }
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+            return Some(i + 2);
+        }
+        i += 1;
+    }
+    Some(bytes.len())
+}
+
+/// Strip ANSI escape sequences from a line to inspect its plain text.
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        if rest.starts_with("\x1b[") {
+            if let Some((_, _, len)) = parse_csi(rest) {
+                rest = &rest[len..];
+                continue;
+            }
+        } else if rest.starts_with("\x1b]") {
+            if let Some(len) = skip_osc(rest) {
+                rest = &rest[len..];
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// Check if a line is one of Claude Code's horizontal input-box dividers (`────...`).
+fn is_divider_line(line: &str) -> bool {
+    let plain = strip_ansi(line);
+    let trimmed = plain.trim();
+    trimmed.chars().count() >= 5 && trimmed.chars().all(|c| c == '─')
+}
+
+/// Match Claude Code's active column-0 `❯` prompt line and return the slice
+/// immediately following `❯` plus its trailing space / NBSP.
+///
+/// Rejects indented lines (assistant prose) and prompts rendered with a
+/// background color (submitted user messages in scrollback, e.g. `48;5;237`).
+fn strip_active_prompt_prefix(line: &str) -> Option<&str> {
+    let mut rest = line;
+    let mut has_bg = false;
+
+    loop {
+        if rest.starts_with("\x1b[") {
+            let (final_byte, params_str, len) = parse_csi(rest)?;
+            if final_byte == b'm' {
+                let params = parse_sgr_params(params_str);
+                let mut i = 0;
+                while i < params.len() {
+                    match params[i] {
+                        0 | 49 => has_bg = false,
+                        40..=47 | 100..=107 => has_bg = true,
+                        48 => {
+                            has_bg = true;
+                            if params.get(i + 1) == Some(&5) {
+                                i += 2;
+                            } else if params.get(i + 1) == Some(&2) {
+                                i += 4;
+                            }
+                        }
+                        38 => {
+                            if params.get(i + 1) == Some(&5) {
+                                i += 2;
+                            } else if params.get(i + 1) == Some(&2) {
+                                i += 4;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            rest = &rest[len..];
+        } else if rest.starts_with("\x1b]") {
+            let len = skip_osc(rest)?;
+            rest = &rest[len..];
+        } else {
+            break;
+        }
+    }
+
+    if has_bg {
+        return None;
+    }
+
+    let after_chevron = rest.strip_prefix('❯')?;
+    // Claude Code puts a non-breaking space (or regular space) right after `❯`.
+    // Handle an SGR reset right between `❯` and its space as well.
+    let mut after = after_chevron;
+    let mut saw_space = false;
+    loop {
+        if let Some(next) = after
+            .strip_prefix(' ')
+            .or_else(|| after.strip_prefix('\u{a0}'))
+        {
+            saw_space = true;
+            after = next;
+        } else if !saw_space && after.starts_with("\x1b[") {
+            let (_, _, len) = parse_csi(after)?;
+            after = &after[len..];
+        } else {
+            break;
+        }
+    }
+
+    if saw_space {
+        Some(after)
+    } else {
+        None
+    }
+}
+
+/// Extract dim autocomplete text from the remainder of a prompt or continuation line.
+///
+/// Supports:
+/// - Plain dim text (`\x1b[2mRun it\x1b[0m`)
+/// - Per-word dim spans separated by spaces (`\x1b[2mRun\x1b[0m \x1b[2mit\x1b[0m`)
+/// - Legacy reverse-video first char + dim rest (`\x1b[7mR\x1b[2;27mun it\x1b[m`)
+///
+/// Returns `None` if normal (non-dim) user text appears before any dim text or
+/// if no dim suggestion text is present.
+fn extract_dim_suggestion_line(slice: &str, allow_reverse_first_char: bool) -> Option<String> {
+    let mut rest = slice;
+    let mut dim = false;
+    let mut reverse = false;
+    let mut first_reverse_char: Option<char> = None;
+    let mut saw_dim = false;
+    let mut out = String::new();
+    let mut pending_spaces = String::new();
+    let mut consecutive_dim_spaces: usize = 0;
+
+    while !rest.is_empty() {
+        if rest.starts_with("\x1b[") {
+            let Some((final_byte, params_str, len)) = parse_csi(rest) else {
+                break;
+            };
+            if final_byte == b'm' {
+                let params = parse_sgr_params(params_str);
+                let mut i = 0;
+                while i < params.len() {
+                    match params[i] {
+                        0 => {
+                            dim = false;
+                            reverse = false;
+                        }
+                        2 => dim = true,
+                        7 => reverse = true,
+                        22 => dim = false,
+                        27 => reverse = false,
+                        38 | 48 => {
+                            if params.get(i + 1) == Some(&5) {
+                                i += 2;
+                            } else if params.get(i + 1) == Some(&2) {
+                                i += 4;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            rest = &rest[len..];
+            continue;
+        }
+        if rest.starts_with("\x1b]") {
+            let Some(len) = skip_osc(rest) else {
+                break;
+            };
+            rest = &rest[len..];
+            continue;
+        }
+
+        let ch = rest.chars().next().unwrap();
+        rest = &rest[ch.len_utf8()..];
+
+        if ch == '\r' || ch == '\n' {
+            break;
+        }
+
+        if allow_reverse_first_char
+            && !saw_dim
+            && first_reverse_char.is_none()
+            && out.is_empty()
+            && reverse
+            && !ch.is_control()
+        {
+            if ch == ' ' || ch == '\u{a0}' {
+                // Empty reverse-video block cursor (`❯ \x1b[39;7m \x1b[27m`).
+                return None;
+            }
+            first_reverse_char = Some(ch);
+            continue;
+        }
+
+        if dim && !reverse {
+            if ch == ' ' || ch == '\u{a0}' {
+                if saw_dim || first_reverse_char.is_some() {
+                    consecutive_dim_spaces += 1;
+                    // A wide run of spaces separates the suggestion from a
+                    // right-aligned hint on the same row.
+                    if consecutive_dim_spaces >= 3 {
+                        break;
+                    }
+                    pending_spaces.push(' ');
+                }
+                continue;
+            }
+            consecutive_dim_spaces = 0;
+            if let Some(first) = first_reverse_char.take() {
+                out.push(first);
+            }
+            if !pending_spaces.is_empty() {
+                if pending_spaces.len() > 2 {
+                    break;
+                }
+                out.push_str(&pending_spaces);
+                pending_spaces.clear();
+            }
+            out.push(ch);
+            saw_dim = true;
+            continue;
+        }
+
+        // Non-dim character
+        if ch == ' ' || ch == '\u{a0}' {
+            if saw_dim {
+                pending_spaces.push(' ');
+                if pending_spaces.len() > 2 {
+                    // Wide gap after dim text (e.g. trailing padding or right-aligned hint).
+                    break;
+                }
+            } else if first_reverse_char.is_some() {
+                // Reverse-video char followed by non-dim space is not a suggestion.
+                return None;
+            }
+            continue;
+        }
+
+        // Visible non-dim text
+        if !saw_dim {
+            // User typed normal text on the prompt line.
+            return None;
+        }
+        // If there was a space gap before non-dim text (e.g., an inline hint
+        // on the right), keep the dim suggestion we already collected; if
+        // non-dim text is immediately glued to dim text, treat as non-suggestion.
+        if pending_spaces.is_empty() {
+            return None;
+        }
+        break;
+    }
+
+    if !saw_dim {
+        return None;
+    }
+
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Extract a wrapped continuation line inside the `────` input box.
+/// Wrapped lines in Claude Code are indented by 2 spaces (`  \x1b[2m...`).
+fn extract_wrapped_continuation(line: &str) -> Option<String> {
+    let trimmed_start = line.trim_start_matches([' ', '\u{a0}']);
+    let indent_chars = line[..line.len() - trimmed_start.len()].chars().count();
+    if indent_chars == 0 || indent_chars > 4 {
+        return None;
+    }
+    extract_dim_suggestion_line(trimmed_start, false)
+}
+
+/// Non-suggestion UI hints Claude Code renders in dim text on the `❯` prompt.
+fn is_placeholder_hint(text: &str) -> bool {
+    text.starts_with("Try \"")
+        || text.starts_with("Try \u{201c}")
+        || text.eq_ignore_ascii_case("Press up to edit queued messages")
+}
+
+impl Default for SuggestionTracker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SuggestionTracker {
     pub fn new() -> Self {
-        Self {
-            current: None,
-            buffer: Vec::new(),
-        }
+        Self { current: None }
     }
 
     /// Clear the current suggestion (e.g., when state leaves ready/complete).
-    pub fn clear(&mut self) {
-        self.current = None;
-    }
-
-    /// Process a chunk of raw PTY output bytes.
-    /// Returns true if the suggestion changed.
-    pub fn process(&mut self, data: &[u8]) -> bool {
-        let text = match std::str::from_utf8(data) {
-            Ok(s) => s.to_string(),
-            Err(_) => {
-                // Handle partial UTF-8 by buffering
-                self.buffer.extend_from_slice(data);
-                match std::str::from_utf8(&self.buffer) {
-                    Ok(s) => {
-                        let result = s.to_string();
-                        self.buffer.clear();
-                        result
-                    }
-                    Err(_) => {
-                        // Limit buffer size to prevent unbounded growth
-                        if self.buffer.len() > 4096 {
-                            self.buffer.clear();
-                        }
-                        return false;
-                    }
-                }
-            }
-        };
-
-        // Find the LAST suggestion match and LAST prompt match in this chunk.
-        // A single PTY chunk may contain multiple ❯ lines (e.g., scrollback re-render
-        // plus current input). We use the last occurrence to determine current state.
-        let last_suggestion = suggestion_regex()
-            .find_iter(&text)
-            .last()
-            .map(|m| (m.start(), m));
-
-        let last_prompt = prompt_regex().find_iter(&text).last().map(|m| m.start());
-
-        // If we found a suggestion, check if it's the last ❯ in the chunk
-        if let Some((suggestion_pos, _)) = &last_suggestion {
-            let prompt_is_later = last_prompt.map(|p| p > *suggestion_pos).unwrap_or(false);
-
-            if !prompt_is_later {
-                // Suggestion is the last ❯ — extract it
-                if let Some(caps) = suggestion_regex().captures_at(&text, *suggestion_pos) {
-                    let first_char = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                    let rest = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-                    let suggestion = format!("{}{}", first_char, rest).trim().to_string();
-                    if !suggestion.is_empty() {
-                        let changed = self.current.as_ref() != Some(&suggestion);
-                        self.current = Some(suggestion);
-                        return changed;
-                    }
-                }
-            }
-        }
-
-        // If the last ❯ prompt didn't match the suggestion pattern,
-        // the suggestion was cleared (user typed something or prompt is empty)
-        if self.current.is_some() && last_prompt.is_some() {
-            self.current = None;
-            return true;
-        }
-
-        false
+    /// Returns `true` if a suggestion was cleared.
+    pub fn clear(&mut self) -> bool {
+        self.current.take().is_some()
     }
 
     /// Get the current suggestion text.
@@ -138,42 +392,58 @@ impl SuggestionTracker {
         self.current.as_deref()
     }
 
-    /// Parse suggestion from vt100 screen content (rows_formatted output).
-    /// This is the authoritative source for suggestion state — the vt100 screen
-    /// buffer always reflects what's actually visible on the terminal.
+    /// Parse suggestion from vt100 screen content (`rows_formatted` output).
     ///
-    /// The vt100 crate optimizes runs of spaces into cursor-forward sequences
-    /// (`\x1b[C`), so we replace those back to spaces before matching.
-    ///
-    /// Returns true if the suggestion state changed (appeared, updated, or cleared).
+    /// Returns `true` if the tracked suggestion changed (appeared, updated, or cleared).
     pub fn parse_screen(&mut self, screen: &str) -> bool {
-        // Replace cursor-forward sequences with spaces: ESC[C (1) and ESC[nC (n)
-        let cuf_re = regex::Regex::new(r"\x1b\[(\d*)C").unwrap();
-        let normalized = cuf_re.replace_all(screen, |caps: &regex::Captures| {
-            let n: usize = caps
-                .get(1)
-                .and_then(|m| m.as_str().parse().ok())
-                .unwrap_or(1);
-            " ".repeat(n)
-        });
-        if let Some(caps) = suggestion_regex().captures(&normalized) {
-            let first_char = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let rest = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let suggestion = format!("{}{}", first_char, rest).trim().to_string();
-            if !suggestion.is_empty() {
-                let changed = self.current.as_ref() != Some(&suggestion);
-                self.current = Some(suggestion);
-                return changed;
+        let normalized = expand_cursor_forward(screen);
+        let lines: Vec<&str> = normalized.lines().collect();
+
+        // Find the bottom-most active `❯` input prompt line.
+        let active_prompt = lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, line)| strip_active_prompt_prefix(line).map(|after| (idx, after)));
+
+        let Some((prompt_idx, after_prompt)) = active_prompt else {
+            // No active prompt visible (e.g., scrolled off during thinking): keep state.
+            return false;
+        };
+
+        let mut extracted = extract_dim_suggestion_line(after_prompt, true);
+
+        // If the suggestion wrapped onto following lines inside the `────` box,
+        // join those continuation lines only when closed by a divider line.
+        if let Some(ref mut suggestion) = extracted {
+            let mut continuations = Vec::new();
+            let mut closed_by_divider = false;
+            for line in &lines[prompt_idx + 1..] {
+                if is_divider_line(line) {
+                    closed_by_divider = true;
+                    break;
+                }
+                if let Some(part) = extract_wrapped_continuation(line) {
+                    continuations.push(part);
+                } else {
+                    break;
+                }
+            }
+            if closed_by_divider && !continuations.is_empty() {
+                for part in continuations {
+                    suggestion.push(' ');
+                    suggestion.push_str(&part);
+                }
             }
         }
-        // No suggestion pattern found. If the ❯ prompt is on screen but without
-        // a suggestion, clear the tracked suggestion (user typed or prompt is empty).
-        // Don't clear if the prompt isn't visible at all (e.g., during thinking).
-        if self.current.is_some() && prompt_regex().is_match(&normalized) {
-            self.current = None;
-            return true;
+
+        let next = extracted.filter(|text| !is_placeholder_hint(text));
+        if self.current != next {
+            self.current = next;
+            true
+        } else {
+            false
         }
-        false
     }
 }
 
@@ -182,162 +452,163 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_tracker_detects_suggestion() {
+    fn detects_hardware_cursor_dim_suggestion() {
         let mut tracker = SuggestionTracker::new();
-        // Real raw PTY format from E2E testing
-        let data = "❯ \x1b[7mT\x1b[27m\x1b[2mry \"how do I log an error?\"\x1b[22m";
-        assert!(tracker.process(data.as_bytes()));
-        assert_eq!(tracker.current(), Some("Try \"how do I log an error?\""));
+        // Real vt100 rows_formatted() output captured from Claude Code v2.1.335
+        let screen = "\x1b[38;5;244m────────────────────────────────────────\x1b[0m\n\
+                      ❯\u{a0}\x1b[2mRun it\x1b[0m\n\
+                      \x1b[38;5;244m────────────────────────────────────────\x1b[0m\n";
+        assert!(tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), Some("Run it"));
+        // Unchanged screen returns false
+        assert!(!tracker.parse_screen(screen));
     }
 
     #[test]
-    fn test_tracker_detects_suggestion_with_nbsp() {
+    fn detects_cursor_forward_spaces_in_dim_suggestion() {
         let mut tracker = SuggestionTracker::new();
-        let data = "❯\u{a0}\x1b[7mH\x1b[27m\x1b[2mello world\x1b[22m";
-        assert!(tracker.process(data.as_bytes()));
-        assert_eq!(tracker.current(), Some("Hello world"));
+        let screen = "❯\u{a0}\x1b[2mcommit\x1b[Cand\x1b[Cpush\x1b[Cit\x1b[0m\n";
+        assert!(tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), Some("commit and push it"));
     }
 
     #[test]
-    fn test_tracker_no_change_returns_false() {
+    fn detects_per_word_dim_spans() {
         let mut tracker = SuggestionTracker::new();
-        let data = "❯ \x1b[7mT\x1b[27m\x1b[2mry something\x1b[22m";
-        assert!(tracker.process(data.as_bytes()));
-        // Same suggestion again
-        assert!(!tracker.process(data.as_bytes()));
+        let screen = "\x1b[39m❯\u{a0}\x1b[2mrun\x1b[0m \x1b[2mcargo\x1b[0m \x1b[2mtest\x1b[0m\n";
+        assert!(tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), Some("run cargo test"));
     }
 
     #[test]
-    fn test_tracker_clears_on_empty_prompt() {
+    fn detects_wrapped_multiline_suggestion_in_input_box() {
         let mut tracker = SuggestionTracker::new();
-        // Set a suggestion first
-        let data = "❯ \x1b[7mH\x1b[27m\x1b[2mello\x1b[22m";
-        tracker.process(data.as_bytes());
-        assert!(tracker.current().is_some());
-
-        // Empty prompt clears it
-        let empty = "❯ \x1b[39;7m \x1b[27m   ";
-        assert!(tracker.process(empty.as_bytes()));
-        assert!(tracker.current().is_none());
-    }
-
-    #[test]
-    fn test_tracker_clears_on_user_typing() {
-        let mut tracker = SuggestionTracker::new();
-        // Set a suggestion first
-        let data = "❯ \x1b[7mH\x1b[27m\x1b[2mello\x1b[22m";
-        tracker.process(data.as_bytes());
-        assert!(tracker.current().is_some());
-
-        // User types text (white, non-dim) — clears suggestion
-        let typed = "❯ \x1b[38;2;255;255;255mok, sooo...";
-        assert!(tracker.process(typed.as_bytes()));
-        assert!(tracker.current().is_none());
-    }
-
-    #[test]
-    fn test_tracker_ignores_non_prompt_data() {
-        let mut tracker = SuggestionTracker::new();
-        let data = "Some regular terminal output\r\n";
-        assert!(!tracker.process(data.as_bytes()));
-        assert!(tracker.current().is_none());
-    }
-
-    #[test]
-    fn test_tracker_suggestion_in_larger_output() {
-        let mut tracker = SuggestionTracker::new();
-        // Suggestion embedded in larger PTY output (with line separator and other content)
-        let data = "\x1b[0m───────\r\n\
-                     ❯\u{a0}\x1b[7mf\x1b[27m\x1b[2mix the login bug\x1b[22m\r\n\
-                     \x1b[0m───────\r\n";
-        assert!(tracker.process(data.as_bytes()));
-        assert_eq!(tracker.current(), Some("fix the login bug"));
-    }
-
-    #[test]
-    fn test_tracker_updates_suggestion() {
-        let mut tracker = SuggestionTracker::new();
-        let data1 = "❯ \x1b[7mH\x1b[27m\x1b[2mello\x1b[22m";
-        tracker.process(data1.as_bytes());
-        assert_eq!(tracker.current(), Some("Hello"));
-
-        let data2 = "❯ \x1b[7mW\x1b[27m\x1b[2morld\x1b[22m";
-        assert!(tracker.process(data2.as_bytes()));
-        assert_eq!(tracker.current(), Some("World"));
-    }
-
-    #[test]
-    fn test_tracker_vt100_combined_sgr() {
-        // vt100 crate combines SGR params: \x1b[2;27m instead of \x1b[27m\x1b[2m
-        // and uses \x1b[m (short reset) instead of \x1b[22m
-        let mut tracker = SuggestionTracker::new();
-        let data = "❯\u{a0}\x1b[7mT\x1b[2;27mry \"create a util logging.py that...\"\x1b[m";
-        assert!(tracker.process(data.as_bytes()));
+        let screen = concat!(
+            "\x1b[38;5;244m────────────────────────────────────────\x1b[0m\n",
+            "❯\u{a0}\x1b[2mRun cargo test and then commit\x1b[0m\n",
+            "\x1b[2C\x1b[2mthe updated parser\x1b[0m\n",
+            "\x1b[38;5;244m────────────────────────────────────────\x1b[0m\n",
+        );
+        assert!(tracker.parse_screen(screen));
         assert_eq!(
             tracker.current(),
-            Some("Try \"create a util logging.py that...\"")
+            Some("Run cargo test and then commit the updated parser")
         );
     }
 
     #[test]
-    fn test_tracker_vt100_zero_reset() {
-        // vt100 may also use \x1b[0m (explicit zero reset)
+    fn detects_legacy_reverse_video_cursor_formats() {
         let mut tracker = SuggestionTracker::new();
-        let data = "❯ \x1b[7mH\x1b[2;27mello world\x1b[0m";
-        assert!(tracker.process(data.as_bytes()));
-        assert_eq!(tracker.current(), Some("Hello world"));
+        // Combined vt100 SGR with cursor-forward spaces
+        let vt100_screen = "❯\u{a0}\x1b[7mR\x1b[2;27mun\x1b[Cthe\x1b[Ctests\x1b[0m";
+        assert!(tracker.parse_screen(vt100_screen));
+        assert_eq!(tracker.current(), Some("Run the tests"));
+
+        // Separate raw SGR format
+        let separate = "❯ \x1b[7mP\x1b[27m\x1b[2mush it\x1b[22m";
+        assert!(tracker.parse_screen(separate));
+        assert_eq!(tracker.current(), Some("Push it"));
     }
 
     #[test]
-    fn test_parse_screen_vt100_format() {
+    fn skips_startup_try_placeholders() {
         let mut tracker = SuggestionTracker::new();
-        // Real vt100 rows_formatted() output from screen.txt
-        let screen = "\x1b[0m───────\r\n\
-                       ❯\u{a0}\x1b[7mT\x1b[2;27mry \"create a util logging.py that...\"\x1b[m   \r\n\
-                       \x1b[0m───────\r\n";
+        // Real vt100 capture from Claude Code startup
+        let screen = "❯\u{a0}\x1b[2mTry\x1b[C\"create\x1b[Ca\x1b[Cutil\x1b[Clogging.py\x1b[Cthat…\"\x1b[0m\n";
+        assert!(!tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), None);
+
+        // Legacy reverse-video Try placeholder is also skipped
+        let legacy = "❯\u{a0}\x1b[7mT\x1b[2;27mry \"fix lint errors\"\x1b[m";
+        assert!(!tracker.parse_screen(legacy));
+        assert_eq!(tracker.current(), None);
+    }
+
+    #[test]
+    fn skips_queued_messages_hint() {
+        let mut tracker = SuggestionTracker::new();
+        let screen = "\x1b[38;2;153;153;153m❯\u{a0}\x1b[39m\x1b[2mPress up to edit queued messages\x1b[22m\n";
+        assert!(!tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), None);
+    }
+
+    #[test]
+    fn clears_when_user_types_plain_text_or_accepts_with_tab() {
+        let mut tracker = SuggestionTracker::new();
+        assert!(tracker.parse_screen("❯\u{a0}\x1b[2mRun it\x1b[0m\n"));
+        assert_eq!(tracker.current(), Some("Run it"));
+
+        // Real capture after pressing Tab (no ANSI escape before text!)
+        assert!(tracker.parse_screen("❯\u{a0}Run it\x1b[0m\n"));
+        assert_eq!(tracker.current(), None);
+    }
+
+    #[test]
+    fn clears_on_empty_prompt_and_legacy_empty_cursor() {
+        let mut tracker = SuggestionTracker::new();
+        assert!(tracker.parse_screen("❯\u{a0}\x1b[2mdelete it\x1b[0m\n"));
+        assert_eq!(tracker.current(), Some("delete it"));
+
+        assert!(tracker.parse_screen("❯\u{a0}\x1b[0m\n"));
+        assert_eq!(tracker.current(), None);
+
+        assert!(tracker.parse_screen("❯\u{a0}\x1b[2mpush it\x1b[0m\n"));
+        assert!(tracker.parse_screen("❯ \x1b[39;7m \x1b[27m   \n"));
+        assert_eq!(tracker.current(), None);
+    }
+
+    #[test]
+    fn uses_bottom_active_prompt_over_history_and_prose() {
+        let mut tracker = SuggestionTracker::new();
+        // Real screen layout with previous submitted prompts, prose mentioning ❯,
+        // and the active prompt box at the bottom.
+        let screen = "\x1b[38;5;246;48;5;237m❯ \x1b[38;5;231mWrite a script\x1b[39m\x1b[0m\n\
+                      \x1b[2C\x1b[38;5;153m❯\x1b[C\x1b[mprompt text\x1b[0m\n\
+                      \x1b[38;5;244m────────────────────────────────────────\x1b[0m\n\
+                      ❯\u{a0}\x1b[2mdelete it\x1b[0m\n\
+                      \x1b[38;5;244m────────────────────────────────────────\x1b[0m\n";
         assert!(tracker.parse_screen(screen));
-        assert_eq!(
-            tracker.current(),
-            Some("Try \"create a util logging.py that...\"")
-        );
+        assert_eq!(tracker.current(), Some("delete it"));
     }
 
     #[test]
-    fn test_parse_screen_cursor_forward_spaces() {
+    fn ignores_truecolor_parameter_two_in_typed_text() {
         let mut tracker = SuggestionTracker::new();
-        // vt100 optimizes spaces to cursor-forward (\x1b[C) sequences
-        // Real output: ❯\xa0\x1b[7mT\x1b[2;27mry\x1b[C"refactor\x1b[Capp.rs"\x1b[0m
-        let screen = "❯\u{a0}\x1b[7mT\x1b[2;27mry\x1b[C\"refactor\x1b[Capp.rs\"\x1b[0m";
+        // `38;2;255;255;255` has a `2` for RGB mode — must not be treated as dim!
+        let screen = "❯ \x1b[38;2;255;255;255mhello world\x1b[0m\n";
+        assert!(!tracker.parse_screen(screen));
+        assert_eq!(tracker.current(), None);
+    }
+
+    #[test]
+    fn ignores_right_aligned_hint_after_wide_gap() {
+        let mut tracker = SuggestionTracker::new();
+        let screen = "❯\u{a0}\x1b[2mRun it\x1b[0m\x1b[20C\x1b[2m↵ send\x1b[0m\n";
         assert!(tracker.parse_screen(screen));
-        assert_eq!(tracker.current(), Some("Try \"refactor app.rs\""));
+        assert_eq!(tracker.current(), Some("Run it"));
     }
 
     #[test]
-    fn test_parse_screen_clears_when_prompt_has_no_suggestion() {
+    fn preserves_suggestion_when_only_history_prompt_is_on_screen() {
         let mut tracker = SuggestionTracker::new();
-        // First set a suggestion
-        let screen_with = "❯\u{a0}\x1b[7mT\x1b[2;27mry something\x1b[m";
-        assert!(tracker.parse_screen(screen_with));
-        assert_eq!(tracker.current(), Some("Try something"));
+        assert!(tracker.parse_screen("❯\u{a0}\x1b[2mRun it\x1b[0m\n"));
+        assert_eq!(tracker.current(), Some("Run it"));
 
-        // Screen now shows ❯ prompt without suggestion (user typed or empty prompt)
-        let screen_without = "❯ \x1b[38;2;255;255;255mhello world";
-        assert!(tracker.parse_screen(screen_without));
-        assert!(tracker.current().is_none());
+        // Screen with submitted history prompt (has background 48;5;237) and thinking output,
+        // no active input prompt.
+        let thinking = "\x1b[38;5;246;48;5;237m❯ \x1b[38;5;231mPrevious prompt\x1b[39m\x1b[0m\n\
+                        \x1b[38;2;78;186;101m⏺\x1b[m Working on it...\x1b[0m\n";
+        assert!(!tracker.parse_screen(thinking));
+        assert_eq!(tracker.current(), Some("Run it"));
     }
 
     #[test]
-    fn test_parse_screen_does_not_clear_when_no_prompt_visible() {
+    fn clear_returns_whether_suggestion_existed() {
         let mut tracker = SuggestionTracker::new();
-        // Set a suggestion
-        let screen_with = "❯\u{a0}\x1b[7mT\x1b[2;27mry something\x1b[m";
-        tracker.parse_screen(screen_with);
-        assert_eq!(tracker.current(), Some("Try something"));
-
-        // Screen shows thinking output with no ❯ prompt at all
-        let screen_thinking = "\x1b[38;2;78;186;101m⏺\x1b[m Working on it...\x1b[0m\n";
-        assert!(!tracker.parse_screen(screen_thinking));
-        // Suggestion should be preserved (prompt not visible, can't determine state)
-        assert_eq!(tracker.current(), Some("Try something"));
+        assert!(!tracker.clear());
+        tracker.parse_screen("❯\u{a0}\x1b[2mRun it\x1b[0m\n");
+        assert!(tracker.clear());
+        assert_eq!(tracker.current(), None);
+        assert!(!tracker.clear());
     }
 }
