@@ -4,7 +4,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -21,12 +23,26 @@ pub struct Antigravity {
     history: Mutex<History>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DbStamp {
+    db: Option<FileStamp>,
+    wal: Option<FileStamp>,
+}
+
 #[derive(Default)]
 struct History {
     stats: PlatformStats,
     offset: u64,
     awaiting_reply: bool,
     pending_tool: Option<Value>,
+    title_db_stamp: Option<DbStamp>,
+    last_title_check: Option<Instant>,
 }
 
 #[cfg(not(windows))]
@@ -209,12 +225,112 @@ fn transcript_path(snapshot: &Value, id: &str, home: Option<&Path>) -> Option<Pa
     .or(reported)
 }
 
+fn summaries_db_path(home: Option<&Path>) -> Option<PathBuf> {
+    home.map(|p| p.join(".gemini/antigravity-cli/conversation_summaries.db"))
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+fn db_stamp(db_path: &Path) -> DbStamp {
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    DbStamp {
+        db: file_stamp(db_path),
+        wal: file_stamp(Path::new(&wal_os)),
+    }
+}
+
+/// Read Antigravity's native conversation title from `conversation_summaries.db`.
+///
+/// Uses `sqlite3 -readonly` with a short busy timeout so Crabigator never adds
+/// a native SQLite build dependency and never blocks on WAL writes.
+/// Returns `Ok(Some(title))` when titled, `Ok(None)` when untitled/missing, or
+/// `Err(())` when `sqlite3` could not query the DB.
+fn read_conversation_title(
+    db_path: &Path,
+    conversation_id: &str,
+) -> std::result::Result<Option<String>, ()> {
+    if !db_path.is_file() || uuid::Uuid::parse_str(conversation_id).is_err() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    let null_init = "NUL";
+    #[cfg(not(windows))]
+    let null_init = "/dev/null";
+
+    let query = format!(
+        "SELECT title FROM conversation_summaries WHERE conversation_id = '{conversation_id}' LIMIT 1;"
+    );
+    let output = Command::new("sqlite3")
+        .args([
+            "-batch",
+            "-noheader",
+            "-init",
+            null_init,
+            "-readonly",
+            "-cmd",
+            ".timeout 100",
+        ])
+        .arg(db_path)
+        .arg(&query)
+        .output()
+        .map_err(|_| ())?;
+    if !output.status.success() {
+        return Err(());
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let title = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok((!title.is_empty()).then_some(title))
+}
+
 impl History {
+    fn refresh_native_title(&mut self, id: Option<&str>, home: Option<&Path>) {
+        let Some(conv_id) = id else {
+            self.stats.native_title = None;
+            return;
+        };
+        let Some(db_path) = summaries_db_path(home) else {
+            return;
+        };
+        let stamp = db_stamp(&db_path);
+        if stamp.db.is_none() {
+            return;
+        }
+        let changed = self.title_db_stamp != Some(stamp);
+        if !changed {
+            return;
+        }
+        // Throttle checks during bursts of WAL writes; first lookup runs immediately.
+        if self
+            .last_title_check
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_title_check = Some(Instant::now());
+        if let Ok(title) = read_conversation_title(&db_path, conv_id) {
+            self.title_db_stamp = Some(stamp);
+            self.stats.native_title = title;
+        }
+    }
+
     fn update(&mut self, snapshot: &Value) -> io::Result<()> {
+        let home = dirs::home_dir();
         let id = snapshot["conversation_id"]
             .as_str()
             .filter(|s| uuid::Uuid::parse_str(s).is_ok());
-        let path = id.and_then(|id| transcript_path(snapshot, id, dirs::home_dir().as_deref()));
+        let path = id.and_then(|id| transcript_path(snapshot, id, home.as_deref()));
         if self.stats.native_session_id.as_deref() != id {
             *self = History::default();
             self.stats.native_session_id = id.map(str::to_owned);
@@ -222,6 +338,7 @@ impl History {
                 super::link_session_dir(id);
             }
         }
+        self.refresh_native_title(id, home.as_deref());
         self.stats.transcript_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
         if let Some(file) = path.and_then(|p| fs::File::open(p).ok()) {
             if file.metadata()?.len() < self.offset {
@@ -500,5 +617,34 @@ mod tests {
             .unwrap()
             .0
             .contains("You chose Green."));
+    }
+
+    #[test]
+    fn reads_native_title_from_conversation_summaries_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("conversation_summaries.db");
+        let id = uuid::Uuid::new_v4().to_string();
+        let empty_id = uuid::Uuid::new_v4().to_string();
+        let sql = format!(
+            "CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text NOT NULL DEFAULT ''); \
+             INSERT INTO conversation_summaries (conversation_id, title) VALUES ('{id}', 'Fix Autocomplete Suggestions'); \
+             INSERT INTO conversation_summaries (conversation_id, title) VALUES ('{empty_id}', '   ');"
+        );
+        let status = match Command::new("sqlite3").arg(&db).arg(&sql).status() {
+            Ok(status) => status,
+            Err(_) => return, // Skip if sqlite3 CLI is unavailable in the test environment.
+        };
+        assert!(status.success());
+
+        assert_eq!(
+            read_conversation_title(&db, &id),
+            Ok(Some("Fix Autocomplete Suggestions".to_string()))
+        );
+        assert_eq!(read_conversation_title(&db, &empty_id), Ok(None));
+        assert_eq!(
+            read_conversation_title(&db, &uuid::Uuid::new_v4().to_string()),
+            Ok(None)
+        );
+        assert_eq!(read_conversation_title(&db, "not-a-uuid"), Ok(None));
     }
 }

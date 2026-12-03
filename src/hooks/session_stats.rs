@@ -224,9 +224,10 @@ impl SessionStats {
     /// Refresh platform stats from the platform's data source
     pub fn refresh_platform_stats(&mut self, platform: &dyn Platform, cwd: &str) {
         if let Ok(stats) = platform.load_stats(cwd) {
-            // The context window can move without the rest of the stats
-            // (Claude Code's statusline saves it apart from the hooks).
+            // The context window and native conversation title can move without
+            // the rest of the stats (statusline or conversation DB updates).
             let context = stats.context;
+            let native_title = stats.native_title.clone();
             // Only update if stats have changed
             let last_updated = stats.last_updated.unwrap_or(0.0);
             if last_updated > self.last_stats_check {
@@ -302,6 +303,7 @@ impl SessionStats {
                 self.platform_stats = stats;
             }
             self.platform_stats.context = context;
+            self.platform_stats.native_title = native_title;
         }
     }
 
@@ -446,5 +448,43 @@ mod tests {
             }
             other => panic!("expected structured question, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn refresh_updates_native_title_even_when_last_updated_does_not_advance() {
+        struct StubPlatform(std::sync::Mutex<PlatformStats>);
+        impl Platform for StubPlatform {
+            fn kind(&self) -> PlatformKind {
+                PlatformKind::Antigravity
+            }
+            fn command(&self) -> &'static str {
+                "agy"
+            }
+            fn ensure_hooks_installed(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn load_stats(&self, _cwd: &str) -> anyhow::Result<PlatformStats> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+        }
+
+        let initial = PlatformStats {
+            state: SessionState::Complete,
+            last_updated: Some(100.0),
+            native_title: None,
+            ..Default::default()
+        };
+        let stub = StubPlatform(std::sync::Mutex::new(initial));
+        let mut stats = SessionStats::new();
+        stats.refresh_platform_stats(&stub, "/tmp");
+        assert_eq!(stats.platform_stats.native_title, None);
+
+        // Title arrives asynchronously without changing `last_updated`.
+        stub.0.lock().unwrap().native_title = Some("Claude Code Autocomplete Regression".into());
+        stats.refresh_platform_stats(&stub, "/tmp");
+        assert_eq!(
+            stats.platform_stats.native_title.as_deref(),
+            Some("Claude Code Autocomplete Regression")
+        );
     }
 }

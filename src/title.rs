@@ -27,6 +27,18 @@ pub(crate) const fn provider_title_marker(platform: PlatformKind) -> &'static st
     }
 }
 
+/// Fallback status-bar title shown until the assistant or recap supplies one,
+/// carrying the agent's single-character marker (matching Claude's `ᛝ  Claude Code`).
+pub(crate) const fn default_platform_title(platform: PlatformKind) -> &'static str {
+    match platform {
+        PlatformKind::Claude => "ᛝ  Claude Code",
+        PlatformKind::Codex => "⟁  Codex",
+        PlatformKind::Opencode => "▣  opencode",
+        PlatformKind::Grok => "↯  Grok",
+        PlatformKind::Antigravity => "⋀  Antigravity",
+    }
+}
+
 /// Word budget for a generated title.
 const MAX_TITLE_WORDS: usize = 6;
 
@@ -465,5 +477,28 @@ mod tests {
         );
         assert_eq!(same.generated_title, None);
         assert_eq!(same.row_count(), 1);
+    }
+
+    #[test]
+    fn default_platform_titles_carry_each_agents_marker() {
+        for platform in [
+            PlatformKind::Claude,
+            PlatformKind::Codex,
+            PlatformKind::Opencode,
+            PlatformKind::Grok,
+            PlatformKind::Antigravity,
+        ] {
+            let title = default_platform_title(platform);
+            assert!(
+                title.starts_with(provider_title_marker(platform)),
+                "expected {title:?} to start with {:?}",
+                provider_title_marker(platform)
+            );
+            assert!(!strip_provider_title_marker(title).is_empty());
+        }
+        assert_eq!(
+            default_platform_title(PlatformKind::Antigravity),
+            "⋀  Antigravity"
+        );
     }
 }

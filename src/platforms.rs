@@ -342,6 +342,10 @@ pub struct PlatformStats {
     /// Claude's hook file stores this as `claude_session_id`.
     #[serde(default, alias = "claude_session_id")]
     pub native_session_id: Option<String>,
+    /// Native conversation title reported by the platform itself (when the CLI
+    /// does not emit an OSC window title, e.g. Antigravity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_title: Option<String>,
     /// Effective directory of the assistant's latest command. Used locally to
     /// follow Codex workdirs while retaining the launch cwd for log discovery.
     #[serde(default, skip_serializing)]
