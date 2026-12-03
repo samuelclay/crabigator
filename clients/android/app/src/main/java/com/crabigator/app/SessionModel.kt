@@ -12,7 +12,39 @@ import org.json.JSONObject
 enum class RosterStatus { Loading, Ready, Failed }
 data class SessionLaunch(val computer: String = "", val computerName: String = "", val path: String = "", val platform: String = "codex", val busy: Boolean = false, val message: String = "", val failed: Boolean = false)
 
-data class AppState(val paired: Boolean = false, val sessions: List<Session> = emptyList(), val prs: List<PullRequest> = emptyList(), val loading: Boolean = false, val rosterStatus: RosterStatus = RosterStatus.Loading, val error: String? = null, val selected: Session? = null, val screen: String = "", val history: String = "", val historyLoaded: Boolean = false, val screenLoaded: Boolean = false, val details: Map<String, JSONObject> = emptyMap(), val prompt: JSONObject? = null, val revision: Long? = null, val connected: Boolean = false, val desktopStatusKnown: Boolean = false, val sending: Boolean = false, val pageDirection: Int = 1, val navigationId: Long = 0)
+data class AppState(val paired: Boolean = false, val sessions: List<Session> = emptyList(), val prs: List<PullRequest> = emptyList(), val loading: Boolean = false, val rosterStatus: RosterStatus = RosterStatus.Loading, val error: String? = null, val selected: Session? = null, val screen: String = "", val history: String = "", val historyLoaded: Boolean = false, val screenLoaded: Boolean = false, val details: Map<String, JSONObject> = emptyMap(), val prompt: JSONObject? = null, val revision: Long? = null, val suggestion: String? = null, val connected: Boolean = false, val desktopStatusKnown: Boolean = false, val sending: Boolean = false, val pageDirection: Int = 1, val navigationId: Long = 0)
+
+internal fun applySessionEvent(s: AppState, event: JSONObject): AppState = when (event.text("type")) {
+    "screen" -> s.copy(screen = event.text("content"), screenLoaded = true)
+    "scrollback_history" -> s.copy(history = event.text("content").takeLast(250000), historyLoaded = true)
+    "scrollback" -> s.copy(history = (s.history + event.text("diff")).takeLast(250000), historyLoaded = true)
+    "desktop_status" -> {
+        val connected = event.optBoolean("connected")
+        s.copy(
+            connected = connected,
+            desktopStatusKnown = true,
+            prompt = if (connected) s.prompt else null,
+            suggestion = if (connected) s.suggestion else null,
+        )
+    }
+    // The snapshot filters consumed revisions; socket replays do not.
+    "prompt" -> s.copy(revision = null)
+    "state" -> {
+        val nextState = event.text("state")
+        s.copy(
+            selected = s.selected?.copy(state = nextState),
+            revision = null,
+            prompt = if (nextState in listOf("question", "permission")) s.prompt else null,
+            suggestion = if (nextState in listOf("ready", "complete")) s.suggestion else null,
+        )
+    }
+    "stats" -> s.copy(
+        details = s.details + ("stats" to event),
+        suggestion = event.text("suggestion").trim().ifEmpty { null },
+    )
+    "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow" -> s.copy(details = s.details + (event.text("type") to event))
+    else -> s
+}
 class SessionModel(app: Application) : AndroidViewModel(app) {
     val sessionLaunch = MutableStateFlow(SessionLaunch())
     fun startSession(source: Session, path: String, platform: String, request: suspend (String, JSONObject) -> Unit) {
@@ -41,6 +73,9 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
     val drafts = MutableStateFlow<Map<String, String>>(emptyMap())
     fun setDraft(id: String, text: String) {
         drafts.update { if (text.isEmpty()) it - id else it + (id to text) }
+    }
+    fun clearSuggestion(expected: String? = null) {
+        state.update { s -> if (expected == null || s.suggestion == expected) s.copy(suggestion = null) else s }
     }
     private var socket: WebSocket? = null
     private var polling: Job? = null
@@ -123,7 +158,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             return
         }
         selectionEpoch++
-        state.update { it.copy(selected = session, navigationId = it.navigationId + 1, pageDirection = direction, screen = "", history = "", historyLoaded = false, screenLoaded = false, details = emptyMap(), prompt = null, revision = null, connected = false, sending = false, error = null) }
+        state.update { it.copy(selected = session, navigationId = it.navigationId + 1, pageDirection = direction, screen = "", history = "", historyLoaded = false, screenLoaded = false, details = emptyMap(), prompt = null, revision = null, suggestion = null, connected = false, sending = false, error = null) }
         if (foreground) connect(session.id)
     }
     fun open(id: String) = viewModelScope.launch {
@@ -139,7 +174,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
         restoreSelection = false
         navigate { it.copy(selectedId = null, expanded = true) }
         selectionEpoch++; disconnect()
-        state.update { it.copy(selected = null, prompt = null, screen = "", history = "", sending = false) }
+        state.update { it.copy(selected = null, prompt = null, suggestion = null, screen = "", history = "", sending = false) }
     }
     private fun connect(id: String) {
         disconnect()
@@ -158,17 +193,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             override fun onMessage(webSocket: WebSocket, text: String) { viewModelScope.launch {
                 if (socket !== webSocket || connectionEpoch != epoch || state.value.selected?.id != id) return@launch
                 runCatching { JSONObject(text) }.onSuccess { event ->
-                    state.update { s -> when (event.text("type")) {
-                        "screen" -> s.copy(screen = event.text("content"), screenLoaded = true)
-                        "scrollback_history" -> s.copy(history = event.text("content").takeLast(250000), historyLoaded = true)
-                        "scrollback" -> s.copy(history = (s.history + event.text("diff")).takeLast(250000), historyLoaded = true)
-                        "desktop_status" -> s.copy(connected = event.optBoolean("connected"), desktopStatusKnown = true, prompt = if (event.optBoolean("connected")) s.prompt else null)
-                        // The snapshot filters consumed revisions; socket replays do not.
-                        "prompt" -> s.copy(revision = null)
-                        "state" -> s.copy(selected = s.selected?.copy(state = event.text("state")), revision = null, prompt = if (event.text("state") in listOf("question", "permission")) s.prompt else null)
-                        "git", "changes", "recap", "recap_history", "prs", "commit_history", "stats", "flow" -> s.copy(details = s.details + (event.text("type") to event))
-                        else -> s
-                    } }
+                    state.update { s -> applySessionEvent(s, event) }
                     if (event.text("type") in listOf("prompt", "state", "desktop_status")) { refreshPrompt(id); Notifications.reconcile(getApplication(), id) }
                 }
             } }

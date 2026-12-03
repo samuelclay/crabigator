@@ -22,12 +22,22 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -65,13 +75,19 @@ import kotlin.math.sqrt
     val singleLineHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 24.dp }.coerceAtLeast(48.dp)
     val buttonAlignment = Modifier.height(singleLineHeight).wrapContentHeight(Alignment.CenterVertically)
     val enabled = active && s.connected && !s.sending && !processing
+    val suggestion = if (active) s.suggestion.orEmpty().trim() else ""
+    val hasSendable = draft.isNotBlank() || suggestion.isNotEmpty()
     val currentDraft by rememberUpdatedState(draft)
     // A transcript can arrive after the composer was hidden, so read the latest value.
     val currentActive by rememberUpdatedState(active)
-    fun send(text: String) {
+    fun send(text: String, sentSuggestion: Boolean = false) {
         if (!currentActive || model.state.value.selected?.id != sessionId) return
         model.send("answer", JSONObject().put("text", text)) {
-            if (model.drafts.value[sessionId] == text) model.setDraft(sessionId, "")
+            if (sentSuggestion) {
+                model.clearSuggestion(text)
+            } else if (model.drafts.value[sessionId] == text) {
+                model.setDraft(sessionId, "")
+            }
         }
     }
     fun discardFailed() { failed?.first?.delete(); failed = null }
@@ -197,16 +213,38 @@ import kotlin.math.sqrt
                 BasicTextField(draft, { model.setDraft(sessionId, it) }, minLines = 1, maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(CrabColors.Title),
-                    modifier = Modifier.weight(1f).focusRequester(focus),
+                    modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val noMods = !keyEvent.isShiftPressed && !keyEvent.isAltPressed && !keyEvent.isCtrlPressed && !keyEvent.isMetaPressed
+                        when {
+                            keyEvent.key == Key.Tab && noMods && draft.isBlank() && suggestion.isNotEmpty() -> {
+                                model.setDraft(sessionId, suggestion)
+                                true
+                            }
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) && noMods && enabled && hasSendable -> {
+                                if (draft.isNotBlank()) send(draft) else send(suggestion, sentSuggestion = true)
+                                true
+                            }
+                            else -> false
+                        }
+                    },
                     decorationBox = { inner ->
                         Box(Modifier.fillMaxWidth().border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 12.dp)) {
-                            if (draft.isEmpty()) Text("Message", style = MaterialTheme.typography.bodyLarge, color = Muted)
+                            if (draft.isEmpty()) Text(
+                                suggestion.ifEmpty { "Message" },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             inner()
                         }
                     })
-                AnimatedVisibility(draft.isNotBlank(), enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-                    Control(R.drawable.ic_send, "Send", selected = true, enabled = enabled && draft.isNotBlank(), modifier = buttonAlignment) { send(draft) }
+                AnimatedVisibility(hasSendable, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                    Control(R.drawable.ic_send, "Send", selected = true, enabled = enabled && hasSendable, modifier = buttonAlignment) {
+                        if (draft.isNotBlank()) send(draft) else if (suggestion.isNotEmpty()) send(suggestion, sentSuggestion = true)
+                    }
                 }
             }
         }
