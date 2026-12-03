@@ -50,12 +50,25 @@ class NewSessionTest {
         } finally { model.navigate { saved } }
     }
 
+    @Test fun projectFilterSelectsItsDesktopAndMainCheckout() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = SessionModel(context.applicationContext as Application)
+        val first = Session.parse(JSONObject().put("session_id", "a").put("device_name", "First").put("cwd", "/src/a"))
+        val second = first.copy(id = "b", machine = "Second", cwd = "/src/b", projectFolder = "/src/b")
+        val older = second.copy(id = "older", active = false, repo = "org/archive", cwd = "/elsewhere/branch", projectFolder = "/src/archive")
+        model.preferences.value = UiPreferences(boardProjects = setOf("org/archive"))
+        model.state.value = AppState(paired = true, sessions = listOf(first, second, older))
+        compose.setContent { MaterialTheme { Column { NewSessionForm(model) } } }
+        compose.onNodeWithText("On Second").assertIsDisplayed()
+        compose.onNodeWithText("/src/archive").assertIsDisplayed()
+    }
+
     @Test fun choosesProjectAssistantAndDesktopWithoutSendingToAnotherComputer() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val model = SessionModel(context.applicationContext as Application)
         fun session(id: String, computer: String, path: String) = Session.parse(JSONObject().put("session_id", id).put("device_name", computer).put("cwd", path).put("repo_name", path.substringAfterLast('/')).put("active", true))
         val first = session("desk-one", "Desktop One", "/projects/NewsBlur")
-        val second = session("desk-two", "Desktop Two", "/work/Crabigator")
+        val second = session("desk-two", "Desktop Two", "/work/Crabigator").copy(cwd = "/linked/branch", projectFolder = "/work/Crabigator")
         model.state.value = AppState(paired = true, sessions = listOf(first, second), selected = second)
         var sent: Pair<String, JSONObject>? = null
         var sends = 0

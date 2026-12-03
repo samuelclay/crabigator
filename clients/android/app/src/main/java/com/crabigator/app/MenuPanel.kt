@@ -242,40 +242,77 @@ internal val LocalAccountSource = compositionLocalOf<(suspend () -> JSONObject)?
     val state by model.state.collectAsStateWithLifecycle()
     val launch by model.sessionLaunch.collectAsStateWithLifecycle()
     val pending = launch.takeIf { it.busy }
-    val desktops = state.sessions.filter { it.active }.distinctBy { it.machineGroup }
-    var computer by remember { mutableStateOf(pending?.computer ?: state.selected?.takeIf { it.active }?.machineGroup ?: desktops.firstOrNull()?.machineGroup.orEmpty()) }
-    val source = desktops.firstOrNull { it.machineGroup == computer }
-    val projects = state.sessions.filter { it.machineGroup == computer && it.cwd.isNotBlank() }.distinctBy { it.cwd }.sortedBy { it.repo.ifBlank { it.cwd.substringAfterLast('/') } }
-    var folder by remember(computer) { mutableStateOf(if (pending != null) pending.path.takeIf { path -> projects.any { it.cwd == path } }.orEmpty() else state.selected?.takeIf { it.machineGroup == computer }?.cwd ?: projects.firstOrNull()?.cwd.orEmpty()) }
+    val prefs by model.preferences.collectAsStateWithLifecycle()
+    val desktops = state.sessions.filter { it.active }.distinctBy { it.computerKey }
+    val available = desktops.filter { prefs.boardComputer.isEmpty() || it.machineGroup == prefs.boardComputer }
+    val filterProject = prefs.boardProjects.singleOrNull()
+    val matchingHosts = if (filterProject == null) emptySet() else state.sessions
+        .filter { BoardFilters.projectKeyMatches(it.projectKey, filterProject) }.map { it.computerKey }.toSet()
+    val matching = available.filter { it.computerKey in matchingHosts }
+    val preferred = matching.firstOrNull { it.computerKey == state.selected?.computerKey } ?: matching.firstOrNull()
+        ?: available.firstOrNull { it.computerKey == state.selected?.computerKey } ?: available.firstOrNull() ?: desktops.firstOrNull()
+    var computer by remember { mutableStateOf(pending?.computer ?: preferred?.computerKey.orEmpty()) }
+    val source = desktops.firstOrNull { it.computerKey == computer }
+    var computerName by remember { mutableStateOf(pending?.computerName ?: source?.machineGroup.orEmpty()) }
+    LaunchedEffect(source?.machineGroup) { source?.let { computerName = it.machineGroup } }
+    var history by remember(computer) { mutableStateOf(emptyMap<String, String>()) }
+    var historyFailed by remember(computer) { mutableStateOf(false) }
+    LaunchedEffect(source?.deviceId) {
+        val id = source?.deviceId?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        try {
+            history = model.api.call("/api/projects?device_id=$id").array("folders").associate { it.text("cwd") to it.text("repo") }
+            historyFailed = false
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            historyFailed = true
+        }
+    }
+    val projects = remember(history, state.sessions, computer) {
+        val folders = history.toMutableMap()
+        state.sessions.filter { it.computerKey == computer && it.projectFolder.isNotEmpty() }.forEach {
+            if (folders[it.projectFolder].isNullOrEmpty()) folders[it.projectFolder] = it.repo
+        }
+        folders.mapValues { (cwd, repo) -> repo.ifBlank { cwd.substringAfterLast('/') } }
+            .entries.sortedWith(compareBy({ it.value.lowercase() }, { it.key })).associate { it.toPair() }
+    }
+    val selected = state.selected
+    val project = prefs.boardProjects.singleOrNull() ?: selected?.projectKey
+    val suggested = selected?.takeIf { it.computerKey == computer && it.projectFolder.isNotEmpty() &&
+        (project == null || BoardFilters.projectKeyMatches(it.projectKey, project)) }?.projectFolder
+        ?: projects.entries.firstOrNull { project != null && BoardFilters.projectKeyMatches(it.value, project) }?.key
+        ?: projects.keys.firstOrNull().orEmpty()
+    var choice by remember(computer) { mutableStateOf(pending?.let { if (it.path in projects) it.path else "" }) }
+    val folder = choice ?: suggested
     var customFolder by remember(computer) { mutableStateOf(pending?.path.orEmpty()) }
     var platform by remember { mutableStateOf(pending?.platform ?: "codex") }
     var projectMenu by remember { mutableStateOf(false) }
     var computerMenu by remember { mutableStateOf(false) }
     val busy = launch.busy
-    LaunchedEffect(desktops) { if (computer.isEmpty()) computer = desktops.firstOrNull()?.machineGroup.orEmpty() }
+    LaunchedEffect(preferred?.computerKey) { if (computer.isEmpty()) computer = preferred?.computerKey.orEmpty() }
     val path = (if (folder.isBlank()) customFolder else folder).trim()
     MenuSection("Project") {
         Box {
             TextButton({ projectMenu = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                Text(projects.firstOrNull { it.cwd == folder }?.let { it.repo.ifBlank { it.cwd.substringAfterLast('/') } } ?: "Other folder…", Modifier.weight(1f), color = Peach)
+                Text(projects[folder] ?: "Other folder…", Modifier.weight(1f), color = Peach)
                 Text("⌄", color = Muted)
             }
             DropdownMenu(projectMenu, { projectMenu = false }) {
-                projects.forEach { project ->
+                projects.forEach { (cwd, name) ->
                     DropdownMenuItem(text = { Column {
-                        Text(project.repo.ifBlank { project.cwd.substringAfterLast('/') })
-                        Text(project.cwd, fontSize = 11.sp, color = Muted)
-                    } }, onClick = { folder = project.cwd; projectMenu = false })
+                        Text(name)
+                        Text(cwd, fontSize = 11.sp, color = Muted)
+                    } }, onClick = { choice = cwd; projectMenu = false })
                 }
-                DropdownMenuItem(text = { Text("Other folder…") }, onClick = { folder = ""; projectMenu = false })
+                DropdownMenuItem(text = { Text("Other folder…") }, onClick = { choice = ""; projectMenu = false })
             }
         }
-        if (folder.isBlank()) OutlinedTextField(customFolder, { customFolder = it }, label = { Text("Folder") }, placeholder = { Text("/path/to/project") }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (folder.isBlank()) OutlinedTextField(customFolder, { choice = ""; customFolder = it }, label = { Text("Folder") }, placeholder = { Text("/path/to/project") }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth())
         else Text(folder, fontSize = 11.sp, color = Muted, modifier = Modifier.padding(horizontal = 8.dp))
+        if (historyFailed) Text("Couldn’t load past project folders.", fontSize = 12.sp, color = Muted)
         if (desktops.size > 1 || source == null && desktops.isNotEmpty()) Box {
-            TextButton({ computerMenu = true }, enabled = !busy) { Text(if (source == null) "$computer · Offline" else "On $computer", color = Muted, fontSize = 12.sp) }
+            TextButton({ computerMenu = true }, enabled = !busy) { Text(if (source == null) "$computerName · Offline" else "On ${source.machineGroup}", color = Muted, fontSize = 12.sp) }
             DropdownMenu(computerMenu, { computerMenu = false }) {
-                desktops.forEach { desktop -> DropdownMenuItem(text = { Text(desktop.machineGroup) }, onClick = { computer = desktop.machineGroup; computerMenu = false }) }
+                desktops.forEach { desktop -> DropdownMenuItem(text = { Text(desktop.machineGroup) }, onClick = { computer = desktop.computerKey; computerMenu = false }) }
             }
         } else Text(source?.let { "On ${it.machineGroup}" } ?: "Open Crabigator on a desktop to start a session.", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(8.dp))
     }

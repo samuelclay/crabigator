@@ -35,6 +35,8 @@ struct SessionFlow: Equatable {
 
 struct Session: Identifiable, Equatable {
     var id, title, repo, machine, state, glyph, color, background, recap, platform, branch, cwd: String
+    var deviceID, projectFolder: String
+    var computerKey: String { deviceID.isEmpty ? machine : deviceID }
     var active: Bool
     var startedAt, endedAt, lastSeenAt, promptAt, completionAt, recapAt: Int
     var workSeconds, thinkingSeconds, tools, compactions: Int?
@@ -58,6 +60,8 @@ struct Session: Identifiable, Equatable {
         let mark = j.object("session_mark")
         glyph = mark.text("glyph", "◈"); color = mark.text("fg_hex", "#FFAA77"); background = mark.text("bg_hex", "#352B25")
         recap = recapHeadline(j.object("recap").text("headline")); recapAt = j.object("recap").int("generated_at") / 1000; platform = j.text("platform"); branch = j.text("branch"); cwd = j.text("cwd")
+        deviceID = j.text("device_id")
+        projectFolder = j.text("project_folder", cwd)
         startedAt = j.int("started_at"); endedAt = j.int("ended_at"); lastSeenAt = j.int("last_seen_at")
         promptAt = j.int("prompts_changed_at"); completionAt = j.int("completions_changed_at")
         let stats = j.object("stats")

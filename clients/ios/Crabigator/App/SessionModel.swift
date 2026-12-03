@@ -185,6 +185,7 @@ import OSLog
 @MainActor final class SessionModel: ObservableObject {
     struct SessionLaunch {
         var computer = ""
+        var computerName = ""
         var path = ""
         var platform = "codex"
         var busy = false
@@ -195,7 +196,7 @@ import OSLog
 
     func startSession(on source: Session, path: String, platform: String) {
         guard !sessionLaunch.busy else { return }
-        sessionLaunch = SessionLaunch(computer: source.machine, path: path, platform: platform, busy: true)
+        sessionLaunch = SessionLaunch(computer: source.computerKey, computerName: source.machine, path: path, platform: platform, busy: true)
         Task {
             do {
                 _ = try await api.call("/api/sessions/\(source.id)/spawn", body: ["cwd": path, "platform": platform])
