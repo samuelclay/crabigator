@@ -124,6 +124,7 @@ impl ScreenRow {
         let label = self.label.trim_end_matches('.').trim();
         label == "Write-in"
             || label == TYPE_SOMETHING
+            || label == "Type your own answer"
             || label.eq_ignore_ascii_case(TYPE_YOUR_ANSWER)
             || CODEX_PLACEHOLDERS.contains(&label)
     }
@@ -224,6 +225,11 @@ fn parse_antigravity(screen: &str) -> Option<QuestionScreen> {
             (Some(true), s)
         } else if let Some(s) = label.strip_prefix("[ ] ") {
             (Some(false), s)
+        } else if let Some(s) = label
+            .strip_prefix("✓ ")
+            .or_else(|| label.strip_prefix("✔ "))
+        {
+            (Some(true), s)
         } else {
             (None, label)
         };
@@ -262,6 +268,7 @@ impl QuestionScreen {
     /// AskUserQuestion dialog is visible.
     pub fn parse(screen_content: &str) -> Option<Self> {
         parse_claude(screen_content)
+            .or_else(|| parse_opencode(screen_content))
             .or_else(|| parse_grok(screen_content))
             .or_else(|| parse_codex(screen_content))
             .or_else(|| parse_antigravity(screen_content))
@@ -296,6 +303,8 @@ impl QuestionScreen {
 pub enum CodexQuestionView {
     /// `request_user_input`'s page, headed "Question 1/2 (2 unanswered)".
     Sync,
+    /// `request_user_input`'s confirmation when submitting with skipped questions.
+    Confirm,
     /// `request_user_input_async`'s view, opened from the composer with ⇧←.
     Async,
 }
@@ -309,11 +318,48 @@ pub fn codex_question_view(screen_content: &str) -> Option<CodexQuestionView> {
     codex_view_footer(&lines).map(|(view, _)| view)
 }
 
+/// How many questions Codex's sync view still reports as unanswered.
+pub fn codex_sync_unanswered(screen_content: &str) -> Option<usize> {
+    let stripped = strip_ansi_codes(screen_content);
+    let lines: Vec<&str> = stripped.lines().collect();
+    let (CodexQuestionView::Sync, footer) = codex_view_footer(&lines)? else {
+        return None;
+    };
+    let header = lines[..footer]
+        .iter()
+        .rposition(|line| codex_sync_page(line).is_some())?;
+    Some(codex_unanswered_count(lines[header]).unwrap_or(0))
+}
+
+/// Whether Codex's sync view currently has its notes editor open.
+pub fn codex_sync_notes_open(screen_content: &str) -> bool {
+    let stripped = strip_ansi_codes(screen_content);
+    let lines: Vec<&str> = stripped.lines().collect();
+    let Some((CodexQuestionView::Sync, footer)) = codex_view_footer(&lines) else {
+        return false;
+    };
+    lines[footer].trim().contains("tab or esc to clear notes")
+}
+
+fn codex_unanswered_count(line: &str) -> Option<usize> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\((\d+) unanswered\)").unwrap());
+    re.captures(line.trim())?[1].parse().ok()
+}
+
 fn codex_view_footer(lines: &[&str]) -> Option<(CodexQuestionView, usize)> {
     let footer = lines.iter().rposition(|line| !line.trim().is_empty())?;
     let text = lines[footer].trim();
     if text.starts_with("enter submit") {
         return Some((CodexQuestionView::Async, footer));
+    }
+    if text == "Press enter to confirm or esc to go back" {
+        let has_confirm = lines[..footer]
+            .iter()
+            .rev()
+            .take(15)
+            .any(|line| line.trim() == "Submit with unanswered questions?");
+        return has_confirm.then_some((CodexQuestionView::Confirm, footer));
     }
     if !text.contains("enter to submit answer") && !text.contains("enter to submit all") {
         return None;
@@ -378,8 +424,27 @@ fn parse_codex(screen_content: &str) -> Option<QuestionScreen> {
     let (view, footer) = codex_view_footer(&lines)?;
     match view {
         CodexQuestionView::Sync => parse_codex_sync(&lines[..footer]),
+        CodexQuestionView::Confirm => parse_codex_confirm(&lines[..footer]),
         CodexQuestionView::Async => parse_codex_async(&lines[..footer]),
     }
+}
+
+/// The confirmation screen Codex shows when submitting with unanswered questions.
+fn parse_codex_confirm(lines: &[&str]) -> Option<QuestionScreen> {
+    let heading = lines
+        .iter()
+        .rposition(|line| line.trim() == "Submit with unanswered questions?")?;
+    let summary = lines[heading + 1..]
+        .iter()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !l.starts_with('›') && !l.starts_with("1."))
+        .unwrap_or("Some questions are unanswered");
+    Some(QuestionScreen::Review {
+        answers: vec![ReviewAnswer {
+            question: "Submit with unanswered questions?".to_string(),
+            answer: summary.to_string(),
+        }],
+    })
 }
 
 /// The sync page: header, question, then rows. A notes line (`› text`
@@ -671,6 +736,16 @@ fn parse_review_answers(body: &[&str]) -> Vec<ReviewAnswer> {
     answers
 }
 
+/// Strip a trailing checkmark (` ✔` or ` ✓`) Claude or opencode appends
+/// to the chosen option on a single-select question page.
+fn strip_trailing_check(s: &str) -> Option<&str> {
+    let rest = s.strip_suffix(['✔', '✓'])?;
+    if rest.is_empty() || !rest.ends_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim_end())
+}
+
 fn parse_page(body: &[&str], page_index: Option<usize>) -> Option<QuestionScreen> {
     // Preview pages put a bordered drawing beside the choices, with notes
     // below it. Only the left column belongs to the question's numbered rows.
@@ -714,10 +789,18 @@ fn parse_page(body: &[&str], page_index: Option<usize>) -> Option<QuestionScreen
             let Ok(number) = caps[2].parse::<u32>() else {
                 continue;
             };
+            let raw_label = caps[4].trim();
+            let (checked, label) = match caps.get(3) {
+                Some(m) => (Some(m.as_str() != " "), raw_label.to_string()),
+                None => match strip_trailing_check(raw_label) {
+                    Some(clean) => (Some(true), clean.to_string()),
+                    None => (None, raw_label.to_string()),
+                },
+            };
             rows.push(ScreenRow {
                 number,
-                checked: caps.get(3).map(|m| m.as_str() != " "),
-                label: caps[4].trim().to_string(),
+                checked,
+                label,
                 cursor: caps.get(1).is_some(),
             });
             below_row.clear();
@@ -744,6 +827,12 @@ fn parse_page(body: &[&str], page_index: Option<usize>) -> Option<QuestionScreen
         for line in below_row {
             last.label.push(' ');
             last.label.push_str(line);
+        }
+        if last.checked.is_none() {
+            if let Some(clean) = strip_trailing_check(&last.label) {
+                last.checked = Some(true);
+                last.label = clean.to_string();
+            }
         }
     }
 
@@ -844,6 +933,7 @@ fn parse_grok(screen_content: &str) -> Option<QuestionScreen> {
         .find_map(|(i, text)| grok_footer_page(text).map(|page| (i, page)))?;
 
     let mut rows = Vec::new();
+    let mut row_bgs: Vec<Option<String>> = Vec::new();
     let mut idx = 0;
     for i in (0..footer_idx).rev() {
         idx = i;
@@ -855,6 +945,8 @@ fn parse_grok(screen_content: &str) -> Option<QuestionScreen> {
             continue;
         }
         if let Some(row) = parse_grok_option(text, lines[i].contains("\x1b[7m")) {
+            let token = text.split_whitespace().next().unwrap_or("");
+            row_bgs.push(row_highlight_bg(lines[i], token));
             rows.push(row);
             continue;
         }
@@ -863,8 +955,14 @@ fn parse_grok(screen_content: &str) -> Option<QuestionScreen> {
         }
     }
     rows.reverse();
+    row_bgs.reverse();
     if rows.is_empty() {
         return None;
+    }
+    if !rows.iter().any(|r| r.cursor) {
+        if let Some(unique) = unique_bg_index(&row_bgs) {
+            rows[unique].cursor = true;
+        }
     }
 
     let mut question_parts = Vec::new();
@@ -908,6 +1006,381 @@ fn parse_grok(screen_content: &str) -> Option<QuestionScreen> {
         submit_row: None,
         page_index: Some(page_index),
     })
+}
+
+/// Extract the active SGR background color string (`48;2;...`, `48;5;...`,
+/// `40`..`47`, `100`..`107`, or `None`) at the first occurrence of `token`
+/// after an optional `┃` border on `raw_line`.
+fn row_highlight_bg(raw_line: &str, token: &str) -> Option<String> {
+    if token.is_empty() {
+        return None;
+    }
+    let bgs = token_backgrounds(raw_line, true);
+    bgs.into_iter()
+        .find(|(word, _)| word == token || word.starts_with(token))
+        .and_then(|(_, bg)| bg)
+}
+
+/// Walk `raw_line` tracking the active SGR background color, returning
+/// `(visible_word, bg)` for each whitespace-delimited token (after `┃` when
+/// `after_bar` is true).
+fn token_backgrounds(raw_line: &str, after_bar: bool) -> Vec<(String, Option<String>)> {
+    static CSI: OnceLock<Regex> = OnceLock::new();
+    let csi = CSI.get_or_init(|| Regex::new(r"\x1b\[([0-9;:?]*)([A-Za-z])").unwrap());
+    let mut bg: Option<String> = None;
+    let mut seen_bar = !after_bar;
+    let mut out = Vec::new();
+    let mut cur_word = String::new();
+    let mut cur_bg: Option<String> = None;
+
+    let mut push_chunk = |text: &str, current_bg: &Option<String>| {
+        for ch in text.chars() {
+            if !seen_bar {
+                if ch == '┃' {
+                    seen_bar = true;
+                }
+                continue;
+            }
+            if ch.is_whitespace() {
+                if !cur_word.is_empty() {
+                    out.push((std::mem::take(&mut cur_word), cur_bg.take()));
+                }
+            } else {
+                if cur_word.is_empty() {
+                    cur_bg = current_bg.clone();
+                }
+                cur_word.push(ch);
+            }
+        }
+    };
+
+    let mut start = 0;
+    for caps in csi.captures_iter(raw_line) {
+        let m = caps.get(0).unwrap();
+        push_chunk(&raw_line[start..m.start()], &bg);
+        start = m.end();
+        if &caps[2] == "m" {
+            update_bg_sgr(&caps[1], &mut bg);
+        }
+    }
+    push_chunk(&raw_line[start..], &bg);
+    if !cur_word.is_empty() {
+        out.push((cur_word, cur_bg));
+    }
+    out
+}
+
+fn update_bg_sgr(params: &str, bg: &mut Option<String>) {
+    let mut parts = params.split(';');
+    while let Some(param) = parts.next() {
+        let code: u16 = param.split(':').next().unwrap_or("").parse().unwrap_or(0);
+        match code {
+            0 | 49 => *bg = None,
+            40..=47 | 100..=107 => *bg = Some(code.to_string()),
+            38 | 58 => {
+                if !param.contains(':') {
+                    match parts.next() {
+                        Some("5") => {
+                            parts.next();
+                        }
+                        Some("2") => {
+                            parts.nth(2);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            48 => {
+                if param.contains(':') {
+                    *bg = Some(param.to_string());
+                } else {
+                    match parts.next() {
+                        Some("5") => {
+                            if let Some(n) = parts.next() {
+                                *bg = Some(format!("48;5;{n}"));
+                            }
+                        }
+                        Some("2") => {
+                            if let (Some(r), Some(g), Some(b)) =
+                                (parts.next(), parts.next(), parts.next())
+                            {
+                                *bg = Some(format!("48;2;{r};{g};{b}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Split a tab strip line after `┃` into tab entries separated by 2+ spaces,
+/// recording the SGR background color active at each tab's first visible char.
+fn tab_backgrounds(raw_line: &str) -> Vec<(String, Option<String>)> {
+    static CSI: OnceLock<Regex> = OnceLock::new();
+    let csi = CSI.get_or_init(|| Regex::new(r"\x1b\[([0-9;:?]*)([A-Za-z])").unwrap());
+    let mut bg: Option<String> = None;
+    let mut seen_bar = false;
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_bg: Option<String> = None;
+    let mut spaces = 0usize;
+
+    let mut push_chunk = |text: &str, current_bg: &Option<String>| {
+        for ch in text.chars() {
+            if !seen_bar {
+                if ch == '┃' {
+                    seen_bar = true;
+                }
+                continue;
+            }
+            if ch.is_whitespace() {
+                if !cur.is_empty() {
+                    spaces += 1;
+                    if spaces >= 2 {
+                        out.push((std::mem::take(&mut cur), cur_bg.take()));
+                        spaces = 0;
+                    }
+                }
+            } else {
+                if cur.is_empty() {
+                    cur_bg = current_bg.clone();
+                } else if spaces == 1 {
+                    cur.push(' ');
+                }
+                spaces = 0;
+                cur.push(ch);
+            }
+        }
+    };
+
+    let mut start = 0;
+    for caps in csi.captures_iter(raw_line) {
+        let m = caps.get(0).unwrap();
+        push_chunk(&raw_line[start..m.start()], &bg);
+        start = m.end();
+        if &caps[2] == "m" {
+            update_bg_sgr(&caps[1], &mut bg);
+        }
+    }
+    push_chunk(&raw_line[start..], &bg);
+    if !cur.is_empty() {
+        out.push((cur, cur_bg));
+    }
+    out
+}
+/// If exactly one entry has a background color distinct from all other entries,
+/// return its index.
+fn unique_bg_index(bgs: &[Option<String>]) -> Option<usize> {
+    if bgs.len() < 2 {
+        return None;
+    }
+    let mut unique = bgs
+        .iter()
+        .enumerate()
+        .filter(|(i, bg)| bg.is_some() && bgs.iter().enumerate().all(|(j, other)| *i == j || other != *bg));
+    let (idx, _) = unique.next()?;
+    unique.next().is_none().then_some(idx)
+}
+
+fn is_opencode_footer(text: &str) -> bool {
+    text.ends_with("esc dismiss")
+        && (text.contains("enter confirm")
+            || text.contains("enter toggle")
+            || text.contains("enter submit"))
+}
+
+/// Parse opencode's native `question` card:
+///
+/// ```text
+///   ┃   Crust   Toppings   Size   Confirm
+///   ┃
+///   ┃  Which crust?
+///   ┃
+///   ┃  1. Thin
+///   ┃     Thin crust
+///   ┃  2. Thick ✓
+///   ┃     Thick crust
+///   ┃  4. Type your own answer
+///   ┃
+///   ┃  ⇆ tab  ↑↓ select  enter confirm  esc dismiss
+/// ```
+fn parse_opencode(screen_content: &str) -> Option<QuestionScreen> {
+    let lines: Vec<&str> = screen_content.lines().collect();
+    let texts: Vec<String> = lines.iter().copied().map(card_text).collect();
+
+    let footer_idx = texts
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, text)| {
+            (lines[i].contains('┃') && is_opencode_footer(text)).then_some(i)
+        })?;
+    // Ignore stale cards in scrollback: at most one status/chrome line follows.
+    if texts[footer_idx + 1..]
+        .iter()
+        .filter(|t| !t.is_empty())
+        .count()
+        > 1
+    {
+        return None;
+    }
+
+    // Walk up while lines stay inside the `┃` card.
+    let mut start_idx = footer_idx;
+    while start_idx > 0 && lines[start_idx - 1].contains('┃') {
+        start_idx -= 1;
+    }
+    let card_lines = &lines[start_idx..footer_idx];
+    let card_texts = &texts[start_idx..footer_idx];
+
+    if card_texts.iter().any(|t| t == "Review") && texts[footer_idx].contains("enter submit") {
+        let review_idx = card_texts.iter().position(|t| t == "Review")?;
+        let answers = card_texts[review_idx + 1..]
+            .iter()
+            .filter_map(|line| {
+                let (q, a) = line.split_once(": ")?;
+                Some(ReviewAnswer {
+                    question: q.trim().to_string(),
+                    answer: a.trim().to_string(),
+                })
+            })
+            .collect();
+        return Some(QuestionScreen::Review { answers });
+    }
+
+    // Parse numbered rows (`1. Thin`, `2. Thick ✓`, `1. [✓] Cheese`) and keep
+    // the raw line for cursor-highlight detection plus any line immediately below
+    // the free-text row (which holds a saved or in-progress custom answer).
+    let mut rows: Vec<ScreenRow> = Vec::new();
+    let mut row_bgs: Vec<Option<String>> = Vec::new();
+    let mut first_row_idx: Option<usize> = None;
+    let mut below_last_row: Vec<&str> = Vec::new();
+
+    for (i, text) in card_texts.iter().enumerate() {
+        if let Some(caps) = row_regex().captures(text) {
+            if let Ok(number) = caps[2].parse::<u32>() {
+                if first_row_idx.is_none() {
+                    first_row_idx = Some(i);
+                }
+                let raw_label = caps[4].trim();
+                let (checked, label) = match caps.get(3) {
+                    Some(m) => (Some(m.as_str() != " "), raw_label.to_string()),
+                    None => match strip_trailing_check(raw_label) {
+                        Some(clean) => (Some(true), clean.to_string()),
+                        None => (None, raw_label.to_string()),
+                    },
+                };
+                let token = format!("{number}.");
+                row_bgs.push(row_highlight_bg(card_lines[i], &token));
+                rows.push(ScreenRow {
+                    number,
+                    checked,
+                    label,
+                    cursor: false,
+                });
+                below_last_row.clear();
+                continue;
+            }
+        }
+        if !rows.is_empty() && !text.is_empty() {
+            below_last_row.push(text.as_str());
+        }
+    }
+    let first_row_idx = first_row_idx?;
+    if rows.is_empty() {
+        return None;
+    }
+    if let Some(unique) = unique_bg_index(&row_bgs) {
+        rows[unique].cursor = true;
+    }
+
+    // When opencode holds a saved custom answer, the last row reads
+    // `4. Type your own answer ✓` and the line beneath it holds the typed text.
+    if let Some(last) = rows.last_mut() {
+        if last.is_placeholder() && !below_last_row.is_empty() {
+            let typed = below_last_row.join(" ");
+            if !typed.eq_ignore_ascii_case("Type your own answer") {
+                last.label = typed;
+            }
+        }
+    }
+
+    // Check for a tab strip above the question (e.g. `Crust   Toppings   Size   Confirm`).
+    let mut page_index = None;
+    let mut q_start = 0;
+    if let Some(first_non_empty) = card_texts[..first_row_idx]
+        .iter()
+        .position(|t| !t.is_empty())
+    {
+        let tabs = tab_backgrounds(card_lines[first_non_empty]);
+        let tab_bgs: Vec<Option<String>> = tabs.iter().map(|(_, bg)| bg.clone()).collect();
+        if let Some(active_tab) = unique_bg_index(&tab_bgs) {
+            page_index = Some(active_tab);
+            q_start = first_non_empty + 1;
+        } else if card_texts[first_non_empty].ends_with("Confirm")
+            && card_texts[first_non_empty + 1..first_row_idx]
+                .iter()
+                .any(|t| !t.is_empty())
+        {
+            q_start = first_non_empty + 1;
+        }
+    }
+
+    let question = card_texts[q_start..first_row_idx]
+        .iter()
+        .filter(|t| !t.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let question = question
+        .strip_suffix(" (select all that apply)")
+        .unwrap_or(&question)
+        .to_string();
+
+    Some(QuestionScreen::Page {
+        question,
+        rows,
+        submit_row: None,
+        page_index,
+    })
+}
+
+/// Whether opencode's custom-answer text editor is currently open under the
+/// `"Type your own answer"` row.
+pub fn opencode_question_write_in(screen_content: &str) -> bool {
+    let lines: Vec<&str> = screen_content.lines().collect();
+    let texts: Vec<String> = lines.iter().copied().map(card_text).collect();
+    let Some(footer_idx) = texts
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, text)| (lines[i].contains('┃') && is_opencode_footer(text)).then_some(i))
+    else {
+        return false;
+    };
+    let mut start_idx = footer_idx;
+    while start_idx > 0 && lines[start_idx - 1].contains('┃') {
+        start_idx -= 1;
+    }
+    let card_texts = &texts[start_idx..footer_idx];
+    let Some(type_idx) = card_texts
+        .iter()
+        .rposition(|t| t.contains("Type your own answer"))
+    else {
+        return false;
+    };
+    let rest: Vec<&str> = card_texts[type_idx + 1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !t.is_empty())
+        .collect();
+    // An open blank editor repeats "Type your own answer" on the line below,
+    // or shows a live caret / non-checked text input when the row isn't confirmed.
+    rest.first()
+        .is_some_and(|line| *line == "Type your own answer")
 }
 
 #[cfg(test)]
@@ -1653,5 +2126,190 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         assert_eq!(rows[3].checked, Some(true));
         assert!(rows[3].cursor);
         assert!(!rows[3].is_placeholder());
+    }
+
+    #[test]
+    fn parses_claude_selected_single_choice_and_custom_answer() {
+        let selected = "\
+←  ☒ Crust  ☐ Toppings  ☐ Size  ✔ Submit  →
+Which crust?
+  1. Thin
+     Thin crust
+❯ 2. Thick ✔
+     Thick crust
+  3. Stuffed
+     Stuffed crust
+  4. Type something.
+────────────────────────────────────────
+  5. Chat about this
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel
+";
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(selected).unwrap() else {
+            panic!("expected page");
+        };
+        assert_eq!(rows[1].label, "Thick");
+        assert_eq!(rows[1].checked, Some(true));
+        assert!(rows[1].cursor);
+        assert_eq!(rows[0].checked, None);
+
+        let custom = selected
+            .replace("❯ 2. Thick ✔", "  2. Thick")
+            .replace("  1. Thin", "❯ 1. Thin")
+            .replace("  4. Type something.", "  4. Sourdough ✔");
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(&custom).unwrap() else {
+            panic!("expected page");
+        };
+        assert_eq!(rows[3].label, "Sourdough");
+        assert_eq!(rows[3].checked, Some(true));
+        assert!(!rows[3].is_placeholder());
+    }
+
+    #[test]
+    fn parses_antigravity_selected_single_choice_and_write_in() {
+        let screen = "\
+Question 1/3: Which crust?
+  1. Thin
+> 2. ✓ Thick
+  3. Stuffed
+  4. Write-in...
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+esc to cancel
+";
+        let QuestionScreen::Page {
+            rows, page_index, ..
+        } = QuestionScreen::parse(screen).unwrap()
+        else {
+            panic!("expected page");
+        };
+        assert_eq!(page_index, Some(0));
+        assert_eq!(rows[1].label, "Thick");
+        assert_eq!(rows[1].checked, Some(true));
+        assert!(rows[1].cursor);
+
+        let write_in = screen
+            .replace("> 2. ✓ Thick", "  2. Thick")
+            .replace("  4. Write-in...", "> 4. ✓ Sourdough");
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(&write_in).unwrap() else {
+            panic!("expected page");
+        };
+        assert_eq!(rows[3].label, "Sourdough");
+        assert_eq!(rows[3].checked, Some(true));
+        assert!(!rows[3].is_placeholder());
+    }
+
+    #[test]
+    fn parses_grok_rgb_background_cursor() {
+        let screen = "\
+  \x1b[48;2;36;36;36m┃  Which crust?\x1b[48;2;20;20;20m
+  \x1b[48;2;36;36;36m┃  \x1b[38;2;200;200;200m1 (○) Thin    Thin crust\x1b[48;2;20;20;20m
+  \x1b[48;2;36;36;36m┃  \x1b[48;2;54;54;54m2 (●) Thick   Thick crust\x1b[48;2;20;20;20m
+  \x1b[48;2;36;36;36m┃  \x1b[38;2;200;200;200mz (○) Type your answer here\x1b[48;2;20;20;20m
+  \x1b[48;2;36;36;36m┃  [1/3] ↑/↓ navigate · ←/→ question · y copy    Enter:select\x1b[48;2;20;20;20m
+";
+        let (_, rows, page_index) = grok_page(screen);
+        assert_eq!(page_index, Some(0));
+        assert!(rows[1].cursor);
+        assert!(!rows[0].cursor);
+        assert_eq!(rows[1].checked, Some(true));
+    }
+
+    #[test]
+    fn parses_opencode_single_multi_custom_and_confirm() {
+        let single = "\
+  \x1b[48;2;20;20;20m┃  \x1b[48;2;157;124;216m \x1b[38;2;10;10;10mMain Crust \x1b[48;2;20;20;20m  Toppings   Size   Confirm
+  \x1b[48;2;20;20;20m┃
+  \x1b[48;2;20;20;20m┃  Which crust?
+  \x1b[48;2;20;20;20m┃
+  \x1b[48;2;20;20;20m┃  \x1b[48;2;30;30;30m1. Thin\x1b[48;2;20;20;20m
+  \x1b[48;2;20;20;20m┃     Thin crust
+  \x1b[48;2;20;20;20m┃  2. Thick ✓
+  \x1b[48;2;20;20;20m┃     Thick crust
+  \x1b[48;2;20;20;20m┃  3. Type your own answer
+  \x1b[48;2;20;20;20m┃
+  \x1b[48;2;20;20;20m┃  ⇆ tab  ↑↓ select  enter confirm  esc dismiss
+";
+        let QuestionScreen::Page {
+            question,
+            rows,
+            page_index,
+            ..
+        } = QuestionScreen::parse(single).unwrap()
+        else {
+            panic!("expected opencode page");
+        };
+        assert_eq!(question, "Which crust?");
+        assert_eq!(page_index, Some(0));
+        assert!(rows[0].cursor && !rows[1].cursor);
+        assert_eq!(rows[1].label, "Thick");
+        assert_eq!(rows[1].checked, Some(true));
+        assert!(rows[2].is_placeholder());
+
+        let custom = single
+            .replace("2. Thick ✓", "2. Thick")
+            .replace("3. Type your own answer", "3. Type your own answer ✓\n  \x1b[48;2;20;20;20m┃     Giant");
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(&custom).unwrap() else {
+            panic!("expected opencode custom page");
+        };
+        assert_eq!(rows[2].label, "Giant");
+        assert_eq!(rows[2].checked, Some(true));
+        assert!(!rows[2].is_placeholder());
+
+        let multi = "\
+  \x1b[48;2;20;20;20m┃   Crust  \x1b[48;2;157;124;216m Toppings \x1b[48;2;20;20;20m  Size   Confirm
+  \x1b[48;2;20;20;20m┃  Which toppings? (select all that apply)
+  \x1b[48;2;20;20;20m┃  \x1b[48;2;30;30;30m1. [✓] Cheese\x1b[48;2;20;20;20m
+  \x1b[48;2;20;20;20m┃  2. [ ] Pepperoni
+  \x1b[48;2;20;20;20m┃  ⇆ tab  ↑↓ select  enter toggle  esc dismiss
+";
+        let QuestionScreen::Page {
+            question,
+            rows,
+            page_index,
+            ..
+        } = QuestionScreen::parse(multi).unwrap()
+        else {
+            panic!("expected opencode multi page");
+        };
+        assert_eq!(question, "Which toppings?");
+        assert_eq!(page_index, Some(1));
+        assert_eq!(rows[0].checked, Some(true));
+        assert_eq!(rows[1].checked, Some(false));
+
+        let confirm = "\
+  ┃   Crust   Toppings   Size   Confirm
+  ┃  Review
+  ┃  Crust: Thick
+  ┃  Toppings: Cheese
+  ┃  Size: (not answered)
+  ┃  ⇆ tab  enter submit  esc dismiss
+";
+        let QuestionScreen::Review { answers } = QuestionScreen::parse(confirm).unwrap() else {
+            panic!("expected opencode review page");
+        };
+        assert_eq!(answers.len(), 3);
+        assert_eq!(answers[0].question, "Crust");
+        assert_eq!(answers[0].answer, "Thick");
+        assert_eq!(answers[2].answer, "(not answered)");
+    }
+
+    #[test]
+    fn parses_codex_unanswered_count_and_confirm_screen() {
+        assert_eq!(codex_sync_unanswered(CODEX_SYNC_LAST), Some(1));
+        assert!(codex_sync_notes_open(CODEX_SYNC_NOTES));
+        assert!(!codex_sync_notes_open(CODEX_SYNC_LAST));
+
+        let confirm = "\
+  Submit with unanswered questions?
+  1 unanswered question
+  › 1. Proceed  Submit with 1 unanswered question
+    2. Go back  Return to the first unanswered question
+  Press enter to confirm or esc to go back
+";
+        assert_eq!(codex_question_view(confirm), Some(CodexQuestionView::Confirm));
+        let QuestionScreen::Review { answers } = QuestionScreen::parse(confirm).unwrap() else {
+            panic!("expected codex confirm review");
+        };
+        assert_eq!(answers[0].question, "Submit with unanswered questions?");
+        assert_eq!(answers[0].answer, "1 unanswered question");
     }
 }

@@ -171,6 +171,49 @@ fn codex_waiting_question_steps(steps: Vec<KeyStep>) -> Vec<KeyStep> {
         .collect()
 }
 
+/// Name the terminal question UI currently on screen so remote clients know
+/// which keys select options, navigate back/forth, and confirm review pages.
+fn question_ui_for_screen(platform: PlatformKind, screen: &str) -> Option<&'static str> {
+    match platform {
+        PlatformKind::Grok => Some("grok_card"),
+        PlatformKind::Opencode => Some(
+            if crate::parsers::question_prompt::opencode_question_write_in(screen) {
+                "opencode_write_in"
+            } else {
+                "opencode"
+            },
+        ),
+        PlatformKind::Antigravity => {
+            let stripped = crate::parsers::strip_ansi_for_debug(screen);
+            Some(
+                if stripped
+                    .lines()
+                    .rev()
+                    .take(3)
+                    .any(|l| l.contains("enter Submit · esc Back"))
+                {
+                    "antigravity_write_in"
+                } else {
+                    "antigravity"
+                },
+            )
+        }
+        PlatformKind::Codex => match crate::parsers::question_prompt::codex_question_view(screen) {
+            Some(crate::parsers::CodexQuestionView::Confirm) => Some("codex_confirm"),
+            Some(crate::parsers::CodexQuestionView::Sync) => Some(
+                if crate::parsers::question_prompt::codex_sync_notes_open(screen) {
+                    "codex_sync_notes"
+                } else {
+                    "codex_sync"
+                },
+            ),
+            Some(crate::parsers::CodexQuestionView::Async) => Some("codex_async"),
+            None => None,
+        },
+        PlatformKind::Claude => None,
+    }
+}
+
 /// Result from background git refresh
 struct GitRefreshResult {
     cwd: PathBuf,
@@ -315,8 +358,14 @@ pub struct App {
     /// The AskUserQuestion page last sent to the cloud, so page changes,
     /// checkbox toggles and the review page reach the dashboard once each
     last_question_screen: Option<crate::parsers::QuestionScreen>,
+    /// The question UI variant last sent to the cloud (detects write-in / notes toggles)
+    last_question_ui: Option<&'static str>,
+    /// Last observed Codex sync unanswered count, so count changes always republish
+    last_codex_unanswered: Option<usize>,
     /// Ticks on rows of Claude's question page that are above the screen.
     hidden_ticks: crate::cloud::HiddenTicks,
+    /// Tracks answered pages in Codex's synchronous question dialog.
+    codex_sync_answers: crate::cloud::CodexSyncAnswers,
     /// The Codex question menu on screen at the last capture. Remote
     /// answers open waiting async questions first, and ctrl+] reaches
     /// Codex's "skip" while its async questions are open.
@@ -591,7 +640,10 @@ impl App {
             last_exit_plan_option_count: 0,
             last_exit_plan_retry_count: 0,
             last_question_screen: None,
+            last_question_ui: None,
+            last_codex_unanswered: None,
             hidden_ticks: Default::default(),
+            codex_sync_answers: Default::default(),
             codex_question_prompt: None,
             pairing_state,
             recap_manager,
@@ -2323,11 +2375,17 @@ impl App {
                 .session_stats
                 .set_screen_question(screen_question, screen_active_prompt);
 
-            // Claude's AskUserQuestion dialog, Grok's question card and Codex's
-            // question views turn pages and move the cursor without a log
-            // event, so mirror the page on screen to the dashboard as it changes.
+            // Claude's AskUserQuestion dialog, opencode's question card, Grok's
+            // question card, Antigravity's question dialog, and Codex's question
+            // views turn pages and move the cursor without a log event, so mirror
+            // the page on screen to the dashboard as it changes.
             let question_screen_changed = self.question_screen_open()
-                && crate::parsers::QuestionScreen::parse(&screen) != self.last_question_screen;
+                && (crate::parsers::QuestionScreen::parse(&screen) != self.last_question_screen
+                    || question_ui_for_screen(self.platform.kind(), &screen)
+                        != self.last_question_ui
+                    || (self.platform.kind() == PlatformKind::Codex
+                        && crate::parsers::question_prompt::codex_sync_unanswered(&screen)
+                            != self.last_codex_unanswered));
 
             let new_effective_state = self.session_stats.effective_state();
             let new_active_prompt = self.session_stats.active_prompt().cloned();
@@ -2923,8 +2981,16 @@ impl App {
 
         forward_key_to_pty(key, &mut self.platform_pty, self.kitty_keyboard.active())?;
         if let (KeyCode::Char(digit @ '1'..='9'), true) = (key.code, key.modifiers.is_empty()) {
+            self.codex_sync_answers.key(&[digit as u8]);
             if self.hidden_ticks.key(&[digit as u8]) {
                 self.send_cloud_prompt_event();
+            }
+        } else if key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Enter => self.codex_sync_answers.key(b"\r"),
+                KeyCode::Left => self.codex_sync_answers.key(b"\x1b[D"),
+                KeyCode::Right => self.codex_sync_answers.key(b"\x1b[C"),
+                _ => {}
             }
         }
         Ok(())
@@ -3359,12 +3425,14 @@ impl App {
     }
 
     /// Whether the assistant is showing a question dialog we can read from
-    /// the screen (Claude's AskUserQuestion pages, Grok's question card, or
-    /// Codex's question views).
+    /// the screen (Claude's AskUserQuestion pages, opencode's question card,
+    /// Grok's question card, Antigravity's question dialog, or Codex's
+    /// question views).
     fn question_screen_open(&self) -> bool {
         matches!(
             self.platform.kind(),
             crate::platforms::PlatformKind::Claude
+                | crate::platforms::PlatformKind::Opencode
                 | crate::platforms::PlatformKind::Grok
                 | crate::platforms::PlatformKind::Antigravity
                 | crate::platforms::PlatformKind::Codex
@@ -3459,12 +3527,14 @@ impl App {
         // Read the question page from the screen so the dashboard can
         // mirror it. Read the terminal directly: with --no-capture the
         // capture manager returns nothing.
-        let mut question_screen = if self.question_screen_open() {
-            let screen = screen_to_string(self.platform_pty.screen());
-            crate::parsers::QuestionScreen::parse(&screen)
+        let raw_question_screen = if self.question_screen_open() {
+            Some(screen_to_string(self.platform_pty.screen()))
         } else {
             None
         };
+        let mut question_screen = raw_question_screen
+            .as_deref()
+            .and_then(crate::parsers::QuestionScreen::parse);
         self.last_question_screen = question_screen.clone();
 
         // Claude never redraws a row above the screen, so add the ticks we
@@ -3483,14 +3553,32 @@ impl App {
             self.hidden_ticks.fill(screen);
         }
 
-        let question_ui = match self.platform.kind() {
-            PlatformKind::Grok => Some("grok_card"),
-            PlatformKind::Antigravity => {
-                let screen = crate::parsers::strip_ansi_for_debug(&screen_to_string(self.platform_pty.screen()));
-                Some(if screen.lines().rev().take(3).any(|l| l.contains("enter Submit · esc Back")) { "antigravity_write_in" } else { "antigravity" })
+        let codex_questions = match active_prompt.as_ref() {
+            Some(crate::platforms::ActivePrompt::Question { questions })
+                if self.platform.kind() == crate::platforms::PlatformKind::Codex =>
+            {
+                questions.as_slice()
             }
-            _ => None,
+            _ => &[],
         };
+        let codex_unanswered = if self.platform.kind() == PlatformKind::Codex {
+            raw_question_screen
+                .as_deref()
+                .and_then(crate::parsers::question_prompt::codex_sync_unanswered)
+        } else {
+            None
+        };
+        self.last_codex_unanswered = codex_unanswered;
+        self.codex_sync_answers
+            .see(codex_questions, question_screen.as_ref(), codex_unanswered);
+        if let Some(screen) = question_screen.as_mut() {
+            self.codex_sync_answers.fill(codex_questions, screen);
+        }
+
+        let question_ui = raw_question_screen
+            .as_deref()
+            .and_then(|screen| question_ui_for_screen(self.platform.kind(), screen));
+        self.last_question_ui = question_ui;
 
         // Build and send the event
         let event = SessionEventBuilder::prompt(
@@ -3644,6 +3732,7 @@ impl App {
                     self.platform.note_user_input();
                     open_questions(&mut self.platform_pty, &mut questions_waiting)?;
                     self.platform_pty.write(&[digit])?;
+                    self.codex_sync_answers.key(&[digit]);
                     continue;
                 }
                 let bytes = encode_remote_answer(&answer, platform_kind);
@@ -3689,9 +3778,11 @@ impl App {
                                 continue;
                             };
                             self.platform_pty.write(bytes)?;
+                            self.codex_sync_answers.key(bytes);
                         }
                         crate::cloud::KeyStep::Text { text } => {
                             self.platform_pty.write(text.as_bytes())?;
+                            self.codex_sync_answers.key(text.as_bytes());
                             hidden_tick_changed |= self.hidden_ticks.key(text.as_bytes());
                         }
                         crate::cloud::KeyStep::Delay { ms } => {

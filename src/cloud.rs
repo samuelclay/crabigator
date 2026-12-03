@@ -7,6 +7,7 @@
 //! - Offline queue for when cloud is unreachable
 
 mod client;
+mod codex_answers;
 mod device;
 mod endpoints;
 mod events;
@@ -20,6 +21,7 @@ pub use client::{
     fetch_watched_prs_standalone, relay_watched_pr_stats_standalone, CloudBoard, CloudBoardSession,
     CloudClient, CloudStatus, CloudWatchedPr, PairingSnapshot, PairingStatusResponse,
 };
+pub use codex_answers::CodexSyncAnswers;
 pub use device::DeviceIdentity;
 pub use endpoints::{print_cloud_status, reset_cloud, set_cloud, CloudEndpoints};
 pub use events::{CloudEvent, FlowEvent, KeyStep, SessionEventBuilder};

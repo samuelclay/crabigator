@@ -40,7 +40,9 @@ pub fn detect_codex_question_prompt(screen_content: &str) -> Option<CodexQuestio
     }
 
     match codex_question_view(&stripped) {
-        Some(CodexQuestionView::Sync) => Some(CodexQuestionPrompt::Question),
+        Some(CodexQuestionView::Sync | CodexQuestionView::Confirm) => {
+            Some(CodexQuestionPrompt::Question)
+        }
         Some(CodexQuestionView::Async) => Some(CodexQuestionPrompt::AsyncQuestion),
         None => codex_questions_waiting(&stripped).then_some(CodexQuestionPrompt::QuestionsWaiting),
     }

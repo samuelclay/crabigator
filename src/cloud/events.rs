@@ -480,8 +480,10 @@ pub enum CloudPromptData {
         /// Index into `questions` of the page on screen
         #[serde(default, skip_serializing_if = "Option::is_none")]
         current_question: Option<usize>,
-        /// Ticked rows on a multi-select page (1-indexed; the "Type
-        /// something" row is `options.len() + 1`)
+        /// Selected rows on the current page (1-indexed; the "Type
+        /// something" / free-text row is `options.len() + 1`). Populated for
+        /// both multi-select checkboxes and previously chosen single-select
+        /// answers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         checked: Vec<u32>,
         /// Text typed into the "Type something" row
@@ -494,9 +496,10 @@ pub enum CloudPromptData {
         /// The review page: every question with the answer it will send
         #[serde(default, skip_serializing_if = "Option::is_none")]
         review: Option<Vec<QuestionReviewAnswer>>,
-        /// `"grok_card"` when Grok's native question card is on screen.
-        /// The dashboard uses Grok keys (digits, Space, ←/→) instead of
-        /// Claude's numbered rows.
+        /// Native question UI variant on screen (`"grok_card"`, `"opencode"`,
+        /// `"opencode_write_in"`, `"codex_sync"`, `"codex_sync_notes"`,
+        /// `"codex_confirm"`, `"codex_async"`, `"antigravity"`,
+        /// `"antigravity_write_in"`, or `None` for Claude's dialog).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ui: Option<String>,
     },
