@@ -1,7 +1,7 @@
 //! Session title helpers.
 //!
 //! Native OSC titles, recap-generated titles, and provider markers for
-//! Claude, Codex, opencode, and Grok.
+//! Claude, Codex, opencode, Grok, and Antigravity.
 
 use crate::platforms::PlatformKind;
 use crate::pr::SessionPr;
@@ -14,6 +14,8 @@ pub const CLAUDE_TITLE_MARKER: &str = "ᛝ  ";
 pub const OPENCODE_TITLE_MARKER: &str = "▣  ";
 /// Marker prefixed to Grok session titles.
 pub const GROK_TITLE_MARKER: &str = "↯  ";
+/// Marker prefixed to Antigravity session titles.
+pub const ANTIGRAVITY_TITLE_MARKER: &str = "⋀  ";
 
 pub(crate) const fn provider_title_marker(platform: PlatformKind) -> &'static str {
     match platform {
@@ -21,7 +23,7 @@ pub(crate) const fn provider_title_marker(platform: PlatformKind) -> &'static st
         PlatformKind::Codex => CODEX_TITLE_MARKER,
         PlatformKind::Opencode => OPENCODE_TITLE_MARKER,
         PlatformKind::Grok => GROK_TITLE_MARKER,
-        PlatformKind::Antigravity => "✧  ",
+        PlatformKind::Antigravity => ANTIGRAVITY_TITLE_MARKER,
     }
 }
 
@@ -55,10 +57,12 @@ pub(crate) fn strip_provider_title_marker(title: &str) -> &str {
         CLAUDE_TITLE_MARKER,
         OPENCODE_TITLE_MARKER,
         GROK_TITLE_MARKER,
+        ANTIGRAVITY_TITLE_MARKER,
         "⟁ ",
         "ᛝ ",
         "▣ ",
         "↯ ",
+        "⋀ ",
         "✦  ",
         "✦ ",
         "✧  ",
@@ -73,6 +77,9 @@ pub(crate) fn strip_provider_title_marker(title: &str) -> &str {
 
 /// Identify the provider encoded by a current or legacy title marker.
 pub(crate) fn marked_title_platform(title: &str) -> Option<PlatformKind> {
+    if title.starts_with('✧') {
+        return Some(PlatformKind::Antigravity);
+    }
     [
         PlatformKind::Codex,
         PlatformKind::Claude,
@@ -85,8 +92,8 @@ pub(crate) fn marked_title_platform(title: &str) -> Option<PlatformKind> {
 }
 
 /// Build a marker from the platforms that actually appear, in a stable
-/// order: Claude, Codex, Grok, opencode. One platform returns its usual
-/// marker; several concatenate the symbols and a trailing double space.
+/// order: Claude, Codex, Grok, opencode, Antigravity. One platform returns its
+/// usual marker; several concatenate the symbols and a trailing double space.
 pub(crate) fn combined_provider_title_marker(
     platforms: impl IntoIterator<Item = PlatformKind>,
 ) -> String {
@@ -308,6 +315,43 @@ mod tests {
             marked_title_platform("↯ Existing Title"),
             Some(PlatformKind::Grok)
         );
+        assert_eq!(
+            strip_provider_title_marker("⋀  Antigravity Title"),
+            "Antigravity Title"
+        );
+        assert_eq!(
+            strip_provider_title_marker("⋀ Antigravity Title"),
+            "Antigravity Title"
+        );
+        assert_eq!(
+            strip_provider_title_marker("✧  Legacy Antigravity Title"),
+            "Legacy Antigravity Title"
+        );
+        assert_eq!(
+            marked_title_platform("⋀ Existing Title"),
+            Some(PlatformKind::Antigravity)
+        );
+        assert_eq!(
+            marked_title_platform("✧ Legacy Title"),
+            Some(PlatformKind::Antigravity)
+        );
+    }
+
+    #[test]
+    fn antigravity_uses_logical_and_marker() {
+        assert_eq!(
+            display_title(
+                PlatformKind::Antigravity,
+                Some("Add Antigravity support"),
+                Some("Ignored Recap")
+            )
+            .as_deref(),
+            Some("⋀  Add Antigravity support")
+        );
+        assert_eq!(
+            display_title(PlatformKind::Antigravity, None, Some("Recap Title")).as_deref(),
+            Some("⋀  Recap Title")
+        );
     }
 
     #[test]
@@ -367,11 +411,12 @@ mod tests {
         assert_eq!(combined_provider_title_marker([PlatformKind::Grok]), "↯  ");
         assert_eq!(
             combined_provider_title_marker([
+                PlatformKind::Antigravity,
                 PlatformKind::Opencode,
                 PlatformKind::Grok,
                 PlatformKind::Claude
             ]),
-            "ᛝ↯▣  "
+            "ᛝ↯▣⋀  "
         );
     }
 

@@ -641,13 +641,13 @@ export const prBoardJs = `
             return out;
         }
 
-        // Provider markers: ᛝ Claude, ⟁ Codex, ↯ Grok, ▣ opencode.
+        // Provider markers: ᛝ Claude, ⟁ Codex, ↯ Grok, ▣ opencode, ⋀ Antigravity.
         function prbStripMarker(title) {
-            return String(title || '').replace(/^[ᛝ⟁↯✦✧▣]+\\s+/, '').trim();
+            return String(title || '').replace(/^[ᛝ⟁↯✦✧▣⋀]+\\s+/, '').trim();
         }
         function prbMarker(platform) {
             if (platform === 'codex') return '⟁ ';
-            if (platform === 'antigravity') return '✧ ';
+            if (platform === 'antigravity') return '⋀ ';
             if (platform === 'grok') return '↯ ';
             if (platform === 'opencode') return '▣ ';
             return 'ᛝ ';
@@ -658,7 +658,7 @@ export const prBoardJs = `
         }
         function prbProviderMarkers(sessions) {
             const order = ['claude', 'codex', 'grok', 'opencode', 'antigravity'];
-            const glyphs = { claude: 'ᛝ', codex: '⟁', grok: '↯', opencode: '▣', antigravity: '✧' };
+            const glyphs = { claude: 'ᛝ', codex: '⟁', grok: '↯', opencode: '▣', antigravity: '⋀' };
             const present = new Set((sessions || []).map(s => s.platform));
             let symbols = '';
             for (const platform of order) {
