@@ -67,6 +67,10 @@ import UserNotificationsUI
     func submit() {
         answer(selected.sorted().compactMap(label).joined(separator: ", "), submit: true, toggling: selected.symmetricDifference(Self.checked(prompt)).sorted())
     }
+    func navigate(_ direction: Int) {
+        guard open, direction < 0 ? PromptActions.canGoBack(prompt) : PromptActions.canGoForward(prompt) else { return }
+        answer(direction < 0 ? "Back" : PromptActions.forwardLabel(prompt), navigate: direction)
+    }
     /// An action button under the view, from notifications made by older versions.
     func respond(to response: UNNotificationResponse) {
         guard let choice = NotificationContent.choice(response.actionIdentifier, id: id) else { return }
@@ -83,15 +87,15 @@ import UserNotificationsUI
 
     /// Sends from the card, even while the phone is locked, and keeps the card open
     /// so the next question appears in place.
-    private func answer(_ label: String, option: Int? = nil, text: String? = nil, submit: Bool = false, toggling: [Int] = [], revision: Int? = nil) {
+    private func answer(_ label: String, option: Int? = nil, text: String? = nil, submit: Bool = false, toggling: [Int] = [], navigate: Int? = nil, revision: Int? = nil) {
         guard !busy else { return }
         guard canAnswer, NotificationContent.quickAnswers(prompt) else { openSession(); return }
         let id = self.id, revision = revision ?? self.revision, seen = revision == self.revision ? prompt : nil
-        let question = seen != nil && prompt["review"] == nil && !prompt.array("questions").isEmpty ? current : nil
+        let question = navigate == nil && seen != nil && prompt["review"] == nil && !prompt.array("questions").isEmpty ? current : nil
         status = .sending(label); changed()
         Task {
             do {
-                let sent = try await PromptAnswer.send(id, revision: revision, seen: seen, option: option, text: text, submit: submit, toggling: toggling)
+                let sent = try await PromptAnswer.send(id, revision: revision, seen: seen, option: option, text: text, submit: submit, toggling: toggling, navigate: navigate)
                 guard self.id == id else { return }
                 // A newer notification may already show what came next.
                 lastSent = sent
@@ -198,8 +202,36 @@ struct PromptCardContent: View {
     }
     var body: some View {
         let p = model.prompt, questions = p.array("questions")
+        let customSelected = PromptActions.isCustomSelected(p)
         VStack(alignment: .leading, spacing: 14) {
             Text(model.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Crab.muted).lineLimit(2)
+            if let counter = PromptActions.pageCounter(p) {
+                let canBack = PromptActions.canGoBack(p)
+                let canNext = PromptActions.canGoForward(p)
+                HStack(spacing: 8) {
+                    Button { model.navigate(-1) } label: {
+                        HStack(spacing: 4) { Image(systemName: "chevron.left"); Text("Back") }
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.vertical, 5).padding(.horizontal, 10)
+                            .background(Crab.panel, in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain)
+                        .foregroundStyle(canBack && model.open ? Crab.orange : Crab.muted.opacity(0.4))
+                        .disabled(!model.open || !canBack)
+                        .accessibilityIdentifier("Notification prompt back")
+                    Spacer()
+                    Text(counter).font(.system(size: 12, weight: .semibold)).foregroundStyle(Crab.muted)
+                    Spacer()
+                    Button { model.navigate(1) } label: {
+                        HStack(spacing: 4) { Text(PromptActions.forwardLabel(p)); Image(systemName: "chevron.right") }
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.vertical, 5).padding(.horizontal, 10)
+                            .background(Crab.panel, in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain)
+                        .foregroundStyle(canNext && model.open ? Crab.orange : Crab.muted.opacity(0.4))
+                        .disabled(!model.open || !canNext)
+                        .accessibilityIdentifier("Notification prompt next")
+                }
+            }
             if p.isEmpty {
                 Text(model.body).font(.system(size: 15)).foregroundStyle(textColor)
             } else if p.text("prompt_type") == "question" && p["review"] == nil && !questions.isEmpty {
@@ -209,14 +241,17 @@ struct PromptCardContent: View {
             }
             if PromptActions.allowsText(p) && model.open {
                 MessageField(placeholder: "Your answer", text: $reply, focused: $focused, maxLines: 4) { model.reply(reply) }
-                    .padding(10).background(Crab.panel, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .background(customSelected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(customSelected ? Crab.orange.opacity(0.75) : .clear))
                 Button("Send answer") { model.reply(reply) }
                     .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             footer
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: replyIdentity) { _, _ in reply = ""; focused = false }
+        .onAppear { reply = model.prompt.text("custom_text") }
+        .onChange(of: replyIdentity) { _, _ in reply = model.prompt.text("custom_text"); focused = false }
     }
 
     private func question(_ index: Int, _ q: JSON, total: Int) -> some View {
@@ -226,13 +261,13 @@ struct PromptCardContent: View {
                 if !q.text("header").isEmpty { Text(q.text("header").uppercased()).font(.system(size: 11, weight: .bold)).foregroundStyle(Crab.orange) }
                 if total > 1 { Text("Question \(index + 1) of \(total)").font(.system(size: 11)).foregroundStyle(Crab.muted) }
                 if let answer = model.answered[index] { Text("✓ " + answer).font(.system(size: 11, weight: .semibold)).foregroundStyle(Crab.mint).lineLimit(1) }
-                else if index < model.current { Text("✓ Answered").font(.system(size: 11, weight: .semibold)).foregroundStyle(Crab.mint) }
             }
             Text(q.text("question")).font(.system(size: 16, weight: .semibold)).foregroundStyle(textColor).fixedSize(horizontal: false, vertical: true)
                 .onTapGesture { model.openSession() }.accessibilityAddTraits(.isLink).accessibilityIdentifier("Open question \(index + 1)")
             if multi { Text("Choose any, then Submit").font(.system(size: 12)).foregroundStyle(Crab.muted) }
             ForEach(Array(q.array("options").enumerated()), id: \.offset) { option, choice in
-                row(choice, check: multi ? current && model.selected.contains(option) : nil, enabled: current && model.open) { model.tap(question: index, option: option) }
+                let radioSelected = current && !multi && PromptActions.isSelected(model.prompt, option: option)
+                row(choice, check: multi ? current && model.selected.contains(option) : nil, radioSelected: radioSelected, enabled: current && model.open) { model.tap(question: index, option: option) }
             }
             if current && multi {
                 Button { model.submit() } label: {
@@ -241,7 +276,7 @@ struct PromptCardContent: View {
                 }.buttonStyle(.plain).disabled(!model.canSubmit).opacity(model.canSubmit ? 1 : 0.45)
                     .accessibilityIdentifier("Submit choices")
             }
-        }.opacity(current || index < model.current ? 1 : 0.6).id(index)
+        }.opacity(current || model.answered[index] != nil ? 1 : 0.6).id(index)
     }
 
     /// Permissions, plans, the review page, and questions read only from the screen.
@@ -265,21 +300,23 @@ struct PromptCardContent: View {
         }
     }
 
-    private func row(_ choice: JSON, check: Bool?, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ choice: JSON, check: Bool?, radioSelected: Bool = false, enabled: Bool, action: @escaping () -> Void) -> some View {
         let label = choice.text("label"), sending = model.status == .sending(label)
+        let highlighted = check == true || radioSelected
         return Button(action: action) {
             HStack(alignment: .top, spacing: 10) {
                 if let check { Image(systemName: check ? "checkmark.square.fill" : "square").font(.system(size: 17)).foregroundStyle(check ? Crab.orange : Crab.muted) }
+                else if radioSelected { Image(systemName: "checkmark.circle.fill").font(.system(size: 17)).foregroundStyle(Crab.orange) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(label).font(.system(size: 15, weight: .medium)).foregroundStyle(textColor)
+                    Text(label).font(.system(size: 15, weight: highlighted ? .semibold : .medium)).foregroundStyle(textColor)
                     if !choice.text("description").isEmpty { Text(choice.text("description")).font(.system(size: 12.5)).foregroundStyle(Crab.muted) }
                 }.fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 if sending { ProgressView().controlSize(.small) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Crab.panel, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(check == true ? Crab.orange.opacity(0.7) : .clear))
+            .background(highlighted ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(highlighted ? Crab.orange.opacity(0.75) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 10))
         }.buttonStyle(.plain).disabled(!enabled).accessibilityIdentifier("Choice " + label)
     }

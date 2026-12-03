@@ -26,6 +26,31 @@ final class NotificationTests: XCTestCase {
         app.buttons["Prompt option 1"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.buttons["Prompt option 1"])], timeout: 5), .completed)
     }
+    func testInterviewPagingBackShowsSelectedAnswerAndSkips() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CRABIGATOR_TEST_QUESTIONS"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Choose a layout"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["Prompt page counter"].label, "1 of 3")
+        XCTAssertFalse(app.buttons["Prompt back"].isEnabled)
+        // Answer Q1 with option 2 ("Cards") -> advances to Q2
+        app.buttons["Prompt option 2"].tap()
+        XCTAssertTrue(app.staticTexts["What happens at the end?"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["Prompt page counter"].label, "2 of 3")
+        // Page back to Q1 -> option 2 is shown as Selected, and forward button becomes Next
+        app.buttons["Prompt back"].tap()
+        XCTAssertTrue(app.staticTexts["Choose a layout"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["Prompt option 2"].value as? String, "Selected")
+        capture("Paged back with selected option")
+        // Page forward to Q2, then skip Q2 to Q3
+        app.buttons["Prompt next"].tap()
+        XCTAssertTrue(app.staticTexts["What happens at the end?"].waitForExistence(timeout: 5))
+        app.buttons["Prompt next"].tap()
+        XCTAssertTrue(app.staticTexts["Start automatically?"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["Prompt page counter"].label, "3 of 3")
+        capture("Skipped Q2 to Q3")
+    }
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     func testPhoneSendAndRemoteResolution() throws {

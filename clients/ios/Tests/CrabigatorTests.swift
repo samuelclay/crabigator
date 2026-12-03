@@ -1251,4 +1251,64 @@ final class CrabigatorTests: XCTestCase {
         stream.receive(["type": "desktop_status", "connected": false])
         XCTAssertNil(stream.suggestion)
     }
+    func testQuestionNavigationAndSelectionAcrossAllAssistants() throws {
+        let q: JSON = ["question": "Crust?", "allows_other": true, "options": [["label": "Thin"], ["label": "Thick"]]]
+        let qs = [q, q, q]
+        func keys(_ p: JSON, navigate: Int? = nil, option: Int? = nil) throws -> [String] {
+            try PromptActions.action(p, option: option, navigate: navigate).body.array("steps").map { $0.text("key", $0.text("text")) }
+        }
+
+        // Claude: Back disabled on Q1, Skip shown when unanswered, Next shown when answered
+        let claude1: JSON = ["prompt_type": "question", "questions": qs, "current_question": 0, "cursor_row": 1]
+        XCTAssertFalse(PromptActions.canGoBack(claude1))
+        XCTAssertTrue(PromptActions.canGoForward(claude1))
+        XCTAssertEqual(PromptActions.pageCounter(claude1), "1 of 3")
+        XCTAssertEqual(PromptActions.forwardLabel(claude1), "Skip")
+        XCTAssertEqual(try keys(claude1, navigate: 1), ["right"])
+
+        // Claude: cursor on text row steps up before paging right
+        var claudeOnText = claude1; claudeOnText["cursor_row"] = 3; claudeOnText["checked"] = [2]
+        XCTAssertEqual(PromptActions.forwardLabel(claudeOnText), "Next")
+        XCTAssertTrue(PromptActions.isSelected(claudeOnText, option: 1))
+        XCTAssertEqual(try keys(claudeOnText, navigate: 1), ["up", "right"])
+
+        // Claude: last page can advance to Review, Review can go Back
+        let claudeLast: JSON = ["prompt_type": "question", "questions": qs, "current_question": 2, "cursor_row": 1]
+        XCTAssertTrue(PromptActions.canGoForward(claudeLast))
+        XCTAssertEqual(PromptActions.forwardLabel(claudeLast), "Review")
+        let claudeReview: JSON = ["prompt_type": "question", "questions": qs, "review": [["question": "Crust?", "answer": "Thick"]]]
+        XCTAssertTrue(PromptActions.canGoBack(claudeReview))
+        XCTAssertFalse(PromptActions.canGoForward(claudeReview))
+        XCTAssertEqual(try keys(claudeReview, navigate: -1), ["left"])
+
+        // opencode: single-select, review Enter/Escape, write-in Escape before paging
+        let ocWrite: JSON = ["prompt_type": "question", "questions": qs, "current_question": 1, "ui": "opencode_write_in"]
+        XCTAssertEqual(try keys(ocWrite, navigate: -1), ["escape", "left"])
+        let ocReview: JSON = ["prompt_type": "question", "questions": qs, "review": [JSON](), "ui": "opencode"]
+        XCTAssertEqual(try keys(ocReview, option: 0), ["enter"])
+        XCTAssertEqual(try keys(ocReview, option: 1), ["escape"])
+        XCTAssertEqual(try keys(ocReview, navigate: -1), ["left"])
+
+        // Grok: single-select sends digit 1..9 (not 'a') and has no review tab on last page
+        let grokLast: JSON = ["prompt_type": "question", "questions": qs, "current_question": 2, "cursor_row": 1, "ui": "grok_card"]
+        XCTAssertFalse(PromptActions.canGoForward(grokLast))
+        XCTAssertEqual(try keys(grokLast, option: 1), ["2"])
+        XCTAssertEqual(PromptActions.grokKey(10), "a")
+
+        // Codex sync + confirm + async
+        let codexConfirm: JSON = ["prompt_type": "question", "questions": qs, "review": [["question": "Submit?", "answer": "1 unanswered"]], "ui": "codex_confirm"]
+        XCTAssertEqual(PromptActions.options(codexConfirm).map { $0.text("label") }, ["Proceed", "Go back"])
+        XCTAssertEqual(try keys(codexConfirm, option: 0), ["1", "enter"])
+        XCTAssertEqual(try keys(codexConfirm, option: 1), ["escape"])
+        XCTAssertEqual(try keys(codexConfirm, navigate: -1), ["escape"])
+        let codexAsync: JSON = ["prompt_type": "question", "questions": qs, "current_question": 1, "ui": "codex_async"]
+        XCTAssertEqual(try keys(codexAsync, navigate: -1), ["shift_right"])
+        XCTAssertEqual(try keys(codexAsync, navigate: 1), ["shift_left"])
+
+        // Antigravity: write-in escapes before paging, no review tab on last page
+        let agyWrite: JSON = ["prompt_type": "question", "questions": qs, "current_question": 1, "ui": "antigravity_write_in"]
+        XCTAssertEqual(try keys(agyWrite, navigate: -1), ["escape", "left"])
+        let agyLast: JSON = ["prompt_type": "question", "questions": qs, "current_question": 2, "ui": "antigravity"]
+        XCTAssertFalse(PromptActions.canGoForward(agyLast))
+    }
 }
