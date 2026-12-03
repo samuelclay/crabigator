@@ -51,6 +51,80 @@ final class NotificationTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["Prompt page counter"].label, "3 of 3")
         capture("Skipped Q2 to Q3")
     }
+    /// Drives a real live multi-question session on a paired physical device:
+    /// answers Q1, pages back to verify the selected state, pages forward,
+    /// skips Q2 to Q3, visits Review, backs out of Review, picks Q3, and submits.
+    func testLiveQuestionPagingBackAndForth() throws {
+        guard let id = ProcessInfo.processInfo.environment["CRABIGATOR_LIVE_QUESTION_SESSION"] else {
+            throw XCTSkip("Requires a live session waiting on a 3-question prompt.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        // Wait for either the session list/board or an already-open session
+        XCTAssertTrue(app.buttons["Session " + id].waitForExistence(timeout: 25) || app.buttons["PRs"].waitForExistence(timeout: 5) || app.buttons["List"].waitForExistence(timeout: 5))
+        let row = app.buttons["Session " + id]
+        if !row.exists {
+            if app.buttons["Back to list"].exists { app.buttons["Back to list"].tap() }
+            if app.buttons["List"].exists { app.buttons["List"].tap() }
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "Live session \(id) must appear on ClayPad")
+        row.tap()
+
+        let counter = app.staticTexts["Prompt page counter"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 25), "Live multi-question prompt must load")
+        XCTAssertEqual(counter.label, "1 of 3")
+        XCTAssertFalse(app.buttons["Prompt back"].isEnabled)
+        capture("Live Q1 initial")
+
+        // Answer Q1 with option 2 ("Thick")
+        let opt2 = app.buttons["Prompt option 2"]
+        XCTAssertTrue(opt2.waitForExistence(timeout: 10))
+        opt2.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '2 of 3'"), object: counter)], timeout: 15), .completed)
+        capture("Live Q2 after answering Q1")
+
+        // Page back to Q1 and verify option 2 is highlighted as Selected
+        let back = app.buttons["Prompt back"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: back)], timeout: 10), .completed)
+        back.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '1 of 3'"), object: counter)], timeout: 15), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Selected'"), object: opt2)], timeout: 10), .completed)
+        capture("Live Q1 paged back with Thick selected")
+
+        // Page forward to Q2 keeping Q1's answer, then skip Q2 to Q3, then advance to Review
+        let next = app.buttons["Prompt next"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: next)], timeout: 10), .completed)
+        next.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '2 of 3'"), object: counter)], timeout: 15), .completed)
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: next)], timeout: 10), .completed)
+        next.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '3 of 3'"), object: counter)], timeout: 15), .completed)
+        capture("Live Q3 after skipping Q2")
+
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: next)], timeout: 10), .completed)
+        next.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Review'"), object: counter)], timeout: 15), .completed)
+        capture("Live Review with Q2 and Q3 skipped")
+
+        // Back from Review to Q3, pick option 3 ("Large"), then Submit answers on Review
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: back)], timeout: 10), .completed)
+        back.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == '3 of 3'"), object: counter)], timeout: 15), .completed)
+
+        let opt3 = app.buttons["Prompt option 3"]
+        XCTAssertTrue(opt3.waitForExistence(timeout: 10))
+        opt3.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Review'"), object: counter)], timeout: 15), .completed)
+        capture("Live Review ready to submit")
+
+        let submit = app.buttons["Prompt option 1"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: submit)], timeout: 10), .completed)
+        submit.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: counter)], timeout: 20), .completed)
+        capture("Live prompt resolved")
+    }
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     func testPhoneSendAndRemoteResolution() throws {
