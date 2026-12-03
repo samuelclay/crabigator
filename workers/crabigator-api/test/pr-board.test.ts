@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
 import { listSessions } from '../src/handlers/sessions';
 import { registerDevice } from '../src/handlers/devices';
+import { desktopProjectFolders } from '../src/handlers/project-folders';
 import { getPrBoard } from '../src/handlers/pr-board';
 import type { Env } from '../src/types/env';
 import { ensureAccountSchema } from './schema';
@@ -52,7 +53,7 @@ it('returns session statistics for standalone sessions and ended PR sessions', a
     const body = await response.json() as any;
     expect(response.status, JSON.stringify(body)).toBe(200);
     expect(body.sessions).toHaveLength(1);
-    expect(body.sessions[0].device_name).toBe('ClayMac Studio');
+    expect(body.sessions[0]).toMatchObject({ device_name: 'ClayMac Studio', device_id: 'stats-device', cwd: '/project', project_folder: '/project' });
     expect(body.prs[0].sessions[0].device_name).toBe('ClayMac Studio');
     const listPath = '/api/sessions';
     const roster = await listSessions(new Request(`https://example.com${listPath}`, { headers: {
@@ -161,4 +162,26 @@ it('keeps the account display name when an old desktop registers its hostname ag
     expect(await response.json()).toEqual({ ok: true, display_name: 'ClayBook M4' });
     expect(await testEnv.DB.prepare('SELECT name, display_name FROM devices WHERE id = ?').bind(id).first())
         .toEqual({ name: 'ClayBook.local', display_name: 'ClayBook M4' });
+});
+
+it('offers historical folders only on their own desktop and groups linked worktrees under the main checkout', async () => {
+    const db = env as Env;
+    await ensureAccountSchema(db);
+    for (const id of ['desk-a', 'desk-b']) {
+        await db.DB.prepare("INSERT INTO devices (id, secret_hash, group_id) VALUES (?, 'secret', 'folders')").bind(id).run();
+    }
+    const paths = [
+        ['desk-a', '/src/app/.worktrees/feature', null],
+        ['desk-a', '/src/app/.claude/worktrees/another', null],
+        ['desk-a', '/elsewhere/branch', '/src/app'],
+        ['desk-a', '/archive/older project', null],
+        ['desk-b', '/another/computer', null],
+    ];
+    for (const [index, [device, cwd, root]] of paths.entries()) {
+        await db.DB.prepare(`INSERT INTO sessions (id, client_session_id, device_id, cwd, project_folder, platform, is_active, started_at)
+            VALUES (?, ?, ?, ?, ?, 'codex', 0, 1000)`).bind('folder-' + index, 'local-' + index, device, cwd, root).run();
+    }
+    const folders = async (group: string) => (await (await desktopProjectFolders(db, group, 'desk-a')).json() as { folders: { cwd: string }[] }).folders;
+    expect((await folders('folders')).map(f => f.cwd).sort()).toEqual(['/archive/older project', '/src/app']);
+    expect(await folders('another-account')).toEqual([]);
 });

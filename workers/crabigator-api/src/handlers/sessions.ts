@@ -86,16 +86,19 @@ export async function createSession(
 
     // A retry or resume keeps both identities, even if two registrations overlap.
     const registered = await env.DB.prepare(`
-        INSERT INTO sessions (id, device_id, client_session_id, cwd, platform, pr_scope, session_mark, state, started_at, is_active, share_token)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, 1, ?)
+        INSERT INTO sessions (id, device_id, client_session_id, cwd, platform, pr_scope, project_folder, session_mark, state, started_at, is_active, share_token)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?, 1, ?)
         ON CONFLICT(device_id, client_session_id) DO UPDATE SET
             share_token = COALESCE(sessions.share_token, sessions.id),
             cwd = excluded.cwd, platform = excluded.platform, pr_scope = excluded.pr_scope,
+            project_folder = COALESCE(excluded.project_folder, sessions.project_folder),
             session_mark = COALESCE(excluded.session_mark, sessions.session_mark),
             state = CASE WHEN sessions.is_active = 1 THEN sessions.state ELSE 'ready' END,
             ended_at = NULL, is_active = 1, last_seen_at = excluded.started_at
         RETURNING id
-    `).bind(sessionId, device_id, client_session_id, cwd, platform, prScope, markJson, now, sessionId)
+    `).bind(sessionId, device_id, client_session_id, cwd, platform, prScope,
+        typeof body.project_folder === 'string' && body.project_folder.startsWith('/') ? body.project_folder : null,
+        markJson, now, sessionId)
         .first<{ id: string }>();
     if (!registered) throw new Error('Session registration returned no row');
     const ws = new URL('/api/sessions/' + registered.id + '/connect', request.url);

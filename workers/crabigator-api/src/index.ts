@@ -1,3 +1,4 @@
+import { desktopProjectFolders } from './handlers/project-folders';
 import { ownerShareLink, sharedSession } from './handlers/shared-session';
 import { sharedSessionJs } from './dashboard/shared-session';
 import { conductorRoute } from './conductor';
@@ -372,6 +373,9 @@ router.get('/api/projects', async (request, env) => {
         return authResult.error;
     }
     const { group_id } = authResult.auth;
+
+    const device = new URL(request.url).searchParams.get('device_id');
+    if (device) return desktopProjectFolders(env, group_id, device);
 
     // Keep recently-used projects visible even when they have no active sessions.
     const projectHistoryCutoff = Math.floor(Date.now() / 1000) - PROJECT_HISTORY_RETENTION_DAYS * SECONDS_PER_DAY;

@@ -64,6 +64,7 @@ export interface CreateSessionRequest {
     /** 'path:<cwd>' when the session runs in a linked git worktree; its PR
      * dispositions then stick to the directory instead of the session. */
     pr_scope?: string;
+    project_folder?: string;
     /** Glyph and colors the desktop drew for this session. */
     session_mark?: unknown;
 }

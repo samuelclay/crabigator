@@ -1,3 +1,4 @@
+import { projectFolder } from './project-folders';
 import { hasRecapContent } from '../recap';
 import { sessionPresence } from '../session-presence';
 import type { Env } from '../types/env';
@@ -12,6 +13,8 @@ interface BoardSessionRow {
     client_session_id: string | null;
     platform: 'antigravity' | 'claude' | 'codex' | 'grok' | 'opencode' | null;
     cwd: string | null;
+    project_folder: string | null;
+    device_id: string;
     pr_scope: string | null;
     session_state: string | null;
     is_active: number | null;
@@ -278,6 +281,9 @@ interface BoardEntry {
         /** The scope this session's own PR dispositions use: 'path:<cwd>'
          * inside a linked worktree, else 'session:<id>'. */
         pr_scope: string;
+        cwd: string;
+        project_folder: string;
+        device_id: string;
         dir_name: string;
         repo_owner: string;
         repo_name: string;
@@ -415,6 +421,9 @@ function boardSession(row: BoardSessionRow, primary: boolean): BoardSession {
         session_mark: parseStoredSessionMark(row.session_mark),
         platform: row.platform || 'claude',
         pr_scope: row.pr_scope || `session:${row.session_id}`,
+        cwd,
+        project_folder: projectFolder(row),
+        device_id: row.device_id,
         dir_name: dirName,
         repo_owner: row.repo_owner || '',
         repo_name: row.repo_name || dirName,
@@ -620,7 +629,7 @@ async function buildPrBoard(env: Env, groupId: string): Promise<Response> {
         `SELECT sp.owner, sp.repo, sp.number, sp.data, sp.updated_at, sp.session_id,
                 sp.is_primary,
                 s.client_session_id,
-                s.platform, s.cwd, s.pr_scope, s.state AS session_state, s.is_active, s.last_seen_at,
+                s.platform, s.cwd, s.project_folder, s.device_id, s.pr_scope, s.state AS session_state, s.is_active, s.last_seen_at,
                 s.started_at, s.ended_at, s.work_seconds, s.thinking_seconds, s.prompts, s.completions, s.tool_calls, s.compressions,
                 s.context_used, s.context_limit,
                 s.prompts_changed_at, s.completions_changed_at,
@@ -795,7 +804,7 @@ async function buildPrBoard(env: Env, groupId: string): Promise<Response> {
     // Return every active account session separately. Clients keep any session
     // without a same-repository primary PR as its own peer row.
     const sessionRows = await env.DB.prepare(
-        `SELECT s.id AS session_id, s.client_session_id, s.platform, s.cwd, s.pr_scope, s.state AS session_state,
+        `SELECT s.id AS session_id, s.client_session_id, s.platform, s.cwd, s.project_folder, s.device_id, s.pr_scope, s.state AS session_state,
                 s.is_active, s.last_seen_at,
                 s.started_at, s.ended_at, s.work_seconds, s.thinking_seconds, s.prompts, s.completions, s.tool_calls, s.compressions,
                 s.context_used, s.context_limit,
