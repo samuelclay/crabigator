@@ -51,6 +51,21 @@ struct History {
     full_transcript_len: Option<u64>,
     title_db_stamp: Option<DbStamp>,
     last_title_check: Option<Instant>,
+    cwd: AntigravityCwd,
+}
+
+/// Follow active git worktrees/checkouts across Antigravity tool calls.
+///
+/// Antigravity runs every `run_command` in a fresh shell at the launch
+/// workspace root, so commands that omit `cd` (such as `gh pr checks`) stay on
+/// the active worktree instead of snapping back to the launch root.
+#[derive(Default)]
+struct AntigravityCwd {
+    base: Option<PathBuf>,
+    base_git_root: Option<PathBuf>,
+    active: Option<PathBuf>,
+    pending: Option<PathBuf>,
+    from_command: bool,
 }
 
 #[cfg(not(windows))]
@@ -81,6 +96,8 @@ pub fn save_status(dir: &Path, forward: bool) -> Result<()> {
                     | "context_window"
                     | "cycle_mode"
                     | "tool_confirmation_pending"
+                    | "cwd"
+                    | "workspace"
             )
         });
     }
@@ -203,14 +220,14 @@ impl Platform for Antigravity {
         args
     }
 
-    fn load_stats(&self, _cwd: &str) -> Result<PlatformStats> {
+    fn load_stats(&self, cwd: &str) -> Result<PlatformStats> {
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(snapshot) = self
             .directory
             .get()
             .and_then(|d| read_json(&d.path().join("status.json")))
         {
-            history.update(&snapshot)?;
+            history.update(&snapshot, cwd)?;
         }
         Ok(history.stats.clone())
     }
@@ -333,7 +350,7 @@ impl History {
         }
     }
 
-    fn update(&mut self, snapshot: &Value) -> io::Result<()> {
+    fn update(&mut self, snapshot: &Value, launch_cwd: &str) -> io::Result<()> {
         let home = dirs::home_dir();
         let id = snapshot["conversation_id"]
             .as_str()
@@ -346,6 +363,7 @@ impl History {
                 super::link_session_dir(id);
             }
         }
+        self.cwd.set_base(snapshot_base_cwd(snapshot, launch_cwd));
         let old_prompts = self.stats.prompts;
         let old_completions = self.stats.completions;
         let old_tools = self.stats.total_tool_calls();
@@ -366,6 +384,7 @@ impl History {
                 self.pending_step_index = None;
                 self.pending_truncated = false;
                 self.full_transcript_len = None;
+                self.cwd.reset();
             }
             let (lines, offset) = crate::jsonl::read_pass(file, self.offset)?;
             for entry in lines
@@ -376,6 +395,9 @@ impl History {
             }
             self.offset = offset;
         }
+        let (working_directory, from_command) = self.cwd.refresh();
+        self.stats.working_directory = working_directory;
+        self.stats.working_directory_from_command = from_command;
         let waiting_for_user = snapshot["tool_confirmation_pending"] == true
             || (snapshot["agent_state"] == "tool_use"
                 && self
@@ -560,6 +582,7 @@ impl History {
                 *self.stats.tools.entry(name.to_owned()).or_default() += 1;
                 self.stats.tool_timestamps.extend(time);
             }
+            self.cwd.observe_tool_call(call);
         }
         if self.awaiting_reply
             && calls.is_empty()
@@ -571,6 +594,421 @@ impl History {
             self.stats.completions_changed_at = time;
             self.awaiting_reply = false;
         }
+    }
+}
+
+fn snapshot_base_cwd(snapshot: &Value, launch_cwd: &str) -> Option<PathBuf> {
+    snapshot["cwd"]
+        .as_str()
+        .or_else(|| snapshot["workspace"]["current_dir"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| (!launch_cwd.is_empty()).then(|| PathBuf::from(launch_cwd)))
+}
+
+fn canonical_or_self(path: PathBuf) -> PathBuf {
+    fs::canonicalize(&path).unwrap_or(path)
+}
+
+fn git_root(path: &Path) -> Option<PathBuf> {
+    let canonical = canonical_or_self(path.to_path_buf());
+    let mut dir = if canonical.is_file() {
+        canonical.parent()?
+    } else {
+        canonical.as_path()
+    };
+    loop {
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+}
+
+fn decoded_str(value: &Value) -> Option<String> {
+    let raw = value.as_str()?;
+    if raw.starts_with('"') {
+        if let Ok(unwrapped) = serde_json::from_str::<String>(raw) {
+            return Some(unwrapped);
+        }
+        return Some(raw.trim_start_matches('"').to_owned());
+    }
+    Some(raw.to_owned())
+}
+
+fn resolve_path(base: &Path, path: &str) -> Option<PathBuf> {
+    if path.is_empty() || path.contains(['$', '`']) || path == "-" {
+        return None;
+    }
+    if path == "~" {
+        return dirs::home_dir();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return dirs::home_dir().map(|home| home.join(rest));
+    }
+    Some(base.join(path))
+}
+
+fn split_shell_segments(command: &str) -> Vec<&str> {
+    let bytes = command.as_bytes();
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' && quote != Some(b'\'') {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            // Stop before a heredoc so embedded scripts cannot look like commands.
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                let seg = command[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                return segments;
+            }
+            b'&' if bytes.get(i + 1) == Some(&b'&') => {
+                let seg = command[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += 2;
+                start = i;
+            }
+            b'|' if bytes.get(i + 1) == Some(&b'|') => {
+                let seg = command[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += 2;
+                start = i;
+            }
+            b';' | b'\n' | b'|' => {
+                let seg = command[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    let seg = command[start..].trim();
+    if !seg.is_empty() {
+        segments.push(seg);
+    }
+    segments
+}
+
+fn shell_tokens(segment: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in segment.chars() {
+        if escaped {
+            current.push(ch);
+            in_token = true;
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            in_token = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                in_token = true;
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    tokens.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            _ => {
+                current.push(ch);
+                in_token = true;
+            }
+        }
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.as_bytes()[0].is_ascii_digit()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Extract the active target directory from a `run_command` shell string:
+/// - `cd <dir>`
+/// - `git worktree add <path>` (excluding detached baseline worktrees)
+/// - mutating `git -C <dir> <subcommand>` (ignoring read-only inspections)
+fn command_directory_target(base: &Path, command: &str) -> Option<PathBuf> {
+    let mut shell_cwd = base.to_path_buf();
+    let mut target: Option<PathBuf> = None;
+
+    for segment in split_shell_segments(command) {
+        let tokens = shell_tokens(segment);
+        let mut idx = 0;
+        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
+            idx += 1;
+        }
+        let Some(cmd) = tokens.get(idx).map(String::as_str) else {
+            continue;
+        };
+        if cmd == "cd" {
+            let mut arg_idx = idx + 1;
+            if tokens.get(arg_idx).map(String::as_str) == Some("--") {
+                arg_idx += 1;
+            }
+            if let Some(raw_dir) = tokens.get(arg_idx) {
+                if let Some(dir) = resolve_path(&shell_cwd, raw_dir) {
+                    shell_cwd = dir.clone();
+                    target = Some(dir);
+                }
+            }
+        } else if cmd == "git" {
+            let mut git_cwd = shell_cwd.clone();
+            let mut had_dash_c = false;
+            let mut valid = true;
+            let mut i = idx + 1;
+            while i < tokens.len() {
+                let tok = tokens[i].as_str();
+                if tok == "-C" {
+                    let Some(next) = tokens.get(i + 1) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(dir) = resolve_path(&git_cwd, next) else {
+                        valid = false;
+                        break;
+                    };
+                    git_cwd = dir;
+                    had_dash_c = true;
+                    i += 2;
+                } else if let Some(rest) = tok.strip_prefix("-C") {
+                    let Some(dir) = resolve_path(&git_cwd, rest) else {
+                        valid = false;
+                        break;
+                    };
+                    git_cwd = dir;
+                    had_dash_c = true;
+                    i += 1;
+                } else if matches!(
+                    tok,
+                    "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" | "--config-env"
+                ) {
+                    i += 2;
+                } else if tok.starts_with('-') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if !valid {
+                continue;
+            }
+            let Some(subcommand) = tokens.get(i).map(String::as_str) else {
+                continue;
+            };
+            if subcommand == "worktree" && tokens.get(i + 1).map(String::as_str) == Some("add") {
+                let mut j = i + 2;
+                let mut after_double_dash = false;
+                let mut detached = false;
+                let mut worktree_path = None;
+                while j < tokens.len() {
+                    let tok = tokens[j].as_str();
+                    if !after_double_dash {
+                        if tok == "--" {
+                            after_double_dash = true;
+                            j += 1;
+                            continue;
+                        }
+                        if matches!(tok, "-d" | "--detach") {
+                            detached = true;
+                            break;
+                        }
+                        if matches!(tok, "-b" | "-B" | "--reason" | "--orphan") {
+                            j += 2;
+                            continue;
+                        }
+                        if tok.starts_with('-') {
+                            j += 1;
+                            continue;
+                        }
+                    }
+                    worktree_path = Some(tok);
+                    break;
+                }
+                if !detached {
+                    if let Some(raw_path) = worktree_path {
+                        if let Some(dir) = resolve_path(&git_cwd, raw_path) {
+                            target = Some(dir);
+                        }
+                    }
+                }
+            } else if had_dash_c
+                && matches!(
+                    subcommand,
+                    "add"
+                        | "commit"
+                        | "push"
+                        | "checkout"
+                        | "switch"
+                        | "rebase"
+                        | "merge"
+                        | "cherry-pick"
+                        | "reset"
+                        | "stash"
+                        | "am"
+                        | "apply"
+                )
+            {
+                target = Some(git_cwd);
+            }
+        }
+    }
+
+    target
+}
+
+impl AntigravityCwd {
+    fn set_base(&mut self, base: Option<PathBuf>) {
+        if self.base == base {
+            return;
+        }
+        self.base_git_root = base.as_deref().and_then(git_root);
+        self.base = base;
+    }
+
+    fn reset(&mut self) {
+        self.active = None;
+        self.pending = None;
+        self.from_command = false;
+    }
+
+    fn observe_tool_call(&mut self, call: &Value) {
+        let Some(base) = self.base.as_deref() else {
+            return;
+        };
+        let args = &call["args"];
+        match call["name"].as_str() {
+            Some("run_command") => {
+                if let Some(cmd) = decoded_str(&args["CommandLine"]) {
+                    if let Some(dir) = command_directory_target(base, &cmd) {
+                        self.consider_dir(dir);
+                    }
+                }
+            }
+            Some("edit_file" | "write_file") => {
+                if let Some(raw_path) = decoded_str(&args["Path"]) {
+                    if let Some(path) = resolve_path(base, &raw_path) {
+                        if let Some(parent) = path.parent() {
+                            self.consider_existing_ancestor(parent);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn consider_existing_ancestor(&mut self, mut dir: &Path) {
+        while !dir.is_dir() {
+            let Some(parent) = dir.parent() else {
+                return;
+            };
+            dir = parent;
+        }
+        if let Some(root) = git_root(dir) {
+            self.adopt_git_root(root);
+            self.pending = None;
+        }
+    }
+
+    fn consider_dir(&mut self, dir: PathBuf) {
+        if dir.is_dir() {
+            if let Some(root) = git_root(&dir) {
+                self.adopt_git_root(root);
+                self.pending = None;
+            }
+        } else {
+            self.pending = Some(dir);
+        }
+    }
+
+    fn adopt_git_root(&mut self, root: PathBuf) {
+        if self
+            .base_git_root
+            .as_ref()
+            .is_some_and(|base_root| *base_root == root)
+        {
+            self.active = self.base.clone();
+            self.from_command = false;
+        } else {
+            self.active = Some(root);
+            self.from_command = true;
+        }
+    }
+
+    fn refresh(&mut self) -> (Option<PathBuf>, bool) {
+        if let Some(pending) = self.pending.clone() {
+            if pending.is_dir() {
+                self.pending = None;
+                if let Some(root) = git_root(&pending) {
+                    self.adopt_git_root(root);
+                }
+            }
+        }
+        if self.active.as_ref().is_some_and(|dir| !dir.is_dir()) {
+            self.active = self.base.clone();
+            self.from_command = false;
+        }
+        (self.active.clone().or_else(|| self.base.clone()), self.from_command)
     }
 }
 
@@ -763,7 +1201,7 @@ mod tests {
         status["transcript_path"] = json!(path);
         writeln!(log,"{}", json!({"type":"USER_INPUT","content":"<USER_REQUEST>\nChoose\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>"})).unwrap();
         writeln!(log,"{}",json!({"type":"PLANNER_RESPONSE","thinking":"private reasoning","tool_calls":[{"name":"ask_question","args":{"questions":r#"[{"question":"Which?","options":["Blue","Green"],"is_multi_select":false}]"#}}]})).unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(
             matches!(history.stats.active_prompt, Some(ActivePrompt::Question {ref questions}) if questions[0].options[1].label=="Green")
@@ -782,8 +1220,8 @@ mod tests {
         )
         .unwrap();
         status["agent_state"] = json!("idle");
-        history.update(&status).unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(
             (
                 history.stats.prompts,
@@ -869,7 +1307,7 @@ mod tests {
             json!({"step_index": 2, "type": "GENERIC", "content": "Created At: ...\nOK"})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(matches!(
             history.stats.active_prompt,
@@ -884,7 +1322,7 @@ mod tests {
             json!({"step_index": 3, "type": "GENERIC", "content": "A1: Compact"})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Thinking);
         assert!(history.stats.active_prompt.is_none());
 
@@ -902,7 +1340,7 @@ mod tests {
             })
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(matches!(
             history.stats.active_prompt,
@@ -916,7 +1354,7 @@ mod tests {
             json!({"step_index": 5, "type": "GENERIC", "content": "OK"})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(matches!(
             history.stats.active_prompt,
@@ -961,7 +1399,7 @@ mod tests {
             json!({"step_index": 38, "type": "GENERIC", "content": "OK"})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(history.stats.active_prompt.is_none());
         let first_updated = history.stats.last_updated;
@@ -989,7 +1427,7 @@ mod tests {
         )
         .unwrap();
         std::thread::sleep(Duration::from_millis(2));
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Question);
         assert!(history.stats.last_updated != first_updated);
         assert!(matches!(
@@ -1015,7 +1453,7 @@ mod tests {
         let mut log = fs::File::create(&path).unwrap();
         let mut history = History::default();
 
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         assert_eq!(history.stats.state, SessionState::Thinking);
         let t0 = history.stats.last_updated;
 
@@ -1026,7 +1464,7 @@ mod tests {
             json!({"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nFix it\n</USER_REQUEST>"})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         let t1 = history.stats.last_updated;
         assert_eq!(history.stats.prompts, 1);
         assert!(t1 > t0);
@@ -1038,7 +1476,7 @@ mod tests {
             json!({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {}}]})
         )
         .unwrap();
-        history.update(&status).unwrap();
+        history.update(&status, "").unwrap();
         let t2 = history.stats.last_updated;
         assert_eq!(history.stats.total_tool_calls(), 1);
         assert!(t2 > t1);
@@ -1095,5 +1533,169 @@ mod tests {
             reminder_emitted.push((kind.to_string(), text.to_string()));
         });
         assert!(reminder_emitted.is_empty());
+    }
+
+    #[test]
+    fn follows_worktree_via_commands_and_edits_without_snapping_back_on_plain_commands() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("portal");
+        let worktree = repo.join(".worktrees/charlie-fix");
+        let worktree_src = worktree.join("src");
+        let other_worktree = repo.join(".worktrees/other-pr");
+        let scratch = dir.path().join("scratch");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&other_worktree).unwrap();
+        fs::write(other_worktree.join(".git"), "gitdir: ../../.git/worktrees/other-pr").unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+
+        let transcript = dir.path().join("transcript.jsonl");
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = json!({
+            "conversation_id": id,
+            "agent_state": "working",
+            "transcript_path": transcript,
+        });
+        let launch_cwd = repo.to_string_lossy().into_owned();
+        let mut log = fs::File::create(&transcript).unwrap();
+        let mut history = History::default();
+
+        // Read-only `git -C` against another worktree does not hijack cwd.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "\"GIT_CONFIG_GLOBAL=/dev/null git -C .worktrees/other-pr status -sb\""
+                    }
+                }]
+            })
+        )
+        .unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(history.stats.working_directory.as_deref(), Some(repo.as_path()));
+        assert!(!history.stats.working_directory_from_command);
+
+        // `git worktree add` logged before the directory appears on disk promotes
+        // as soon as the worktree directory finishes creating.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "\"git merge --ff-only origin/main && git worktree add .worktrees/charlie-fix sam/charlie-fix\""
+                    }
+                }]
+            })
+        )
+        .unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(history.stats.working_directory.as_deref(), Some(repo.as_path()));
+
+        fs::create_dir_all(&worktree_src).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: ../../.git/worktrees/charlie-fix").unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        let expected_worktree = canonical_or_self(worktree.clone());
+        assert_eq!(
+            history.stats.working_directory.as_deref(),
+            Some(expected_worktree.as_path())
+        );
+        assert!(history.stats.working_directory_from_command);
+
+        // Plain commands (no `cd`), scratch edits, non-git `cd`, detached
+        // baseline worktrees, and heredocs all keep the active worktree.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "\"gh pr checks 2349 --watch\""}},
+                    {"name": "edit_file", "args": {"Path": json!(scratch.join("pr-body.md")).to_string()}},
+                    {"name": "run_command", "args": {"CommandLine": json!(format!("cd {} && ls", scratch.display())).to_string()}},
+                    {"name": "run_command", "args": {"CommandLine": "\"git worktree add --detach .worktrees/other-pr origin/main\""}},
+                    {"name": "run_command", "args": {"CommandLine": json!(format!("python3 - <<'PY'\ncd {}\nPY", repo.display())).to_string()}}
+                ]
+            })
+        )
+        .unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(
+            history.stats.working_directory.as_deref(),
+            Some(expected_worktree.as_path())
+        );
+
+        // Editing a file back in the main checkout returns to the launch root.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "edit_file",
+                    "args": {"Path": json!(repo.join("src/index.ts")).to_string()}
+                }]
+            })
+        )
+        .unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(history.stats.working_directory.as_deref(), Some(repo.as_path()));
+        assert!(!history.stats.working_directory_from_command);
+
+        // Editing a file inside the worktree moves back into it, and removing
+        // the worktree directory falls back cleanly to the launch root.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "edit_file",
+                    "args": {"Path": json!(worktree_src.join("builder.ts")).to_string()}
+                }]
+            })
+        )
+        .unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(
+            history.stats.working_directory.as_deref(),
+            Some(expected_worktree.as_path())
+        );
+        assert!(history.stats.working_directory_from_command);
+
+        fs::remove_dir_all(&worktree).unwrap();
+        history.update(&status, &launch_cwd).unwrap();
+        assert_eq!(history.stats.working_directory.as_deref(), Some(repo.as_path()));
+        assert!(!history.stats.working_directory_from_command);
+    }
+
+    #[test]
+    #[ignore = "Read-only live audit; set CRABIGATOR_ANTIGRAVITY_TRANSCRIPT and CRABIGATOR_ANTIGRAVITY_CWD"]
+    fn audit_live_antigravity_cwd() {
+        let transcript = std::env::var("CRABIGATOR_ANTIGRAVITY_TRANSCRIPT").unwrap();
+        let launch_cwd = std::env::var("CRABIGATOR_ANTIGRAVITY_CWD").unwrap();
+        let status = json!({
+            "conversation_id": uuid::Uuid::new_v4().to_string(),
+            "agent_state": "idle",
+            "transcript_path": transcript,
+        });
+        let mut history = History::default();
+        // Drain multi-pass transcripts (> 512 KiB).
+        let mut prev_offset = None;
+        while prev_offset != Some(history.offset) {
+            prev_offset = Some(history.offset);
+            history.update(&status, &launch_cwd).unwrap();
+        }
+        eprintln!(
+            "resolved working_directory={:?} from_command={}",
+            history.stats.working_directory, history.stats.working_directory_from_command
+        );
     }
 }
