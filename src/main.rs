@@ -79,22 +79,97 @@ const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(2);
 /// `restore_terminal` and the panic handler pop the matching entry cleanly.
 static KITTY_ENHANCEMENT_PUSHED: AtomicBool = AtomicBool::new(false);
 
-/// Terminals known to support the Kitty keyboard stack (`CSI > 1 u` / `CSI < u`)
-/// without needing a blocking stdin capability query at startup.
-fn supports_kitty_keyboard_env() -> bool {
-    if env::var_os("GHOSTTY_RESOURCES_DIR").is_some() || env::var_os("KITTY_WINDOW_ID").is_some() {
-        return true;
+/// Whether `setup_terminal` enabled xterm modifyOtherKeys level 2 (`CSI > 4;2m`)
+/// for a `csi-u` tmux server so `restore_terminal` and the panic handler reset it.
+static MODIFY_OTHER_KEYS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyboardDisambiguation {
+    None,
+    Kitty,
+    TmuxModifyOtherKeys,
+}
+
+fn tmux_options_use_csi_u(output: &str) -> bool {
+    let mut parts = output.split_whitespace();
+    let extended_keys = parts.next();
+    let format = parts.next();
+    matches!(extended_keys, Some("on" | "always")) && format == Some("csi-u")
+}
+
+fn query_tmux_uses_csi_u() -> bool {
+    let tmux = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("tmux"))
+        .chain(["/opt/homebrew/bin/tmux".into(), "/usr/local/bin/tmux".into()])
+        .find(|path| path.is_file());
+    let Some(tmux) = tmux else {
+        return false;
+    };
+    std::process::Command::new(tmux)
+        .args(["display-message", "-p", "#{extended-keys} #{extended-keys-format}"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .is_some_and(|stdout| tmux_options_use_csi_u(&stdout))
+}
+
+fn resolve_keyboard_disambiguation(
+    in_tmux: bool,
+    tmux_csi_u_hint: bool,
+    ghostty_or_kitty_env: bool,
+    term_program: Option<&str>,
+    query_tmux_csi_u: impl FnOnce() -> bool,
+) -> KeyboardDisambiguation {
+    if in_tmux {
+        // tmux ignores Kitty `CSI > 1 u` pushes, so only enable xterm
+        // modifyOtherKeys level 2 when tmux is configured for `csi-u` output
+        // (crossterm 0.28 drops tmux's default `CSI 27;...~` xterm format).
+        if tmux_csi_u_hint || query_tmux_csi_u() {
+            KeyboardDisambiguation::TmuxModifyOtherKeys
+        } else {
+            KeyboardDisambiguation::None
+        }
+    } else if ghostty_or_kitty_env
+        || term_program.is_some_and(|term| {
+            term.eq_ignore_ascii_case("ghostty")
+                || term.eq_ignore_ascii_case("wezterm")
+                || term.eq_ignore_ascii_case("kitty")
+        })
+    {
+        KeyboardDisambiguation::Kitty
+    } else {
+        KeyboardDisambiguation::None
     }
-    env::var("TERM_PROGRAM").is_ok_and(|term| {
-        term.eq_ignore_ascii_case("ghostty")
-            || term.eq_ignore_ascii_case("wezterm")
-            || term.eq_ignore_ascii_case("kitty")
-    })
+}
+
+/// Choose the keyboard disambiguation sequence the direct host terminal
+/// understands without a blocking stdin capability query at startup.
+fn detect_keyboard_disambiguation() -> KeyboardDisambiguation {
+    let term_program = env::var("TERM_PROGRAM").ok();
+    let has_tmux_env = env::var_os("TMUX").is_some();
+    let in_tmux = has_tmux_env
+        || term_program
+            .as_deref()
+            .is_some_and(|term| term.eq_ignore_ascii_case("tmux"));
+    let tmux_csi_u_hint = env::var("CRABIGATOR_TMUX_CSI_U").ok().as_deref() == Some("1");
+    let ghostty_or_kitty_env =
+        env::var_os("GHOSTTY_RESOURCES_DIR").is_some() || env::var_os("KITTY_WINDOW_ID").is_some();
+    resolve_keyboard_disambiguation(
+        in_tmux,
+        tmux_csi_u_hint,
+        ghostty_or_kitty_env,
+        term_program.as_deref(),
+        || has_tmux_env && query_tmux_uses_csi_u(),
+    )
 }
 
 fn setup_terminal() -> Result<(u16, u16)> {
     let mut stdout = stdout();
     let (cols, rows) = terminal_size()?;
+    let keyboard_mode = detect_keyboard_disambiguation();
 
     // Don't clear the screen - let the CLI start at the bottom
     // and scroll up naturally, preserving existing terminal content above.
@@ -107,17 +182,27 @@ fn setup_terminal() -> Result<(u16, u16)> {
     // Disable mouse capture to allow native text selection
     execute!(stdout, EnableBracketedPaste)?;
 
-    // In Ghostty / Kitty / WezTerm, push Kitty keyboard disambiguation so
-    // shifted Ctrl shortcuts (⌃), ⌃{, ⌃}) arrive distinctly even before a
-    // child CLI pushes its own keyboard flags.
-    if supports_kitty_keyboard_env()
-        && execute!(
-            stdout,
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        )
-        .is_ok()
-    {
-        KITTY_ENHANCEMENT_PUSHED.store(true, Ordering::Relaxed);
+    // Push keyboard disambiguation so shifted Ctrl shortcuts (⌃), ⌃{, ⌃})
+    // arrive distinctly even before a child CLI enables its own keyboard mode.
+    match keyboard_mode {
+        KeyboardDisambiguation::Kitty => {
+            if execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+            .is_ok()
+            {
+                KITTY_ENHANCEMENT_PUSHED.store(true, Ordering::Relaxed);
+            }
+        }
+        KeyboardDisambiguation::TmuxModifyOtherKeys => {
+            if write!(stdout, "{}", terminal::escape::MODIFY_OTHER_KEYS_ENABLE).is_ok()
+                && stdout.flush().is_ok()
+            {
+                MODIFY_OTHER_KEYS_ENABLED.store(true, Ordering::Relaxed);
+            }
+        }
+        KeyboardDisambiguation::None => {}
     }
 
     Ok((cols, rows))
@@ -134,6 +219,9 @@ fn restore_terminal(total_rows: u16) -> Result<()> {
 
     if KITTY_ENHANCEMENT_PUSHED.swap(false, Ordering::Relaxed) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
+    if MODIFY_OTHER_KEYS_ENABLED.swap(false, Ordering::Relaxed) {
+        let _ = write!(stdout, "{}", terminal::escape::MODIFY_OTHER_KEYS_DISABLE);
     }
     disable_raw_mode()?;
     execute!(stdout, DisableBracketedPaste, Show)?;
@@ -205,6 +293,9 @@ fn setup_panic_handler() {
         let mut stdout = stdout();
         if KITTY_ENHANCEMENT_PUSHED.swap(false, Ordering::Relaxed) {
             let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        }
+        if MODIFY_OTHER_KEYS_ENABLED.swap(false, Ordering::Relaxed) {
+            let _ = write!(stdout, "{}", terminal::escape::MODIFY_OTHER_KEYS_DISABLE);
         }
         let _ = write!(stdout, "{}", terminal::escape::SCROLL_REGION_RESET);
         let _ = stdout.flush();
@@ -700,4 +791,51 @@ fn read_single_char_with_timeout(timeout: Duration) -> Option<char> {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_options_require_enabled_extended_keys_and_csi_u_format() {
+        assert!(tmux_options_use_csi_u("on csi-u\n"));
+        assert!(tmux_options_use_csi_u("always csi-u"));
+        assert!(!tmux_options_use_csi_u("off csi-u"));
+        assert!(!tmux_options_use_csi_u("on xterm"));
+        assert!(!tmux_options_use_csi_u("always xterm"));
+        assert!(!tmux_options_use_csi_u(""));
+    }
+
+    #[test]
+    fn keyboard_disambiguation_handles_tmux_and_direct_terminals() {
+        assert_eq!(
+            resolve_keyboard_disambiguation(true, true, true, Some("tmux"), || {
+                panic!("hint should avoid spawning tmux")
+            }),
+            KeyboardDisambiguation::TmuxModifyOtherKeys
+        );
+        assert_eq!(
+            resolve_keyboard_disambiguation(true, false, true, Some("tmux"), || true),
+            KeyboardDisambiguation::TmuxModifyOtherKeys
+        );
+        // Inherited GHOSTTY_RESOURCES_DIR inside a non-csi-u tmux must not
+        // send Kitty CSI > 1 u or trigger xterm CSI 27;...~ sequences.
+        assert_eq!(
+            resolve_keyboard_disambiguation(true, false, true, Some("tmux"), || false),
+            KeyboardDisambiguation::None
+        );
+        assert_eq!(
+            resolve_keyboard_disambiguation(false, false, true, Some("ghostty"), || false),
+            KeyboardDisambiguation::Kitty
+        );
+        assert_eq!(
+            resolve_keyboard_disambiguation(false, false, false, Some("WezTerm"), || false),
+            KeyboardDisambiguation::Kitty
+        );
+        assert_eq!(
+            resolve_keyboard_disambiguation(false, true, false, Some("Apple_Terminal"), || false),
+            KeyboardDisambiguation::None
+        );
+    }
 }

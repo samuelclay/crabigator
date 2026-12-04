@@ -366,6 +366,61 @@ fn spawn_in_ghostty(
     Ok(())
 }
 
+/// Arguments passed to `tmux` when starting a detached background session.
+///
+/// Enables `extended-keys` with `csi-u` output before creating the pane so
+/// shifted Ctrl status-bar shortcuts (`⌃)`, `⌃{`, `⌃}`) survive through tmux
+/// instead of collapsing to legacy control bytes (`⌃}` → `0x1d` / `⌃]`).
+#[cfg(any(test, target_os = "macos"))]
+fn background_tmux_args<'a>(cwd: &'a str, command: &'a str) -> Vec<&'a str> {
+    vec![
+        "-f",
+        "/dev/null",
+        "start-server",
+        ";",
+        "set-option",
+        "-s",
+        "extended-keys",
+        "on",
+        ";",
+        "set-option",
+        "-s",
+        "extended-keys-format",
+        "csi-u",
+        ";",
+        "set-option",
+        "-as",
+        "terminal-features",
+        "xterm*:extkeys",
+        ";",
+        "new-session",
+        "-d",
+        "-s",
+        "crabigator",
+        "-x",
+        "120",
+        "-y",
+        "40",
+        "-c",
+        cwd,
+        "-e",
+        "CRABIGATOR_TMUX_CSI_U=1",
+        "/bin/zsh",
+        "-lic",
+        command,
+        ";",
+        "set-option",
+        "-g",
+        "status",
+        "off",
+        ";",
+        "set-option",
+        "-g",
+        "prefix",
+        "None",
+    ]
+}
+
 /// A separate tmux server keeps the session alive without a GUI and avoids
 /// inheriting the user's tmux configuration or changing their existing server.
 #[cfg(target_os = "macos")]
@@ -393,33 +448,7 @@ impl BackgroundSession {
         );
         let output = session
             .command()
-            .args([
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-d",
-                "-s",
-                "crabigator",
-                "-x",
-                "120",
-                "-y",
-                "40",
-                "-c",
-                cwd,
-                "/bin/zsh",
-                "-lic",
-                &command,
-                ";",
-                "set-option",
-                "-g",
-                "status",
-                "off",
-                ";",
-                "set-option",
-                "-g",
-                "prefix",
-                "None",
-            ])
+            .args(background_tmux_args(cwd, &command))
             .output()
             .context("Failed to start a background terminal")?;
         if !output.status.success() {
@@ -438,6 +467,7 @@ impl BackgroundSession {
         for name in [
             "TMUX",
             "TMUX_PANE",
+            "CRABIGATOR_TMUX_CSI_U",
             "CODEX_THREAD_ID",
             "CODEX_ROLLOUT_PATH",
             "CODEX_SESSION_PATH",
@@ -698,6 +728,26 @@ while IFS= read -r line; do
         let mut pauses = 0;
         wait_while_asleep(|| false, || pauses += 1);
         assert_eq!(pauses, 0);
+    }
+
+    #[test]
+    fn background_tmux_args_enable_csi_u_extended_keys_before_spawning_pane() {
+        let args = background_tmux_args("/tmp/repo", "exec 'crabigator' 'codex'");
+        let start_server = args.iter().position(|&a| a == "start-server").unwrap();
+        let ext_keys = args.iter().position(|&a| a == "extended-keys").unwrap();
+        let ext_fmt = args
+            .iter()
+            .position(|&a| a == "extended-keys-format")
+            .unwrap();
+        let new_session = args.iter().position(|&a| a == "new-session").unwrap();
+
+        assert!(start_server < ext_keys);
+        assert!(ext_keys < new_session);
+        assert!(ext_fmt < new_session);
+        assert_eq!(args[ext_keys + 1], "on");
+        assert_eq!(args[ext_fmt + 1], "csi-u");
+        assert!(args.contains(&"xterm*:extkeys"));
+        assert!(args.contains(&"CRABIGATOR_TMUX_CSI_U=1"));
     }
 
     #[test]

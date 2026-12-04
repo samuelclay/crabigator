@@ -27,6 +27,19 @@ pub const CURSOR_SHOW: &str = "\x1b[?25h";
 pub const FOCUS_GAINED: &[u8] = b"\x1b[I";
 pub const FOCUS_LOST: &[u8] = b"\x1b[O";
 
+// === Keyboard Modes ===
+
+/// Enable xterm modifyOtherKeys level 2 (`CSI > 4 ; 2 m`).
+///
+/// tmux ignores Kitty keyboard `CSI > 1 u` pushes, so inside a tmux server
+/// configured with `extended-keys` and `extended-keys-format csi-u`, this
+/// tells tmux to emit distinct `CSI u` sequences for shifted Ctrl shortcuts
+/// (`⌃)`, `⌃{`, `⌃}`) instead of collapsing `⌃}` to `0x1d` (`⌃]`).
+pub const MODIFY_OTHER_KEYS_ENABLE: &str = "\x1b[>4;2m";
+
+/// Reset xterm modifyOtherKeys (`CSI > 4 ; 0 m`).
+pub const MODIFY_OTHER_KEYS_DISABLE: &str = "\x1b[>4;0m";
+
 /// Move cursor to specific row and column (1-indexed)
 #[inline]
 pub fn cursor_to(row: u16, col: u16) -> String {
