@@ -30,6 +30,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.delay
 
 internal data class ModuleChange(val name: String, val kind: String, val additions: Int, val deletions: Int)
+internal data class TitleTimelineEntry(val isTopline: Boolean, val text: String, val timestamp: Long)
 internal class SessionModuleData(session: Session, details: Map<String, JSONObject>) {
     val history = details["recap_history"]?.array("history").orEmpty().filter { recapHeadline(it.text("headline")).isNotBlank() }
     private val latest = details["recap"]?.optJSONObject("latest")?.takeIf { recapHeadline(it.text("headline")).isNotBlank() } ?: history.lastOrNull()
@@ -42,6 +43,36 @@ internal class SessionModuleData(session: Session, details: Map<String, JSONObje
     val files = git?.array("files").orEmpty().map { ModuleChange(it.text("path"), it.text("status"), it.optInt("additions"), it.optInt("deletions")) }
     val changes = details["changes"]?.array("by_language").orEmpty().flatMap { it.array("changes") }.map { ModuleChange(it.text("name"), it.text("kind"), it.optInt("additions"), it.optInt("deletions")) }
     val commits = details["commit_history"]?.array("history")?.reversed() ?: git?.array("recent_commits").orEmpty()
+    val titleTimeline: List<TitleTimelineEntry>
+    val titleCount: Int
+    val toplineCount: Int
+    init {
+        val titlesJson = details["title_history"]?.optJSONArray("history")
+        val titleTimesJson = details["title_history"]?.optJSONArray("timestamps")
+        val toplinesJson = details["topline_history"]?.array("history").orEmpty()
+        val merged = mutableListOf<Pair<TitleTimelineEntry, Int>>()
+        var titlesSeen = 0
+        val titleTotal = titlesJson?.length() ?: 0
+        for (i in 0 until titleTotal) {
+            val text = titlesJson?.optString(i, "").orEmpty().trim()
+            if (text.isBlank()) continue
+            val ts = titleTimesJson?.optLong(i, 0L)?.coerceAtLeast(0L) ?: 0L
+            merged.add(TitleTimelineEntry(isTopline = false, text = text, timestamp = ts) to i)
+            titlesSeen++
+        }
+        var toplinesSeen = 0
+        toplinesJson.forEachIndexed { idx, obj ->
+            val text = obj.text("text").trim()
+            if (text.isBlank()) return@forEachIndexed
+            val ts = obj.optLong("updated_at", 0L).coerceAtLeast(0L)
+            merged.add(TitleTimelineEntry(isTopline = true, text = text, timestamp = ts) to (titleTotal + idx))
+            toplinesSeen++
+        }
+        merged.sortWith(compareByDescending<Pair<TitleTimelineEntry, Int>> { it.first.timestamp }.thenByDescending { it.second })
+        titleTimeline = merged.map { it.first }
+        titleCount = titlesSeen
+        toplineCount = toplinesSeen
+    }
     val stats = details["stats"] ?: JSONObject()
     /** The desktop's flow scene and dials ("flow" event); null until it sends one. */
     val flow = details["flow"]?.takeIf { it.optString("scene").isNotBlank() }
@@ -115,6 +146,34 @@ internal class ModuleSummary(data: SessionModuleData, prs: List<PullRequest>, pr
                     }
                 }
             }
+            if (prefs.visible("titles") && (data.toplineCount > 0 || data.titleCount > 1)) {
+                val newest = data.titleTimeline.firstOrNull()
+                val suffix = when {
+                    data.titleCount > 0 && data.toplineCount > 0 -> "${data.titleCount}t · ${data.toplineCount}tl"
+                    data.titleCount > 0 -> "${data.titleCount}"
+                    data.toplineCount > 0 -> "${data.toplineCount}"
+                    else -> ""
+                }
+                ModuleSection("Titles", newest?.text.orEmpty(), suffix, CrabColors.Title, "titles" in expanded, { toggle("titles") }, modifier = revealScope.moduleEntrance(5), updatedAt = newest?.timestamp ?: 0L) {
+                    Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        if (data.titleCount > 0 && data.toplineCount > 0) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("${data.titleCount} ${if (data.titleCount == 1) "title" else "titles"}", color = CrabColors.Title, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                Text("·", color = Muted, fontSize = 10.sp)
+                                Text("${data.toplineCount} ${if (data.toplineCount == 1) "topline" else "toplines"}", color = CrabColors.Yellow, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        data.titleTimeline.take(40).forEach { item ->
+                            val color = if (item.isTopline) CrabColors.Yellow else CrabColors.Title
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top) {
+                                Text(if (item.isTopline) "✦" else "·", color = color, fontSize = 12.sp)
+                                Text(item.text, color = color, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+                                ModuleAge(item.timestamp)
+                            }
+                        }
+                    }
+                }
+            }
         }
         // Outside the scroll: the scene fills the drawer as it shows and never scrolls.
         if (flow != null) Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterEnd) {
@@ -145,7 +204,7 @@ internal class ModuleSummary(data: SessionModuleData, prs: List<PullRequest>, pr
 @Composable private fun AnimatedVisibilityScope?.moduleEntrance(index: Int): Modifier {
     val offset = with(LocalDensity.current) { 18.dp.roundToPx() }
     return this?.run {
-        val delay = (4 - index) * 35
+        val delay = (5 - index) * 35
         val lift = tween<IntOffset>(320, delay, CubicBezierEasing(.18f, 1.25f, .36f, 1f))
         Modifier.animateEnterExit(
             enter = fadeIn(tween(180, delay)) + slideInVertically(lift) { offset } +

@@ -42,7 +42,7 @@ internal fun applySessionEvent(s: AppState, event: JSONObject): AppState = when 
         details = s.details + ("stats" to event),
         suggestion = event.text("suggestion").trim().ifEmpty { null },
     )
-    "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow" -> s.copy(details = s.details + (event.text("type") to event))
+    "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow", "title_history", "topline_history" -> s.copy(details = s.details + (event.text("type") to event))
     else -> s
 }
 class SessionModel(app: Application) : AndroidViewModel(app) {

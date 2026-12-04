@@ -64,7 +64,7 @@ private val Screen = Color(0xFF0B0F14)
 private val ROW_LABELS = listOf("recap" to "Recap", "sessionTime" to "Session time", "thinkingTime" to "Thinking time", "promptRecency" to "Last prompt", "completionRecency" to "Last completion", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context", "git" to "Git status", "changes" to "Changes", "flow" to "Flow scene")
 private val STAT_LABELS = listOf("sessionTime" to "Session time", "thinkingTime" to "Thinking time", "prompts" to "Prompts", "completions" to "Completions", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context")
 /** The drawer's widgets, with the colour each one's heading takes in the drawer drawing. */
-private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", "Pull requests", 0xFFAF87FF), Triple("commits", "Commits", 0xFFFF8700), Triple("git", "Git status", 0xFF5FFF5F), Triple("changes", "Changes", 0xFFFF87D7), Triple("flow", "Flow scene", 0xFFD7AF5F))
+private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", "Pull requests", 0xFFAF87FF), Triple("commits", "Commits", 0xFFFF8700), Triple("git", "Git status", 0xFF5FFF5F), Triple("changes", "Changes", 0xFFFF87D7), Triple("titles", "Titles", 0xFF58A6FF), Triple("flow", "Flow scene", 0xFFD7AF5F))
 
 /** What the List or the PR board shows: which sessions, how they are grouped, what a row holds and how large it is drawn. */
 @Composable internal fun BoardViewPanel(model: SessionModel, p: UiPreferences, list: Boolean) {
@@ -343,7 +343,7 @@ private object SampleRows {
         if (p.widgets) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(Hairline))
             Column(Modifier.fillMaxWidth().background(TileFill).padding(horizontal = 7.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val widths = listOf(.60f, .76f, .52f, .48f, .66f, .40f)
+                val widths = listOf(.60f, .76f, .52f, .48f, .66f, .56f, .40f)
                 DRAWER.forEachIndexed { index, (key, _, tone) -> if (p.visible(key)) Box(Modifier.fillMaxWidth(widths[index]).height(3.dp).background(Color(tone), RoundedCornerShape(2.dp))) }
             }
         }

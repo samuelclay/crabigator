@@ -40,4 +40,18 @@ class SessionModulesTest {
         assertEquals(9, data.stats.optInt("tools"))
         assertEquals("Roster recap", SessionModuleData(session, emptyMap()).recap)
     }
+    @Test fun mergesTitlesAndToplinesNewestFirst() {
+        val session = Session.parse(JSONObject("""{"id":"titles"}"""))
+        val data = SessionModuleData(session, mapOf(
+            "title_history" to JSONObject("""{"history":["Initial setup","Finish rollout"],"timestamps":[1000,1300]}"""),
+            "topline_history" to JSONObject("""{"history":[{"text":"Fixing iOS alerts","kind":"working","updated_at":1150},{"text":"Ready to deploy","kind":"ready","updated_at":1400}]}""")))
+        assertEquals(2, data.titleCount)
+        assertEquals(2, data.toplineCount)
+        assertEquals(listOf(
+            TitleTimelineEntry(isTopline = true, text = "Ready to deploy", timestamp = 1400),
+            TitleTimelineEntry(isTopline = false, text = "Finish rollout", timestamp = 1300),
+            TitleTimelineEntry(isTopline = true, text = "Fixing iOS alerts", timestamp = 1150),
+            TitleTimelineEntry(isTopline = false, text = "Initial setup", timestamp = 1000),
+        ), data.titleTimeline)
+    }
 }
