@@ -3,7 +3,7 @@
 //!
 //! The preferred glyph is hashed from the local crabigator session id, then
 //! walked forward so two live sessions never share a drawing until every
-//! drawing is already in use (more than 30 live sessions). The chosen mark
+//! drawing is already in use (more than 50 live sessions). The chosen mark
 //! is published to the cloud with the session. The dashboard draws that
 //! stored mark instead of picking its own.
 
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn known_seed_is_stable() {
         let mark = SessionMark::from_seed("crabigator-test");
-        assert_eq!(mark.glyph, "⊏◆⊐");
+        assert_eq!(mark.glyph, "░█░");
         assert_eq!(mark.bg, (122, 16, 36));
         assert_eq!(mark.fg, (255, 210, 168));
     }

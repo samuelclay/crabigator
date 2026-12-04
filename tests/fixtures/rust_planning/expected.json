@@ -16,16 +16,16 @@
   "session_id": "fixture-rust_planning",
   "session_mark": {
     "bg": [
-      196,
-      92,
-      18
+      0,
+      26,
+      72
     ],
     "fg": [
-      26,
-      18,
-      8
+      86,
+      234,
+      255
     ],
-    "glyph": "◖◆◗"
+    "glyph": "✧ω✧"
   },
   "terminal_title": null,
   "title_history": [],

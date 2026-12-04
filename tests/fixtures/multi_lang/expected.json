@@ -16,16 +16,16 @@
   "session_id": "fixture-multi_lang",
   "session_mark": {
     "bg": [
-      74,
-      8,
-      40
+      14,
+      42,
+      16
     ],
     "fg": [
-      255,
-      192,
-      216
+      124,
+      242,
+      102
     ],
-    "glyph": "⌈✦⌉"
+    "glyph": "⡳⣶⢞"
   },
   "terminal_title": null,
   "title_history": [],

@@ -11,7 +11,7 @@ import {
 describe('session mark', () => {
     it('matches the desktop picker for a known seed', () => {
         const mark = sessionMarkFromSeed('crabigator-test');
-        expect(mark.glyph).toBe('⊏◆⊐');
+        expect(mark.glyph).toBe('░█░');
         expect(mark.bg).toEqual([122, 16, 36]);
         expect(mark.fg).toEqual([255, 210, 168]);
         expect(mark.bg_hex).toBe('#7a1024');
