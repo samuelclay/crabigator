@@ -541,9 +541,8 @@ export const toplinePreviewHtml = `
             <div class="tp-home" aria-hidden="true"><span></span></div>
         </div>
     </div>
-    <figcaption class="topline-caption">
-        <span>Click any session to open it beside Topline, or answer a prompt directly.</span>
-        <button type="button" class="topline-reset" data-topline-reset hidden>Reset demo</button>
+    <figcaption class="topline-caption" hidden>
+        <button type="button" class="topline-reset" data-topline-reset>Reset demo</button>
     </figcaption>
 </figure>`;
 
@@ -1229,6 +1228,7 @@ export const toplinePreviewCss = `
     font-size: 14px;
     text-align: center;
 }
+.topline-caption[hidden] { display: none; }
 .topline-reset {
     padding: 4px 11px;
     border: 1px solid var(--line);
@@ -1238,7 +1238,6 @@ export const toplinePreviewCss = `
     font-size: 13px;
 }
 .topline-reset:hover { border-color: var(--peach); }
-.topline-reset[hidden] { display: none; }
 
 @media (max-width: 700px) {
     .topline-stage { margin-top: 30px; }
@@ -1264,7 +1263,7 @@ export const toplinePreviewJs = `
     const activeCountEl = stage.querySelector('[data-active-count]');
     const pillBadge = stage.querySelector('[data-pill-badge]');
     const detailPane = stage.querySelector('.tp-detail-pane');
-    const resetBtn = stage.querySelector('[data-topline-reset]');
+    const captionEl = stage.querySelector('.topline-caption');
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
 
     let selectedId = null;
@@ -1317,7 +1316,7 @@ export const toplinePreviewJs = `
         const btn = panel && panel.querySelector('[data-option="' + optIndex + '"]');
         if (btn) btn.classList.add('is-picked');
         answered.add(id);
-        if (isManual) resetBtn.hidden = false;
+        if (isManual) captionEl.hidden = false;
 
         const finish = () => {
             if (!answered.has(id)) return;
@@ -1358,7 +1357,7 @@ export const toplinePreviewJs = `
         clearTimer();
         answered.clear();
         if (!keepManual) manual = false;
-        resetBtn.hidden = true;
+        captionEl.hidden = true;
         DATA.filter(s => s.needsYou).forEach(s => {
             const row = stage.querySelector('[data-row="' + s.id + '"]');
             if (row) {
