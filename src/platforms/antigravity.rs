@@ -35,12 +35,20 @@ struct DbStamp {
     wal: Option<FileStamp>,
 }
 
+struct PendingTool {
+    index: usize,
+    call: Value,
+}
+
 #[derive(Default)]
 struct History {
     stats: PlatformStats,
     offset: u64,
     awaiting_reply: bool,
-    pending_tool: Option<Value>,
+    pending_tools: Vec<PendingTool>,
+    pending_step_index: Option<u64>,
+    pending_truncated: bool,
+    full_transcript_len: Option<u64>,
     title_db_stamp: Option<DbStamp>,
     last_title_check: Option<Instant>,
 }
@@ -338,9 +346,15 @@ impl History {
                 super::link_session_dir(id);
             }
         }
+        let old_prompts = self.stats.prompts;
+        let old_completions = self.stats.completions;
+        let old_tools = self.stats.total_tool_calls();
+        let old_mode = self.stats.mode;
+        let old_model = self.stats.model.clone();
+        let old_prompt = self.stats.active_prompt.clone();
         self.refresh_native_title(id, home.as_deref());
         self.stats.transcript_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
-        if let Some(file) = path.and_then(|p| fs::File::open(p).ok()) {
+        if let Some(file) = path.as_deref().and_then(|p| fs::File::open(p).ok()) {
             if file.metadata()?.len() < self.offset {
                 self.offset = 0;
                 self.stats.prompts = 0;
@@ -348,6 +362,10 @@ impl History {
                 self.stats.tools.clear();
                 self.stats.tool_timestamps.clear();
                 self.awaiting_reply = false;
+                self.pending_tools.clear();
+                self.pending_step_index = None;
+                self.pending_truncated = false;
+                self.full_transcript_len = None;
             }
             let (lines, offset) = crate::jsonl::read_pass(file, self.offset)?;
             for entry in lines
@@ -357,6 +375,18 @@ impl History {
                 self.count(&entry);
             }
             self.offset = offset;
+        }
+        let waiting_for_user = snapshot["tool_confirmation_pending"] == true
+            || (snapshot["agent_state"] == "tool_use"
+                && self
+                    .pending_tools
+                    .iter()
+                    .any(|p| p.call["name"] == "ask_question"));
+        if waiting_for_user && self.pending_truncated {
+            if let (Some(transcript), Some(step_index)) = (path.as_deref(), self.pending_step_index)
+            {
+                self.hydrate_full_tool_calls(transcript, step_index);
+            }
         }
         let stats = &mut self.stats;
         stats.model = snapshot["model"]["display_name"]
@@ -380,7 +410,12 @@ impl History {
         };
         stats.active_prompt = None;
         let state = if snapshot["tool_confirmation_pending"] == true {
-            let call = self.pending_tool.as_ref();
+            let call = self
+                .pending_tools
+                .iter()
+                .find(|p| p.call["name"] != "ask_question")
+                .or_else(|| self.pending_tools.first())
+                .map(|p| &p.call);
             stats.active_prompt = Some(ActivePrompt::Permission {
                 tool_name: call
                     .and_then(|c| c["name"].as_str())
@@ -391,11 +426,16 @@ impl History {
             SessionState::Permission
         } else if snapshot["agent_state"] == "tool_use"
             && self
-                .pending_tool
-                .as_ref()
-                .is_some_and(|c| c["name"] == "ask_question")
+                .pending_tools
+                .iter()
+                .any(|p| p.call["name"] == "ask_question")
         {
-            stats.active_prompt = self.pending_tool.as_ref().and_then(question_prompt);
+            let call = self
+                .pending_tools
+                .iter()
+                .find(|p| p.call["name"] == "ask_question")
+                .map(|p| &p.call);
+            stats.active_prompt = call.and_then(question_prompt);
             SessionState::Question
         } else {
             match snapshot["agent_state"].as_str() {
@@ -404,13 +444,70 @@ impl History {
                 _ => SessionState::Ready,
             }
         };
-        if stats.state != state {
+        if stats.state != state
+            || stats.prompts != old_prompts
+            || stats.completions != old_completions
+            || stats.total_tool_calls() != old_tools
+            || stats.mode != old_mode
+            || stats.model != old_model
+            || stats.active_prompt != old_prompt
+        {
             let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
             stats.last_updated = Some(now);
-            stats.idle_since = (state == SessionState::Complete).then_some(now);
-            stats.state = state;
+            if stats.state != state {
+                stats.idle_since = (state == SessionState::Complete).then_some(now);
+                stats.state = state;
+            }
         }
         Ok(())
+    }
+
+    fn hydrate_full_tool_calls(&mut self, transcript: &Path, step_index: u64) {
+        let full_path = transcript.with_file_name("transcript_full.jsonl");
+        if full_path == transcript {
+            self.pending_truncated = false;
+            return;
+        }
+        let Ok(meta) = fs::metadata(&full_path) else {
+            return;
+        };
+        let len = meta.len();
+        if self.full_transcript_len == Some(len) {
+            return;
+        }
+        self.full_transcript_len = Some(len);
+        let Some(full_calls) = read_full_tool_calls(&full_path, step_index) else {
+            return;
+        };
+        for pending in &mut self.pending_tools {
+            if let Some(full) = full_calls.get(pending.index) {
+                pending.call = full.clone();
+            }
+        }
+        self.pending_truncated = false;
+    }
+
+    fn complete_pending_tool(&mut self, content: &str) {
+        if self.pending_tools.is_empty() {
+            return;
+        }
+        let is_question_answer = content.lines().any(|line| line.starts_with("A1: "));
+        let idx = if is_question_answer {
+            self.pending_tools
+                .iter()
+                .position(|p| p.call["name"] == "ask_question")
+        } else {
+            self.pending_tools
+                .iter()
+                .position(|p| p.call["name"] != "ask_question")
+        }
+        .unwrap_or(0);
+        self.pending_tools.remove(idx);
+        if self.pending_tools.is_empty() {
+            self.pending_step_index = None;
+            self.pending_truncated = false;
+            self.full_transcript_len = None;
+        }
     }
 
     fn count(&mut self, entry: &Value) {
@@ -418,11 +515,17 @@ impl History {
             .as_str()
             .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
             .map(|d| d.timestamp_millis() as f64 / 1000.0);
-        if matches!(
-            entry["type"].as_str(),
-            Some("GENERIC" | "USER_INPUT" | "PLANNER_RESPONSE" | "ERROR_MESSAGE")
-        ) {
-            self.pending_tool = None;
+        match entry["type"].as_str() {
+            Some("USER_INPUT" | "PLANNER_RESPONSE" | "ERROR_MESSAGE") => {
+                self.pending_tools.clear();
+                self.pending_step_index = None;
+                self.pending_truncated = false;
+                self.full_transcript_len = None;
+            }
+            Some("GENERIC") => {
+                self.complete_pending_tool(entry["content"].as_str().unwrap_or(""));
+            }
+            _ => {}
         }
         if user_prompt(entry).is_some() {
             self.stats.prompts += 1;
@@ -436,7 +539,22 @@ impl History {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        self.pending_tool = calls.last().cloned();
+        self.pending_tools = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| PendingTool {
+                index,
+                call: call.clone(),
+            })
+            .collect();
+        self.pending_step_index = entry["step_index"].as_u64();
+        self.pending_truncated = entry["truncated_fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|f| f == "tool_calls"))
+            || calls
+                .iter()
+                .any(|c| c["name"] == "ask_question" && question_prompt(c).is_none());
+        self.full_transcript_len = None;
         for call in calls {
             if let Some(name) = call["name"].as_str() {
                 *self.stats.tools.entry(name.to_owned()).or_default() += 1;
@@ -454,6 +572,25 @@ impl History {
             self.awaiting_reply = false;
         }
     }
+}
+
+fn read_full_tool_calls(path: &Path, step_index: u64) -> Option<Vec<Value>> {
+    use std::io::BufRead;
+    let file = fs::File::open(path).ok()?;
+    let step_token = step_index.to_string();
+    let mut found = None;
+    for line in io::BufReader::new(file).lines().map_while(Result::ok) {
+        if !line.contains("PLANNER_RESPONSE") || !line.contains(&step_token) {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if entry["type"] == "PLANNER_RESPONSE" && entry["step_index"].as_u64() == Some(step_index) {
+            found = entry["tool_calls"].as_array().cloned();
+        }
+    }
+    found
 }
 
 fn question_prompt(call: &Value) -> Option<ActivePrompt> {
@@ -646,5 +783,220 @@ mod tests {
             Ok(None)
         );
         assert_eq!(read_conversation_title(&db, "not-a-uuid"), Ok(None));
+    }
+
+    #[test]
+    fn keeps_ask_question_open_when_parallel_tool_completes_first() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = json!({
+            "conversation_id": id,
+            "agent_state": "tool_use",
+            "transcript_path": path,
+        });
+        let mut log = fs::File::create(&path).unwrap();
+        let mut history = History::default();
+
+        // Case 1: [update_steps, ask_question] where update_steps finishes first.
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nAsk\n</USER_REQUEST>"})
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "update_steps", "args": {"steps": []}},
+                    {"name": "ask_question", "args": {"questions": r#"[{"question":"Layout?","options":["Compact","Expanded"],"is_multi_select":false}]"#}}
+                ]
+            })
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 2, "type": "GENERIC", "content": "Created At: ...\nOK"})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert!(matches!(
+            history.stats.active_prompt,
+            Some(ActivePrompt::Question { ref questions })
+                if questions.len() == 1 && questions[0].question == "Layout?"
+        ));
+
+        // Once ask_question finishes, it clears back to Thinking.
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 3, "type": "GENERIC", "content": "A1: Compact"})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert!(history.stats.active_prompt.is_none());
+
+        // Case 2: [ask_question, update_steps] where ask_question is NOT the last call.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "ask_question", "args": {"questions": r#"[{"question":"Theme?","options":["Dark","Light"],"is_multi_select":false}]"#}},
+                    {"name": "update_steps", "args": {"steps": []}}
+                ]
+            })
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert!(matches!(
+            history.stats.active_prompt,
+            Some(ActivePrompt::Question { ref questions }) if questions[0].question == "Theme?"
+        ));
+
+        // Sibling finishes while ask_question is still waiting.
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 5, "type": "GENERIC", "content": "OK"})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert!(matches!(
+            history.stats.active_prompt,
+            Some(ActivePrompt::Question { ref questions }) if questions[0].question == "Theme?"
+        ));
+    }
+
+    #[test]
+    fn hydrates_truncated_ask_question_from_full_transcript() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let full_path = dir.path().join("transcript_full.jsonl");
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = json!({
+            "conversation_id": id,
+            "agent_state": "tool_use",
+            "transcript_path": path,
+        });
+        let mut log = fs::File::create(&path).unwrap();
+        let mut full_log = fs::File::create(&full_path).unwrap();
+        let mut history = History::default();
+
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 37,
+                "type": "PLANNER_RESPONSE",
+                "truncated_fields": ["tool_calls"],
+                "tool_calls": [
+                    {"name": "update_steps", "args": {"steps": []}},
+                    {"name": "ask_question", "args": {"questions": "[{\"question\":\"First?\",\"options\":[\"One\n<truncated 200 bytes>"}}
+                ]
+            })
+        )
+        .unwrap();
+        // Sibling finishes before transcript_full.jsonl has flushed this step.
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 38, "type": "GENERIC", "content": "OK"})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert!(history.stats.active_prompt.is_none());
+        let first_updated = history.stats.last_updated;
+
+        // Now transcript_full.jsonl flushes the complete entry (array form).
+        writeln!(
+            full_log,
+            "{}",
+            json!({
+                "step_index": 37,
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "update_steps", "args": {"steps": []}},
+                    {
+                        "name": "ask_question",
+                        "args": {
+                            "questions": [
+                                {"question": "First?", "options": ["One", "Two"], "is_multi_select": false},
+                                {"question": "Second?", "options": ["Alpha", "Beta"], "is_multi_select": true}
+                            ]
+                        }
+                    }
+                ]
+            })
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert!(history.stats.last_updated != first_updated);
+        assert!(matches!(
+            history.stats.active_prompt,
+            Some(ActivePrompt::Question { ref questions })
+                if questions.len() == 2
+                    && questions[0].question == "First?"
+                    && questions[1].multi_select
+        ));
+    }
+
+    #[test]
+    fn bumps_last_updated_when_prompts_or_tools_change_while_thinking() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = json!({
+            "conversation_id": id,
+            "agent_state": "working",
+            "transcript_path": path,
+        });
+        let mut log = fs::File::create(&path).unwrap();
+        let mut history = History::default();
+
+        history.update(&status).unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
+        let t0 = history.stats.last_updated;
+
+        std::thread::sleep(Duration::from_millis(2));
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nFix it\n</USER_REQUEST>"})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        let t1 = history.stats.last_updated;
+        assert_eq!(history.stats.prompts, 1);
+        assert!(t1 > t0);
+
+        std::thread::sleep(Duration::from_millis(2));
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [{"name": "read_file", "args": {}}]})
+        )
+        .unwrap();
+        history.update(&status).unwrap();
+        let t2 = history.stats.last_updated;
+        assert_eq!(history.stats.total_tool_calls(), 1);
+        assert!(t2 > t1);
     }
 }

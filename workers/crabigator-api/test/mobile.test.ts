@@ -653,6 +653,24 @@ it.each([false, true])('alerts on a permission that becomes a question with ques
         await event({ type: 'state', state: 'permission' });
         await notify();
         expect(calls).toEqual(['background', 'alert', 'background', 'alert']);
+        calls.length = 0;
+        // Sequential questions in the same turn also alert again after the prior
+        // unstructured question closes, both unstructured and structured.
+        await event({ type: 'state', state: 'thinking' });
+        await notify();
+        await event({ type: 'stats', prompts: 3 });
+        await event({ type: 'state', state: 'question' });
+        await notify();
+        await event({ type: 'state', state: 'thinking' });
+        await notify();
+        await event({ type: 'state', state: 'question' });
+        await notify();
+        await event({ type: 'state', state: 'thinking' });
+        await notify();
+        await event({ type: 'state', state: 'question' });
+        await event({ type: 'prompt', prompt });
+        await notify();
+        expect(calls).toEqual(['background', 'alert', 'background', 'alert', 'background', 'alert']);
     } finally { mocked.mockRestore(); desktop.close(); }
 });
 

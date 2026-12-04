@@ -1444,8 +1444,12 @@ export class SessionDO implements DurableObject {
         // kind is the same request.
         const sameOpenRequest = this.persistentState.notificationPrompt === undefined
             && !this.persistentState.notificationLapsed;
+        // Once an unstructured request closes or is answered, a later request in
+        // the same turn (even of the same kind) needs a new notification ID.
         const fresh = !this.persistentState.notificationId || turn !== this.persistentState.notificationTurn
             || (kind !== this.persistentState.notificationKind && !sameOpenRequest)
+            || (this.persistentState.notificationLapsed === true
+                && (this.persistentState.notificationPrompt === undefined || signature === undefined))
             || (signature !== undefined && this.persistentState.notificationPrompt !== undefined
                 && signature !== this.persistentState.notificationPrompt);
         const changed = fresh || (signature !== undefined && signature !== this.persistentState.notificationPrompt)
