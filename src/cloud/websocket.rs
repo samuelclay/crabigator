@@ -12,7 +12,9 @@ use tokio_tungstenite::{
     tungstenite::{http::Request, Message},
 };
 
-use super::events::{CloudEvent, CloudToDesktopMessage, KeyStep, ViewerStatus};
+use super::events::{
+    CloudEvent, CloudToDesktopMessage, KeyStep, ToplineHistoryEntry, ViewerStatus,
+};
 
 /// Spawn request received from cloud
 pub struct SpawnRequest {
@@ -37,6 +39,8 @@ pub struct CloudWebSocket {
     spawn_rx: mpsc::Receiver<SpawnRequest>,
     /// Receiver for "PR dispositions changed" nudges
     pr_overrides_changed_rx: mpsc::Receiver<()>,
+    /// Receiver for AI-generated topline history pushed from the cloud
+    topline_history_rx: mpsc::Receiver<Vec<ToplineHistoryEntry>>,
     /// Receiver that completes when the connection closes
     shutdown_rx: mpsc::Receiver<()>,
 }
@@ -109,6 +113,10 @@ impl CloudWebSocket {
         // Channel for PR disposition change nudges (cloud -> desktop)
         let (pr_overrides_changed_tx, pr_overrides_changed_rx) = mpsc::channel::<()>(4);
 
+        // Channel for AI-generated topline history updates (cloud -> desktop)
+        let (topline_history_tx, topline_history_rx) =
+            mpsc::channel::<Vec<ToplineHistoryEntry>>(8);
+
         // Channel to signal when connection closes (read task will signal this)
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
 
@@ -158,6 +166,9 @@ impl CloudWebSocket {
                             // A full channel already holds a pending nudge.
                             let _ = pr_overrides_changed_tx.try_send(());
                         }
+                        Ok(CloudToDesktopMessage::ToplineHistory { history }) => {
+                            let _ = topline_history_tx.try_send(history);
+                        }
                         Ok(CloudToDesktopMessage::Ping) | Err(_) => {}
                     }
                 }
@@ -175,6 +186,7 @@ impl CloudWebSocket {
             viewer_status_rx,
             spawn_rx,
             pr_overrides_changed_rx,
+            topline_history_rx,
             shutdown_rx,
         })
     }
@@ -190,6 +202,7 @@ pub struct WebSocketHandle {
     viewer_status_rx: mpsc::Receiver<ViewerStatus>,
     spawn_rx: mpsc::Receiver<SpawnRequest>,
     pr_overrides_changed_rx: mpsc::Receiver<()>,
+    topline_history_rx: mpsc::Receiver<Vec<ToplineHistoryEntry>>,
 }
 
 impl CloudWebSocket {
@@ -204,6 +217,7 @@ impl CloudWebSocket {
             viewer_status_rx: self.viewer_status_rx,
             spawn_rx: self.spawn_rx,
             pr_overrides_changed_rx: self.pr_overrides_changed_rx,
+            topline_history_rx: self.topline_history_rx,
         };
         (handle, self.shutdown_rx)
     }
@@ -251,6 +265,11 @@ impl WebSocketHandle {
     /// Try to receive a spawn request (non-blocking)
     pub fn try_recv_spawn(&mut self) -> Option<SpawnRequest> {
         self.spawn_rx.try_recv().ok()
+    }
+
+    /// Try to receive a topline history update from the cloud (non-blocking)
+    pub fn try_recv_topline_history(&mut self) -> Option<Vec<ToplineHistoryEntry>> {
+        self.topline_history_rx.try_recv().ok()
     }
 
     /// Check if the connection is still alive

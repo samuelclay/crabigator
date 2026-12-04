@@ -382,6 +382,21 @@ pub struct TitleHistoryEvent {
     pub event_type: String,
     /// All terminal titles from this session
     pub history: Vec<String>,
+    /// Unix timestamps (seconds) matching each entry in `history`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timestamps: Vec<u64>,
+}
+
+/// A single AI-generated topline pushed back from the Worker.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ToplineHistoryEntry {
+    pub text: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub needs_you: bool,
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 /// Slack permalinks pasted during this session.
@@ -420,10 +435,11 @@ impl PrSlackThreadsEvent {
 }
 
 impl TitleHistoryEvent {
-    pub fn new(history: Vec<String>) -> Self {
+    pub fn new(history: Vec<String>, timestamps: Vec<u64>) -> Self {
         Self {
             event_type: "title_history".to_string(),
             history,
+            timestamps,
         }
     }
 }
@@ -747,6 +763,9 @@ pub enum CloudToDesktopMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         platform: Option<String>,
     },
+    /// AI-generated topline history pushed back from the cloud for the Titles module.
+    #[serde(rename = "topline_history")]
+    ToplineHistory { history: Vec<ToplineHistoryEntry> },
 }
 
 /// The page fields of a question prompt, read from the terminal screen.
@@ -920,8 +939,8 @@ impl SessionEventBuilder {
     }
 
     /// Build a title history event
-    pub fn title_history(history: Vec<String>) -> CloudEvent {
-        CloudEvent::TitleHistory(TitleHistoryEvent::new(history))
+    pub fn title_history(history: Vec<String>, timestamps: Vec<u64>) -> CloudEvent {
+        CloudEvent::TitleHistory(TitleHistoryEvent::new(history, timestamps))
     }
 
     pub fn slack_threads(threads: Vec<crate::slack::SlackThread>) -> CloudEvent {

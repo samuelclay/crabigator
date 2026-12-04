@@ -331,6 +331,10 @@ pub struct App {
     display_title: Option<String>,
     /// History of all terminal titles during this session
     title_history: Vec<String>,
+    /// Unix timestamps (seconds) matching `title_history`
+    title_timestamps: Vec<u64>,
+    /// Chronological AI-generated toplines pushed back from the cloud
+    topline_history: Vec<crate::cloud::ToplineHistoryEntry>,
     /// Time taken for initial git refresh (set once on first load)
     initial_git_time_ms: Option<u64>,
     /// Time taken for initial diff parsing (set once on first load)
@@ -631,6 +635,8 @@ impl App {
             terminal_title: None,
             display_title: None,
             title_history: Vec::new(),
+            title_timestamps: Vec::new(),
+            topline_history: Vec::new(),
             initial_git_time_ms: None,
             initial_diff_time_ms: None,
             last_cloud_state: None,
@@ -1759,6 +1765,8 @@ impl App {
             recap_history: self.recap_manager.history(),
             terminal_title: Some(self.status_bar_title()),
             title_history: &self.title_history,
+            title_timestamps: &self.title_timestamps,
+            topline_history: &self.topline_history,
             prs: self.pr_tracker.prs(),
             slack_threads: self.pr_tracker.slack_threads(),
             ports: self.port_monitor.ports(),
@@ -1784,6 +1792,7 @@ impl App {
         self.diff_version.hash(&mut hasher);
         self.display_title.hash(&mut hasher);
         self.title_history.len().hash(&mut hasher);
+        self.topline_history.len().hash(&mut hasher);
         self.recap_manager.history().len().hash(&mut hasher);
         self.port_monitor.ports().len().hash(&mut hasher);
         self.issue_tracker.issues().len().hash(&mut hasher);
@@ -2001,6 +2010,8 @@ impl App {
             self.port_monitor.ports().hash(&mut hasher);
             self.issue_tracker.issues().hash(&mut hasher);
             self.title_history.hash(&mut hasher);
+            self.title_timestamps.hash(&mut hasher);
+            self.topline_history.hash(&mut hasher);
             self.recap_manager.history().len().hash(&mut hasher);
             if self.status_modules.shows_module(MiddleModule::Usage) {
                 (now_ms / 1_000).hash(&mut hasher);
@@ -2120,6 +2131,8 @@ impl App {
             recap_history: self.recap_manager.history(),
             terminal_title: Some(status_bar_title),
             title_history: &self.title_history,
+            title_timestamps: &self.title_timestamps,
+            topline_history: &self.topline_history,
             prs: self.pr_tracker.prs(),
             slack_threads: self.pr_tracker.slack_threads(),
             ports: self.port_monitor.ports(),
@@ -3214,6 +3227,11 @@ impl App {
             );
             if !is_default && !self.title_history.contains(&title) {
                 self.title_history.push(title.clone());
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                self.title_timestamps.push(now_secs);
             }
             self.send_cloud_title_event(title);
         }
@@ -3237,6 +3255,7 @@ impl App {
         if !self.title_history.is_empty() {
             client.send_event(SessionEventBuilder::title_history(
                 self.title_history.clone(),
+                self.title_timestamps.clone(),
             ));
         }
     }
@@ -3768,6 +3787,18 @@ impl App {
                 ) {
                     eprintln!("Failed to spawn terminal: {error}");
                 }
+            }
+
+            // Handle incoming AI topline history updates from the cloud
+            let mut topline_changed = false;
+            while let Some(history) = client.try_recv_topline_history() {
+                if self.topline_history != history {
+                    self.topline_history = history;
+                    topline_changed = true;
+                }
+            }
+            if topline_changed {
+                self.last_status_bar_hash = None;
             }
 
             // Handle incoming key sequences (for Tab instructions)

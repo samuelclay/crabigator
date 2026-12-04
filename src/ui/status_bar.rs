@@ -3221,6 +3221,8 @@ mod tests {
             recap_history: &[],
             terminal_title: Some("Rotatable modules"),
             title_history: &[],
+            title_timestamps: &[],
+            topline_history: &[],
             prs: &[],
             slack_threads: &[],
             ports: &[],

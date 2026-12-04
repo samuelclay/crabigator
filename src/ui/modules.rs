@@ -382,6 +382,8 @@ pub struct ModuleData<'a> {
     pub recap_history: &'a [TurnRecap],
     pub terminal_title: Option<&'a str>,
     pub title_history: &'a [String],
+    pub title_timestamps: &'a [u64],
+    pub topline_history: &'a [crate::cloud::ToplineHistoryEntry],
     pub prs: &'a [SessionPr],
     pub slack_threads: &'a [SlackThread],
     pub ports: &'a [ListeningPort],
@@ -434,7 +436,9 @@ pub(crate) fn middle_slot_natural_rows(
                 MiddleModule::Usage => usage::usage_natural_rows(data.session_stats),
                 MiddleModule::Ports => ports::ports_natural_rows(data.ports),
                 MiddleModule::Issues => issues::issues_natural_rows(data.issues),
-                MiddleModule::Titles => titles::titles_natural_rows(data.title_history),
+                MiddleModule::Titles => {
+                    titles::titles_natural_rows(data.title_history, data.topline_history)
+                }
                 MiddleModule::Changes => {
                     if pinned > 0 && data.diff_summary.by_language_slice().is_empty() {
                         0
@@ -516,7 +520,13 @@ pub(crate) fn render_module_rows(
             ports::render_ports_rows(width, remaining, data.ports, data.ports_loading)
         }
         MiddleModule::Issues => issues::render_issues_rows(width, remaining, data.issues),
-        MiddleModule::Titles => titles::render_titles_rows(width, remaining, data.title_history),
+        MiddleModule::Titles => titles::render_titles_rows(
+            width,
+            remaining,
+            data.title_history,
+            data.title_timestamps,
+            data.topline_history,
+        ),
         MiddleModule::Changes => render_semantic_changes_rows(
             width,
             remaining,
@@ -613,6 +623,8 @@ pub(crate) fn middle_slot_content_hash(
         }
         SlotContent::Module(MiddleModule::Titles) => {
             data.title_history.hash(&mut hasher);
+            data.title_timestamps.hash(&mut hasher);
+            data.topline_history.hash(&mut hasher);
         }
     }
 

@@ -845,6 +845,13 @@ impl CloudClient {
         self.ws_handle.as_mut()?.try_recv_spawn()
     }
 
+    /// Try to receive a topline history update from cloud (non-blocking).
+    pub fn try_recv_topline_history(
+        &mut self,
+    ) -> Option<Vec<super::events::ToplineHistoryEntry>> {
+        self.ws_handle.as_mut()?.try_recv_topline_history()
+    }
+
     /// Poll for viewer status changes and update internal state
     /// Keep refresh requests even if a later heartbeat needs no refresh.
     pub fn poll_viewer_status(&mut self) -> super::events::ViewerStatus {
