@@ -124,12 +124,13 @@ struct SessionModules: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(Array(data.commits.enumerated()), id: \.offset) { _, commit in
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(commit.text("short_hash")).foregroundStyle(Crab.orange)
-                                    Text(commit.text("subject")).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                                    commitText(commit)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     ModuleAge(timestamp: commit.int("timestamp"))
                                 }.font(.system(size: 11, design: .monospaced))
                             }
-                        }.padding(.horizontal, 12).padding(.bottom, 10)
+                        }.textSelection(.enabled).padding(.horizontal, 12).padding(.bottom, 10)
                     }
                 }
                 if prefs.visible("titles") && (data.toplineCount > 0 || data.titleCount > 1) {
@@ -248,6 +249,13 @@ struct SessionModules: View {
         ["recap", "prs", "git", "changes", "commits", "titles"].firstIndex(of: key) ?? 0
     }
     private func detailText(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Crab.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 10) }
+    private func commitText(_ commit: JSON) -> Text {
+        let hash = commit.text("short_hash")
+        let subject = commit.text("subject")
+        if hash.isEmpty { return Text(subject).foregroundStyle(.secondary) }
+        if subject.isEmpty { return Text(hash).foregroundStyle(Crab.orange) }
+        return Text("\(Text(hash).foregroundStyle(Crab.orange)) \(Text(subject).foregroundStyle(.secondary))")
+    }
     private func changeRows(_ rows: [ModuleChange]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in

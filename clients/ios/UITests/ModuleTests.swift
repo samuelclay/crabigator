@@ -67,7 +67,9 @@ final class ModuleTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["LanguagePicker"].exists)
         app.buttons["module-changes"].tap()
         app.buttons["module-commits"].tap()
-        XCTAssertTrue(app.staticTexts["abc1234"].exists)
+        XCTAssertTrue(app.staticTexts["abc1234 Add language selection"].exists)
+        XCTAssertFalse(app.staticTexts["abc1234"].exists)
+        capture("Commits expanded")
         app.buttons["module-commits"].tap()
         waitForHeight(terminal, collapsedHeight)
         let summary = app.buttons["session-summary"]
