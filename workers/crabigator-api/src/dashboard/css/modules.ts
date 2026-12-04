@@ -60,7 +60,8 @@ body[data-row-spacing="relaxed"] .session-row .session-info, body[data-row-spaci
 .module-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-mid); font-weight: normal; }
 .module-age { flex: none; color: var(--text-dim); font-size: 0.625rem; white-space: nowrap; }
 .module-recap > .module-summary { color: #22d3ee; }
-.module-prs > .module-summary, .module-titles > .module-summary { color: #bc8cff; }
+.module-prs > .module-summary { color: #bc8cff; }
+.module-titles > .module-summary { color: #58a6ff; }
 .module-git > .module-summary { color: #5fff5f; }
 .module-commits > .module-summary { color: var(--text-mid); }
 /* A zero-fraction track can reopen midway through closing, even as live content changes height. */

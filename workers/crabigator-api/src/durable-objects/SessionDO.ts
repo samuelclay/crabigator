@@ -2,6 +2,7 @@ import { SessionArchive } from './session-archive';
 import { cleanRecap, cleanRecapEvent, hasRecapContent } from '../recap';
 import { SESSION_DISCONNECT_GRACE_MS } from '../session-presence';
 import { notifyMobilePrompt } from '../mobile-push';
+import { loadToplineHistory } from '../topline';
 import type {
     SessionEvent,
     SessionState,
@@ -13,6 +14,8 @@ import type {
     ChangesEvent,
     SlackThread,
     StatsEvent, FlowEvent,
+    ToplineHistoryEntry,
+    ToplineHistoryEvent,
 } from '../types/session';
 import type { Env } from '../types/env';
 import {
@@ -91,6 +94,10 @@ interface PersistentState {
     notificationLapsed?: boolean;
     lastTitle: string | null;
     lastTitleHistory: string[] | null;
+    /** Unix timestamp (seconds) when each title in lastTitleHistory was first seen. */
+    lastTitleTimestamps?: Record<string, number>;
+    /** Chronological AI-generated toplines for this session, oldest first. */
+    lastToplineHistory?: ToplineHistoryEntry[];
     /** Most recent recap event (status + latest finished recap). */
     lastRecap: any | null;
     /** Full recap history for this session, oldest first. */
@@ -400,6 +407,8 @@ export class SessionDO implements DurableObject {
                 return this.handleViewerActive();
             case '/pr-overrides-changed':
                 return this.handlePrOverridesChanged();
+            case '/topline':
+                return this.handleToplineUpdate(request);
             case '/spawn':
                 return this.handleSpawn(request);
             default:
@@ -509,6 +518,18 @@ export class SessionDO implements DurableObject {
             this.notifyDesktopViewerStatus(true);
         }
         if (this.hasPendingAttention()) this.notifyMobileAttention();
+        if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
+            try {
+                this.sendToDesktop({
+                    type: 'topline_history',
+                    history: this.persistentState.lastToplineHistory,
+                });
+            } catch {
+                // Socket may close before replay completes.
+            }
+        } else if (this.persistentState.sessionId) {
+            this.state.waitUntil(this.hydrateToplineHistory(true));
+        }
 
         // Event handling is done via webSocketMessage/webSocketClose/webSocketError methods
         // instead of addEventListener, enabling the DO to hibernate between messages
@@ -991,11 +1012,29 @@ export class SessionDO implements DurableObject {
                 }
                 break;
             case 'title_history': {
-                const history = JSON.stringify(event.history || []);
+                const incomingHistory = event.history || [];
+                const history = JSON.stringify(incomingHistory);
                 const changed = history !== JSON.stringify(this.persistentState.lastTitleHistory);
-                this.persistentState.lastTitleHistory = event.history;
+                this.persistentState.lastTitleHistory = incomingHistory;
+                const tsMap = { ...(this.persistentState.lastTitleTimestamps || {}) };
+                const incomingTs = Array.isArray(event.timestamps) ? event.timestamps : [];
+                const nowSec = Math.floor(Date.now() / 1000);
+                for (let i = 0; i < incomingHistory.length; i++) {
+                    const title = incomingHistory[i];
+                    const explicit = incomingTs[i];
+                    if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+                        tsMap[title] = Math.floor(explicit);
+                    } else if (!tsMap[title]) {
+                        tsMap[title] = nowSec - (incomingHistory.length - 1 - i);
+                    }
+                }
+                this.persistentState.lastTitleTimestamps = tsMap;
+                event = {
+                    ...event,
+                    timestamps: this.titleTimestampsFor(incomingHistory),
+                };
                 persistentChanged = true;
-                const newest = event.history?.[event.history.length - 1] || '';
+                const newest = incomingHistory[incomingHistory.length - 1] || '';
                 if (changed && newest && newest !== (this.persistentState.lastTitle || '')) {
                     const previousTitle = this.persistentState.lastTitle || '';
                     this.persistentState.lastTitle = newest;
@@ -1008,7 +1047,7 @@ export class SessionDO implements DurableObject {
                 // the PR board can pick the newest title among a PR's sessions
                 // the way the desktop board does — which means only a real
                 // change may move it.
-                if (changed && event.history?.length && this.persistentState.sessionId) {
+                if (changed && incomingHistory.length && this.persistentState.sessionId) {
                     this.env.DB.prepare(
                         'UPDATE sessions SET titles = ?, titles_changed_at = ? WHERE id = ?'
                     )
@@ -1323,8 +1362,20 @@ export class SessionDO implements DurableObject {
             const titleHistoryEvent: SessionEvent = {
                 type: 'title_history',
                 history: this.persistentState.lastTitleHistory,
+                timestamps: this.titleTimestampsFor(this.persistentState.lastTitleHistory),
             };
             this.sendViewerEvent(viewer, titleHistoryEvent);
+        }
+
+        // Send AI-generated topline history if available, or hydrate once from D1.
+        if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
+            const toplineHistoryEvent: ToplineHistoryEvent = {
+                type: 'topline_history',
+                history: this.persistentState.lastToplineHistory,
+            };
+            this.sendViewerEvent(viewer, toplineHistoryEvent);
+        } else if (this.persistentState.lastToplineHistory === undefined && (this.persistentState.sessionId || this.sessionInfo?.id)) {
+            this.state.waitUntil(this.hydrateToplineHistory(false));
         }
 
         // Send the latest recap (and its full history) so a freshly-loaded
@@ -1757,10 +1808,93 @@ export class SessionDO implements DurableObject {
         this.archiveDirty.clear();
     }
 
+    private titleTimestampsFor(history: string[] | null | undefined): number[] {
+        if (!history?.length) return [];
+        const map = this.persistentState.lastTitleTimestamps || {};
+        return history.map(title => map[title] || 0);
+    }
+
+    private async hydrateToplineHistory(notifyDesktop: boolean, sessionIdOverride?: string): Promise<boolean> {
+        const sessionId = sessionIdOverride || this.persistentState.sessionId || this.sessionInfo?.id;
+        if (!sessionId || this.persistentState.lastToplineHistory !== undefined) return false;
+        const rows = await loadToplineHistory(this.env, sessionId, 50);
+        if (this.persistentState.lastToplineHistory !== undefined) return false;
+        this.persistentState.lastToplineHistory = rows;
+        if (!rows.length) return false;
+        await this.state.storage.put('persistentState', this.persistentState);
+        const event: ToplineHistoryEvent = { type: 'topline_history', history: rows };
+        this.broadcast(event);
+        if (notifyDesktop && this.liveDesktopSocket()) {
+            try {
+                this.sendToDesktop(event);
+            } catch {
+                // Ignore if desktop closed mid-replay.
+            }
+        }
+        return true;
+    }
+
+    private async handleToplineUpdate(request: Request): Promise<Response> {
+        if (request.method !== 'POST') {
+            return new Response('Method not allowed', { status: 405 });
+        }
+        let body: Partial<ToplineHistoryEntry> & { session_id?: string };
+        try {
+            body = await request.json();
+        } catch {
+            return new Response('Invalid JSON', { status: 400 });
+        }
+        const text = typeof body.text === 'string' ? body.text.trim() : '';
+        if (!text) return new Response('Missing text', { status: 400 });
+        const kind = body.kind === 'ask' || body.kind === 'ready' || body.kind === 'working' || body.kind === 'done'
+            ? body.kind
+            : 'done';
+        const entry: ToplineHistoryEntry = {
+            text,
+            kind,
+            needs_you: Boolean(body.needs_you),
+            updated_at: typeof body.updated_at === 'number' && Number.isFinite(body.updated_at) && body.updated_at > 0
+                ? Math.floor(body.updated_at)
+                : Math.floor(Date.now() / 1000),
+        };
+        const sessionId = body.session_id || this.persistentState.sessionId || this.sessionInfo?.id;
+        let hydrated = false;
+        if (this.persistentState.lastToplineHistory === undefined && sessionId) {
+            const loaded = await loadToplineHistory(this.env, sessionId, 50);
+            this.persistentState.lastToplineHistory = loaded;
+            hydrated = loaded.length > 0;
+        }
+        const history = [...(this.persistentState.lastToplineHistory || [])];
+        const last = history[history.length - 1];
+        const sameAsLast = last && last.text.trim().toLowerCase() === text.toLowerCase();
+        if (!sameAsLast) {
+            history.push(entry);
+        }
+        const trimmed = history.slice(-50);
+        if (sameAsLast && !hydrated) {
+            return Response.json({ ok: true, count: trimmed.length });
+        }
+        this.persistentState.lastToplineHistory = trimmed;
+        await this.state.storage.put('persistentState', this.persistentState);
+        const event: ToplineHistoryEvent = { type: 'topline_history', history: trimmed };
+        this.broadcast(event);
+        if (this.liveDesktopSocket()) {
+            try {
+                this.sendToDesktop(event);
+            } catch {
+                // Desktop reconnect replays stored topline history.
+            }
+        }
+        return Response.json({ ok: true, count: trimmed.length });
+    }
+
     // Explicit read model. Drafts, input controls, prompts, device and account
     // credentials have no representation on the public channel.
-    private sharedView(url: URL): Response {
+    private async sharedView(url: URL): Promise<Response> {
         if (this.desktopWs && Date.now() - this.lastViewerActivity >= 4000) this.handleViewerActive();
+        if (this.persistentState.lastToplineHistory === undefined && (this.persistentState.sessionId || this.sessionInfo?.id)) {
+            await this.hydrateToplineHistory(false);
+        }
         const saved = this.persistentState;
         const live = this.ephemeralState;
         const cached = <K extends 'lastScreen' | 'lastGit' | 'lastChanges' | 'lastStats'>(field: K) =>
@@ -1768,7 +1902,10 @@ export class SessionDO implements DurableObject {
         const stats = cached('lastStats');
         const history = this.archive.page(url.searchParams.get('generation'), Number(url.searchParams.get('cursor')));
         return Response.json({
-            title: saved.lastTitle, titles: saved.lastTitleHistory, state: saved.state,
+            title: saved.lastTitle, titles: saved.lastTitleHistory,
+            title_timestamps: this.titleTimestampsFor(saved.lastTitleHistory),
+            topline_history: saved.lastToplineHistory || [],
+            state: saved.state,
             connected: this.liveDesktopSocket() !== null,
             screen: cached('lastScreen'), git: cached('lastGit'), changes: cached('lastChanges'),
             stats: stats && { prompts: stats.prompts, tools: stats.tools, model: stats.model,
@@ -1808,6 +1945,8 @@ export class SessionDO implements DurableObject {
                 state: this.persistentState.state,
                 title: this.persistentState.lastTitle,
                 title_history: this.persistentState.lastTitleHistory,
+                title_timestamps: this.titleTimestampsFor(this.persistentState.lastTitleHistory),
+                topline_history: this.persistentState.lastToplineHistory || [],
                 prompt: attentionPending ? this.persistentState.currentPrompt : null,
                 prompt_revision: this.persistentState.promptRevision || 0,
                 attention_pending: attentionPending,
@@ -1992,6 +2131,18 @@ export class SessionDO implements DurableObject {
         this.disconnectedAt = Date.now();
         await this.state.storage.put('disconnectedAt', this.disconnectedAt);
         if (this.hasPendingAttention()) this.notifyMobileAttention();
+        if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
+            try {
+                this.sendToDesktop({
+                    type: 'topline_history',
+                    history: this.persistentState.lastToplineHistory,
+                });
+            } catch {
+                // Socket may close before replay completes.
+            }
+        } else if (this.persistentState.sessionId) {
+            this.state.waitUntil(this.hydrateToplineHistory(true));
+        }
         this.broadcastDesktopStatus(false);
         if (this.sessionInfo) {
             await this.notifySessionList('disconnect', { id: this.sessionInfo.id });
@@ -2023,6 +2174,18 @@ export class SessionDO implements DurableObject {
         this.disconnectedAt = Date.now();
         await this.state.storage.put('disconnectedAt', this.disconnectedAt);
         if (this.hasPendingAttention()) this.notifyMobileAttention();
+        if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
+            try {
+                this.sendToDesktop({
+                    type: 'topline_history',
+                    history: this.persistentState.lastToplineHistory,
+                });
+            } catch {
+                // Socket may close before replay completes.
+            }
+        } else if (this.persistentState.sessionId) {
+            this.state.waitUntil(this.hydrateToplineHistory(true));
+        }
         this.broadcastDesktopStatus(false);
         if (this.sessionInfo) {
             await this.notifySessionList('disconnect', { id: this.sessionInfo.id });

@@ -37,7 +37,7 @@ export const modulesJs = `
                 ['git', 'Git', ['git-']],
                 ['changes', 'Changes', ['changes-']],
                 ['commits', 'Commits', []],
-                ['titles', 'Title history', ['titles-']]
+                ['titles', 'Titles', ['titles-']]
             ];
             const rows = document.createElement('div');
             rows.className = 'module-rows';
@@ -187,8 +187,12 @@ export const modulesJs = `
             const commitRepo = data.repoName || data.git?.repo_name || '';
             const html = renderCommitHistory(commits, false, commitOwner, commitRepo);
             if (commitBody && commitBody.innerHTML !== html) commitBody.innerHTML = html;
-            const titles = document.getElementById('titles-' + sessionId);
-            moduleSummary(sessionId, 'titles', titles && titles.style.display !== 'none', 'Previous session titles');
+            const titleTimeline = mergedTitleTimeline(data.titleHistory, data.titleTimestamps, data.toplineHistory);
+            const titleVisible = visibleSections.titles !== false && (
+                (data.toplineHistory && data.toplineHistory.length > 0)
+                || (data.titleHistory && data.titleHistory.length > 1)
+            );
+            moduleSummary(sessionId, 'titles', titleVisible, titleTimeline[0]?.text || '', titleTimeline[0]?.timestamp || 0);
             fitSummaryAges(sessionId);
         }
 

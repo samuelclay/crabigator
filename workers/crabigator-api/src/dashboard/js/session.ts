@@ -599,6 +599,9 @@ export const sessionJs = `
                 lastActivityAt: getSessionActivityTime(session),
                 recap: previous?.recap || (session.recap ? { latest: session.recap } : null),
                 recapHistory: previous?.recapHistory || [],
+                titleHistory: previous?.titleHistory || [],
+                titleTimestamps: previous?.titleTimestamps || [],
+                toplineHistory: previous?.toplineHistory || [],
                 slackThreads: [],
                 commitHistory: [],
                 // Scrollback chunking: store full buffer, render only visible portion

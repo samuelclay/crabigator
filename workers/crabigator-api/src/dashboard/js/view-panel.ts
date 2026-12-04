@@ -512,7 +512,7 @@ export const viewPanelJs = `
         // The drawer's parts, with the colour each wears in the drawing.
         const VP_DRAWER_ITEMS = [
             ['recap', 'Recap', '#5f87ff'], ['prs', 'Pull requests', '#af87ff'], ['commits', 'Commits', '#ff8700'],
-            ['git', 'Git status', '#5fff5f'], ['changes', 'Changes', '#ff87d7'], ['flow', 'Flow scene', '#d7af5f'],
+            ['git', 'Git status', '#5fff5f'], ['changes', 'Changes', '#ff87d7'], ['titles', 'Titles', '#58a6ff'], ['flow', 'Flow scene', '#d7af5f'],
         ];
         function vpDrawerOn(key) {
             return key === 'flow' ? !!sidebarVisibleStats.flow : !!visibleSections[key];

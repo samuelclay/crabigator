@@ -90,7 +90,7 @@ const el = id => document.getElementById(id);
 const activeTerminalId = 'view', SCROLLBACK_CHUNK_SIZE = 200;
 const view = { id: 'view', element: el('session-view'), readOnly: true, pinned: true, scrollbackBuffer: [], scrollbackRendered: 0 };
 const sessions = new Map([['view', view]]);
-const visibleSections = { recap: true, prs: true, git: true, changes: true, commits: true };
+const visibleSections = { recap: true, prs: true, git: true, changes: true, commits: true, titles: true };
 el('shared-heading').innerHTML = sessionHeadingContentHtml('view');
 el('drawer-mount').outerHTML = modulePanelHtml('view');
 function toggleWidgets(id) {
@@ -136,11 +136,14 @@ function modules(d) {
     const next = { title: d.title, generatedTitle: d.title, state: d.state, endedAt: d.ended_at,
         cwd: d.project, session_mark: d.mark, git: d.git, changes: d.changes, stats: d.stats,
         prs: d.prs || [], recap: { latest: d.recap }, recapHistory: d.recaps || [],
-        commitHistory: d.commits || [], slackThreads: d.threads || [], titles: d.titles || [] };
+        commitHistory: d.commits || [], slackThreads: d.threads || [],
+        titles: d.titles || [], titleHistory: d.titles || [],
+        titleTimestamps: d.title_timestamps || [], toplineHistory: d.topline_history || [] };
     const signature = JSON.stringify(next);
     if (signature === moduleSnapshot) return;
     Object.assign(view, next);
-    updateTitlesWidget('view', view.titles);
+    updateTitlesWidget('view', view.titleHistory, view.titleTimestamps);
+    updateToplineHistoryWidget('view', view.toplineHistory);
     if (view.git) updateGitWidget('view', view.git);
     updateChangesWidget('view', view.changes);
     updateStatsWidget('view', view.stats || {});

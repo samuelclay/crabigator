@@ -143,6 +143,7 @@ export const eventsJs = `
                         scrollback_history: '#6b7280',
                         title: '#06b6d4',
                         title_history: '#06b6d4',
+                        topline_history: '#fbbf24',
                         slack_threads: '#58d6ff',
                         desktop_status: '#ef4444',
                         prompt: '#f97316',
@@ -362,23 +363,30 @@ export const eventsJs = `
                 case 'title_history':
                     {
                         let history = event.history;
+                        let timestamps = Array.isArray(event.timestamps) ? event.timestamps : [];
                         if (sessionLooksLikeGrok(sessionId) && Array.isArray(history)) {
                             const seen = new Set();
                             history = [];
-                            for (const item of event.history) {
-                                const stable = grokStableTitle(item);
+                            const nextTs = [];
+                            for (let i = 0; i < event.history.length; i++) {
+                                const stable = grokStableTitle(event.history[i]);
                                 if (stable && !seen.has(stable)) {
                                     seen.add(stable);
                                     history.push(stable);
+                                    nextTs.push(timestamps[i] || 0);
                                 }
                             }
+                            timestamps = nextTs;
                         }
-                        updateTitlesWidget(sessionId, history);
+                        updateTitlesWidget(sessionId, history, timestamps);
                     }
                     if (sessionData) {
                         updateChangesWidget(sessionId, sessionData.changes || { by_language: [] });
                     }
                     scheduleSidebarUpdate();
+                    break;
+                case 'topline_history':
+                    updateToplineHistoryWidget(sessionId, event.history || []);
                     break;
                 case 'slack_threads':
                     if (sessionData) {

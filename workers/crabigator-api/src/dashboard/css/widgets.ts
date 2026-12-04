@@ -259,14 +259,39 @@ body.hide-section-git .widgets-content { grid-template-columns: 1fr; }
 .titles-list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
 }
-.titles-list .title-entry {
-    color: var(--text-mid);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+.title-history-legend {
     font-size: 0.625rem;
+    font-weight: 500;
+}
+.title-count-titles { color: #58a6ff; }
+.title-count-toplines { color: #fbbf24; }
+.titles-list .title-entry {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+}
+.titles-list .title-entry-dot {
+    flex: none;
+    width: 10px;
+    text-align: center;
+    font-size: 0.6875rem;
+}
+.titles-list .title-entry-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.titles-list .title-entry-title .title-entry-dot,
+.titles-list .title-entry-title .title-entry-text {
+    color: #58a6ff;
+}
+.titles-list .title-entry-topline .title-entry-dot,
+.titles-list .title-entry-topline .title-entry-text {
+    color: #fbbf24;
 }
 
 .slack-threads {

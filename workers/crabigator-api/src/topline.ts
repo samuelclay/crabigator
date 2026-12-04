@@ -436,9 +436,58 @@ async function loadStoredToplines(env: Env, sessionIds: string[]): Promise<Map<s
     return stored;
 }
 
+export async function loadToplineHistory(
+    env: Env,
+    sessionId: string,
+    limit = 50,
+): Promise<SessionTopline[]> {
+    if (!sessionId) return [];
+    try {
+        const rows = await env.DB.prepare(
+            `SELECT text, kind, needs_you, created_at
+             FROM session_topline_history
+             WHERE session_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`
+        )
+            .bind(sessionId, limit)
+            .all<{ text: string; kind: string; needs_you: number; created_at: number }>();
+        const list = (rows.results ?? []).reverse().map(row => ({
+            text: row.text,
+            kind: normalizeStoredKind(row.kind),
+            needs_you: row.needs_you === 1,
+            updated_at: row.created_at,
+        }));
+        if (list.length > 0) return list;
+    } catch {
+        // Table may not exist yet before migration 0033 is applied.
+    }
+    try {
+        const row = await env.DB.prepare(
+            `SELECT text, kind, needs_you, updated_at
+             FROM session_toplines
+             WHERE session_id = ?`
+        )
+            .bind(sessionId)
+            .first<{ text: string; kind: string; needs_you: number; updated_at: number }>();
+        if (row?.text) {
+            return [{
+                text: row.text,
+                kind: normalizeStoredKind(row.kind),
+                needs_you: row.needs_you === 1,
+                updated_at: row.updated_at,
+            }];
+        }
+    } catch {
+        // Table may not exist yet before migration 0032 is applied.
+    }
+    return [];
+}
+
 async function saveStoredToplines(
     env: Env,
     entries: Array<{ session_id: string; fingerprint: string; topline: SessionTopline }>,
+    historyEntries: Array<{ session_id: string; topline: SessionTopline }>,
 ): Promise<void> {
     if (!entries.length) return;
     try {
@@ -464,6 +513,36 @@ async function saveStoredToplines(
         await env.DB.batch(statements);
     } catch {
         // Best-effort persistence: never break the board if migration is pending.
+    }
+
+    if (!historyEntries.length) return;
+    try {
+        const statements = historyEntries.map(({ session_id, topline }) =>
+            env.DB.prepare(
+                `INSERT INTO session_topline_history (session_id, text, kind, needs_you, created_at)
+                 VALUES (?, ?, ?, ?, ?)`
+            ).bind(
+                session_id,
+                topline.text,
+                topline.kind,
+                topline.needs_you ? 1 : 0,
+                topline.updated_at,
+            )
+        );
+        await env.DB.batch(statements);
+    } catch {
+        // Table may not exist yet before migration 0033 is applied.
+    }
+
+    if (env.SESSION) {
+        await Promise.allSettled(historyEntries.map(({ session_id, topline }) => {
+            const stub = env.SESSION.get(env.SESSION.idFromName(session_id));
+            return stub.fetch('https://internal/topline', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id, ...topline }),
+            });
+        }));
     }
 }
 
@@ -543,6 +622,7 @@ export async function resolveToplines(
     const runRefresh = async (): Promise<Map<string, SessionTopline>> => {
         const generated = new Map<string, SessionTopline>();
         const toSave: Array<{ session_id: string; fingerprint: string; topline: SessionTopline }> = [];
+        const historyEntries: Array<{ session_id: string; topline: SessionTopline }> = [];
         const chunks: ToplineSessionInput[][] = [];
         for (let i = 0; i < toRefresh.length; i += BATCH_SIZE) {
             chunks.push(toRefresh.slice(i, i + BATCH_SIZE));
@@ -554,13 +634,18 @@ export async function resolveToplines(
                     generated.set(id, topline);
                     const fp = fingerprints.get(id);
                     if (fp) toSave.push({ session_id: id, fingerprint: fp, topline });
+                    const previous = stored.get(id)?.text.trim().toLowerCase() ?? '';
+                    const next = topline.text.trim().toLowerCase();
+                    if (next && next !== previous) {
+                        historyEntries.push({ session_id: id, topline });
+                    }
                 }
             } catch (error) {
                 console.error('Topline OpenAI batch failed:', error instanceof Error ? error.message : error);
             }
         }));
         if (toSave.length) {
-            await saveStoredToplines(env, toSave);
+            await saveStoredToplines(env, toSave, historyEntries);
         }
         return generated;
     };

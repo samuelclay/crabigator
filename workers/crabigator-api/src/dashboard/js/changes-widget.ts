@@ -208,50 +208,114 @@ export const changesWidgetJs = `
             }
         }
 
-        function updateTitlesWidget(sessionId, titleHistory) {
+        function mergedTitleTimeline(titleHistory, titleTimestamps, toplineHistory) {
+            const items = [];
+            const titles = Array.isArray(titleHistory) ? titleHistory : [];
+            const timestamps = Array.isArray(titleTimestamps) ? titleTimestamps : [];
+            titles.forEach((title, idx) => {
+                const text = String(title || '').trim();
+                if (!text) return;
+                const ts = Number(timestamps[idx] || 0);
+                items.push({
+                    source: 'title',
+                    text,
+                    timestamp: Number.isFinite(ts) && ts > 0 ? ts : 0,
+                    order: idx,
+                });
+            });
+            const toplines = Array.isArray(toplineHistory) ? toplineHistory : [];
+            toplines.forEach((entry, idx) => {
+                const text = String(entry?.text || '').trim();
+                if (!text) return;
+                const ts = Number(entry?.updated_at || 0);
+                items.push({
+                    source: 'topline',
+                    text,
+                    kind: entry?.kind || 'done',
+                    timestamp: Number.isFinite(ts) && ts > 0 ? ts : 0,
+                    order: titles.length + idx,
+                });
+            });
+            items.sort((a, b) => {
+                if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+                return b.order - a.order;
+            });
+            return items;
+        }
+
+        function renderTitlesWidget(sessionId) {
             const widget = document.getElementById('titles-' + sessionId);
             const widgetsContent = document.getElementById('widgets-content-' + sessionId);
             if (!widget) return;
 
             const sessionData = sessions.get(sessionId);
-            if (sessionData && titleHistory && titleHistory.length > 0) {
-                const latest = titleHistory[titleHistory.length - 1];
-                sessionData.title = latest;
-                sessionData.generatedTitle = latest;
-            }
-            updateSessionTitleHierarchy(sessionId);
+            const titleHistory = sessionData?.titleHistory || [];
+            const titleTimestamps = sessionData?.titleTimestamps || [];
+            const toplineHistory = sessionData?.toplineHistory || [];
+            const timeline = mergedTitleTimeline(titleHistory, titleTimestamps, toplineHistory);
+            const titleCount = timeline.filter(e => e.source === 'title').length;
+            const toplineCount = timeline.filter(e => e.source === 'topline').length;
 
-            // Hide title history widget if no titles or only one title
-            if (!titleHistory || titleHistory.length <= 1) {
+            if (toplineCount === 0 && titleCount <= 1) {
                 widget.style.display = 'none';
                 widgetsContent?.classList.add('no-titles');
                 return;
             }
 
-            // Show widget only when there are multiple titles (history)
             widget.style.display = '';
             widgetsContent?.classList.remove('no-titles');
 
-            // Latest title is already in the header, show previous titles as history
-            const latestTitle = titleHistory[titleHistory.length - 1];
-            const escapedLatest = latestTitle.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            const previousTitles = titleHistory.slice(0, -1).slice(-19);
+            const counts = [];
+            if (titleCount > 0) {
+                counts.push(\`<span class="title-count-titles">\${titleCount} \${titleCount === 1 ? 'title' : 'titles'}</span>\`);
+            }
+            if (toplineCount > 0) {
+                counts.push(\`<span class="title-count-toplines">\${toplineCount} \${toplineCount === 1 ? 'topline' : 'toplines'}</span>\`);
+            }
 
-            // Multiple titles - latest as title, previous as history (newest first)
-            const historyHtml = previousTitles.slice().reverse().map(title => {
-                const escaped = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                return \`<div class="title-entry">\${escaped}</div>\`;
+            const entriesHtml = timeline.slice(0, 40).map(entry => {
+                const isTopline = entry.source === 'topline';
+                const dot = isTopline ? '✦' : '·';
+                const cls = isTopline ? 'title-entry title-entry-topline' : 'title-entry title-entry-title';
+                const ageHtml = entry.timestamp > 0
+                    ? \`<span class="module-age" data-recency-timestamp="\${entry.timestamp}">\${escapeHtml(formatElapsed(entry.timestamp))}</span>\`
+                    : '';
+                return \`<div class="\${cls}"><span class="title-entry-dot" aria-hidden="true">\${dot}</span><span class="title-entry-text">\${escapeHtml(entry.text)}</span>\${ageHtml}</div>\`;
             }).join('');
 
             const newHtml = \`
-                <div class="widget-title"><span style="color:#58a6ff">\${escapedLatest}</span> <span style="color:#8b949e">\${titleHistory.length} titles</span></div>
-                <div class="titles-list">\${historyHtml}</div>
+                <div class="widget-title title-history-legend">\${counts.join(' <span style="color:#8b949e">·</span> ')}</div>
+                <div class="titles-list">\${entriesHtml}</div>
             \`;
 
-            // Only update if content changed (prevents flicker)
             if (widget.innerHTML !== newHtml) {
                 widget.innerHTML = newHtml;
             }
+        }
+
+        function updateTitlesWidget(sessionId, titleHistory, titleTimestamps) {
+            const sessionData = sessions.get(sessionId);
+            if (sessionData) {
+                sessionData.titleHistory = Array.isArray(titleHistory) ? titleHistory : [];
+                if (Array.isArray(titleTimestamps)) {
+                    sessionData.titleTimestamps = titleTimestamps;
+                }
+                if (sessionData.titleHistory.length > 0) {
+                    const latest = sessionData.titleHistory[sessionData.titleHistory.length - 1];
+                    sessionData.title = latest;
+                    sessionData.generatedTitle = latest;
+                }
+            }
+            updateSessionTitleHierarchy(sessionId);
+            renderTitlesWidget(sessionId);
+        }
+
+        function updateToplineHistoryWidget(sessionId, toplineHistory) {
+            const sessionData = sessions.get(sessionId);
+            if (sessionData) {
+                sessionData.toplineHistory = Array.isArray(toplineHistory) ? toplineHistory : [];
+            }
+            renderTitlesWidget(sessionId);
         }
 
         function escapeHtml(text) {

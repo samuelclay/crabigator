@@ -113,6 +113,104 @@ it('synthesizes, caches, and invalidates 3-10 word toplines per session fingerpr
         fetcher: mockFetch,
     });
     expect(openAiCalls).toBe(2);
+
+    // Unchanged AI text is NOT duplicated in session_topline_history; distinct AI text IS appended.
+    const historyAfterRepeat = await testEnv.DB.prepare(
+        'SELECT text, kind FROM session_topline_history WHERE session_id = ? ORDER BY id ASC'
+    ).bind('sess-done').all<{ text: string; kind: string }>();
+    expect(historyAfterRepeat.results).toEqual([
+        { text: 'PR #2236 updated, CI running', kind: 'ready' },
+    ]);
+
+    const nextFetch: typeof fetch = async (_url, init) => {
+        const req = JSON.parse(String(init?.body || '{}')) as { messages: Array<{ content: string }> };
+        const userPayload = JSON.parse(req.messages[1].content) as { sessions: Array<{ id: string }> };
+        return new Response(JSON.stringify({
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        items: userPayload.sessions.map(s => ({
+                            id: s.id,
+                            text: 'Merged PR #2236 after green CI',
+                            kind: 'done',
+                            needs_you: false,
+                        })),
+                    }),
+                },
+            }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    const thirdDone = makeInput({
+        session_id: 'sess-done',
+        state: 'complete',
+        recap: { headline: 'PR #2236 merged to main.', bullets: [], next_prompt_notes: [] },
+    });
+    await resolveToplines(testEnv, 'grp-1', [thirdDone], {
+        waitForRefresh: true,
+        now: Math.floor(Date.now() / 1000) + 120,
+        fetcher: nextFetch,
+    });
+    const historyAfterChange = await testEnv.DB.prepare(
+        'SELECT text, kind FROM session_topline_history WHERE session_id = ? ORDER BY id ASC'
+    ).bind('sess-done').all<{ text: string; kind: string }>();
+    expect(historyAfterChange.results).toEqual([
+        { text: 'PR #2236 updated, CI running', kind: 'ready' },
+        { text: 'Merged PR #2236 after green CI', kind: 'done' },
+    ]);
+});
+
+it('streams topline history to connected desktop and viewers and records title timestamps', async () => {
+    const testEnv = { ...(env as Env), OPENAI_API_KEY: 'test-key' } as Env;
+    await ensureAccountSchema(testEnv);
+    const id = 'sess-stream-tl';
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+
+    const desktopRes = await stub.fetch(`https://internal/connect?sessionId=${id}`, { headers: { Upgrade: 'websocket' } });
+    const desktop = desktopRes.webSocket!;
+    desktop.accept();
+    const desktopMsgs: any[] = [];
+    desktop.addEventListener('message', e => desktopMsgs.push(JSON.parse(String(e.data))));
+
+    const viewerRes = await stub.fetch('https://internal/events', { headers: { Upgrade: 'websocket' } });
+    const viewer = viewerRes.webSocket!;
+    viewer.accept();
+    const viewerMsgs: any[] = [];
+    viewer.addEventListener('message', e => viewerMsgs.push(JSON.parse(String(e.data))));
+
+    desktop.send(JSON.stringify({ type: 'title_history', history: ['First title', 'Second title'], timestamps: [1000, 1200] }));
+    await expect.poll(() => viewerMsgs.some(m => m.type === 'title_history')).toBe(true);
+    const titleEvt = viewerMsgs.find(m => m.type === 'title_history');
+    expect(titleEvt.timestamps).toEqual([1000, 1200]);
+
+    const mockFetch: typeof fetch = async () => new Response(JSON.stringify({
+        choices: [{
+            message: {
+                content: JSON.stringify({
+                    items: [{ id, text: 'Merging topline history with titles', kind: 'working', needs_you: false }],
+                }),
+            },
+        }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    await resolveToplines(testEnv, 'grp-stream', [makeInput({ session_id: id, state: 'thinking' })], {
+        waitForRefresh: true,
+        now: 1100,
+        fetcher: mockFetch,
+    });
+
+    await expect.poll(() => desktopMsgs.some(m => m.type === 'topline_history')).toBe(true);
+    await expect.poll(() => viewerMsgs.some(m => m.type === 'topline_history')).toBe(true);
+    expect(desktopMsgs.find(m => m.type === 'topline_history').history).toEqual([
+        { text: 'Merging topline history with titles', kind: 'working', needs_you: false, updated_at: 1100 },
+    ]);
+
+    const snap = await (await stub.fetch('https://internal/snapshot')).json<any>();
+    expect(snap.title_timestamps).toEqual([1000, 1200]);
+    expect(snap.topline_history).toHaveLength(1);
+    expect(snap.topline_history[0].text).toBe('Merging topline history with titles');
+
+    viewer.close();
+    desktop.close();
 });
 
 it('builds deterministic fallbacks for live asks, failing CI, and working sessions', () => {

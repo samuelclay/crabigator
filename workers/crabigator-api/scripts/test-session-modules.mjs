@@ -134,3 +134,24 @@ test('commit history links SHAs to GitHub when repository owner and name are kno
     const unlinked = render(commits, false, '', 'crabigator');
     assert.match(unlinked, /<span class="commit-sha">a1b2c3d<\/span>/);
 });
+
+test('merged title timeline interleaves titles and toplines newest-first by timestamp', () => {
+    const merge = runInNewContext(functions(embedded('changes-widget'), ['mergedTitleTimeline']) + '\nmergedTitleTimeline');
+    const timeline = merge(
+        ['Initial setup', 'Finish rollout'],
+        [1000, 1300],
+        [
+            { text: 'Fixing iOS push delivery', kind: 'working', updated_at: 1150 },
+            { text: 'Ready to deploy Worker', kind: 'ready', updated_at: 1400 },
+        ],
+    );
+    assert.deepEqual(
+        Array.from(timeline, e => [e.source, e.text, e.timestamp]),
+        [
+            ['topline', 'Ready to deploy Worker', 1400],
+            ['title', 'Finish rollout', 1300],
+            ['topline', 'Fixing iOS push delivery', 1150],
+            ['title', 'Initial setup', 1000],
+        ],
+    );
+});

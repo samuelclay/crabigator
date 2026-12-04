@@ -223,6 +223,26 @@ export interface TitleEvent {
 export interface TitleHistoryEvent {
     type: 'title_history';
     history: string[];      // All terminal titles from this session
+    /** Unix timestamps (seconds) matching each entry in `history`, when known. */
+    timestamps?: number[];
+}
+
+/**
+ * A single AI-generated topline entry recorded for a session.
+ */
+export interface ToplineHistoryEntry {
+    text: string;
+    kind: 'ask' | 'ready' | 'working' | 'done';
+    needs_you: boolean;
+    updated_at: number;     // Unix timestamp (seconds)
+}
+
+/**
+ * Chronological history of AI-generated toplines for this session, oldest first.
+ */
+export interface ToplineHistoryEvent {
+    type: 'topline_history';
+    history: ToplineHistoryEntry[];
 }
 
 /**
@@ -461,6 +481,7 @@ export type SessionEvent =
     | ScreenEvent
     | TitleEvent
     | TitleHistoryEvent
+    | ToplineHistoryEvent
     | SlackThreadsEvent
     | PrSlackThreadsEvent
     | DesktopStatusEvent
@@ -534,7 +555,7 @@ export interface PrOverridesChangedMessage {
     type: 'pr_overrides_changed';
 }
 
-export type CloudToDesktopMessage = { type: 'conductor_input'; task_id: string; text: string } | AnswerMessage | PingMessage | KeyMessage | KeySequenceMessage | ViewerStatusMessage | SpawnMessage | PrOverridesChangedMessage;
+export type CloudToDesktopMessage = { type: 'conductor_input'; task_id: string; text: string } | AnswerMessage | PingMessage | KeyMessage | KeySequenceMessage | ViewerStatusMessage | SpawnMessage | PrOverridesChangedMessage | ToplineHistoryEvent;
 
 /**
  * Session info for listing
