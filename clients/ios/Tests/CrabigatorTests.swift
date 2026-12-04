@@ -1308,7 +1308,27 @@ final class CrabigatorTests: XCTestCase {
         // Antigravity: write-in escapes before paging, no review tab on last page
         let agyWrite: JSON = ["prompt_type": "question", "questions": qs, "current_question": 1, "ui": "antigravity_write_in"]
         XCTAssertEqual(try keys(agyWrite, navigate: -1), ["escape", "left"])
-        let agyLast: JSON = ["prompt_type": "question", "questions": qs, "current_question": 2, "ui": "antigravity"]
+        let agyLast: JSON = ["prompt_type": "question", "questions": qs, "current_question": 2, "cursor_row": 1, "ui": "antigravity"]
         XCTAssertFalse(PromptActions.canGoForward(agyLast))
+    }
+
+    func testMergedTitleAndToplineHistoryInterleavesNewestFirst() {
+        let session = Session(["id": "titles-test"])
+        let details: [String: JSON] = [
+            "title_history": ["history": ["Initial setup", "Finish rollout"], "timestamps": [1000, 1300]],
+            "topline_history": ["history": [
+                ["text": "Fixing iOS push delivery", "kind": "working", "updated_at": 1150],
+                ["text": "Ready to deploy Worker", "kind": "ready", "updated_at": 1400],
+            ]],
+        ]
+        let data = SessionModuleData(session: session, details: details)
+        XCTAssertEqual(data.titleCount, 2)
+        XCTAssertEqual(data.toplineCount, 2)
+        XCTAssertEqual(data.titleTimeline, [
+            TitleTimelineEntry(isTopline: true, text: "Ready to deploy Worker", timestamp: 1400),
+            TitleTimelineEntry(isTopline: false, text: "Finish rollout", timestamp: 1300),
+            TitleTimelineEntry(isTopline: true, text: "Fixing iOS push delivery", timestamp: 1150),
+            TitleTimelineEntry(isTopline: false, text: "Initial setup", timestamp: 1000),
+        ])
     }
 }

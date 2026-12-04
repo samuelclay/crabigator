@@ -251,7 +251,7 @@ struct SessionViewPanel: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var change: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
-    static let widgets: [(key: String, label: String, tone: Color)] = [("recap", "Recap", Crab.hex("5f87ff")), ("prs", "Pull requests", Crab.hex("af87ff")), ("commits", "Commits", Crab.hex("ff8700")), ("git", "Git status", Crab.hex("5fff5f")), ("changes", "Changes", Crab.hex("ff87d7")), ("flow", "Flow scene", Crab.hex("d7af5f"))]
+    static let widgets: [(key: String, label: String, tone: Color)] = [("recap", "Recap", Crab.hex("5f87ff")), ("prs", "Pull requests", Crab.hex("af87ff")), ("commits", "Commits", Crab.hex("ff8700")), ("git", "Git status", Crab.hex("5fff5f")), ("changes", "Changes", Crab.hex("ff87d7")), ("titles", "Titles", Crab.hex("58a6ff")), ("flow", "Flow scene", Crab.hex("d7af5f"))]
     static let stats: [(key: String, text: String, color: Color)] = [("sessionTime", "◉ 2h 14m", Crab.blue), ("thinkingTime", "◐ 38m", Crab.mint), ("prompts", "⟩ 14", Crab.orange), ("completions", "⋖ 13", Crab.deepOrange), ("tools", "⚒ 212", Crab.orange), ("compactions", "⊜ 3", Crab.purple), ("context", "◔ 186k / 1M · 19%", Crab.title)]
     var body: some View {
         let size = CGFloat(model.preferences.fontSize)
@@ -328,7 +328,7 @@ struct MiniScreen: View {
     /// One colour per widget the open drawer holds.
     var drawer: [Color]
     private let lines: [(CGFloat, String)] = [(0.82, "6B7684"), (0.58, "5fff5f"), (0.9, "6B7684"), (0.44, "6B7684"), (0.72, "d7af5f"), (0.86, "6B7684"), (0.36, "6B7684"), (0.66, "5fff5f"), (0.8, "6B7684"), (0.52, "6B7684"), (0.74, "6B7684"), (0.4, "d7af5f"), (0.88, "6B7684"), (0.6, "6B7684")]
-    private let widths: [CGFloat] = [0.6, 0.76, 0.52, 0.48, 0.66, 0.4]
+    private let widths: [CGFloat] = [0.6, 0.76, 0.52, 0.48, 0.66, 0.56, 0.4]
     var body: some View {
         // The drawing is 150 points tall for a screen of about 700.
         let room: CGFloat = 108, drawerHeight = drawer.isEmpty ? 0 : CGFloat(drawer.count) * 7 + 6

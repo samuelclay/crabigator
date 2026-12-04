@@ -143,7 +143,7 @@ import OSLog
             details["stats"] = e
             let next = e.text("suggestion").trimmingCharacters(in: .whitespacesAndNewlines)
             suggestion = next.isEmpty ? nil : next
-        case "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow": details[e.text("type")] = e
+        case "git", "changes", "recap", "recap_history", "prs", "commit_history", "flow", "title_history", "topline_history": details[e.text("type")] = e
         default: break
         }
         if ["prompt", "state", "desktop_status"].contains(e.text("type")) { schedulePromptRefresh(reconcile: true) }

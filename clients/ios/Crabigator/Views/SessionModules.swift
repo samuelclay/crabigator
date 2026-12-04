@@ -9,9 +9,16 @@ struct ModuleChange {
     }
 }
 
+struct TitleTimelineEntry: Equatable {
+    var isTopline: Bool
+    var text: String
+    var timestamp: Int
+}
+
 struct SessionModuleData {
     var recap: String, bullets: [String], recapAt: Int, history: [JSON]
     var branch: String, files: [ModuleChange], changes: [ModuleChange], commits: [JSON]
+    var titleTimeline: [TitleTimelineEntry], titleCount: Int, toplineCount: Int
     var stats: JSON
     /// The desktop's flow scene and dials ("flow" event); nil until it sends one.
     var flow: JSON?
@@ -29,6 +36,32 @@ struct SessionModuleData {
         files = git.array("files").map { ModuleChange($0, nameKey: "path", kindKey: "status") }
         changes = (details["changes"]?.array("by_language") ?? []).flatMap { $0.array("changes") }.map { ModuleChange($0, nameKey: "name", kindKey: "kind") }
         commits = details["commit_history"].map { Array($0.array("history").reversed()) } ?? git.array("recent_commits")
+        let rawTitles = details["title_history"]?["history"] as? [String] ?? []
+        let rawTitleTimes = (details["title_history"]?["timestamps"] as? [Any] ?? []).map { ($0 as? NSNumber)?.intValue ?? 0 }
+        let rawToplines = details["topline_history"]?.array("history") ?? []
+        var merged: [(entry: TitleTimelineEntry, order: Int)] = []
+        var titlesSeen = 0
+        for (idx, raw) in rawTitles.enumerated() {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let ts = idx < rawTitleTimes.count ? max(0, rawTitleTimes[idx]) : 0
+            merged.append((TitleTimelineEntry(isTopline: false, text: trimmed, timestamp: ts), idx))
+            titlesSeen += 1
+        }
+        var toplinesSeen = 0
+        for (idx, raw) in rawToplines.enumerated() {
+            let trimmed = raw.text("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            merged.append((TitleTimelineEntry(isTopline: true, text: trimmed, timestamp: max(0, raw.int("updated_at"))), rawTitles.count + idx))
+            toplinesSeen += 1
+        }
+        merged.sort { a, b in
+            if a.entry.timestamp != b.entry.timestamp { return a.entry.timestamp > b.entry.timestamp }
+            return a.order > b.order
+        }
+        titleTimeline = merged.map(\.entry)
+        titleCount = titlesSeen
+        toplineCount = toplinesSeen
         stats = details["stats"] ?? [:]
         flow = details["flow"].flatMap { $0.text("scene").isEmpty ? nil : $0 }
     }
@@ -99,6 +132,9 @@ struct SessionModules: View {
                         }.padding(.horizontal, 12).padding(.bottom, 10)
                     }
                 }
+                if prefs.visible("titles") && (data.toplineCount > 0 || data.titleCount > 1) {
+                    titlesSection
+                }
             }.frame(minHeight: flow == nil ? 0 : 44, alignment: .top)
                 .padding(.trailing, flow == nil ? 0 : flowWidth)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -144,6 +180,36 @@ struct SessionModules: View {
             }.padding(.horizontal, 10).padding(.bottom, 10)
         }
     }
+    private var titlesSection: some View {
+        let newest = data.titleTimeline.first
+        let suffix: String = {
+            switch (data.titleCount, data.toplineCount) {
+            case (let t, let tl) where t > 0 && tl > 0: return "\(t)t · \(tl)tl"
+            case (let t, 0): return "\(t)"
+            case (0, let tl): return "\(tl)"
+            default: return ""
+            }
+        }()
+        return section("titles", title: "Titles", summary: newest?.text ?? "", suffix: suffix, updatedAt: newest?.timestamp ?? 0, color: Crab.title) {
+            VStack(alignment: .leading, spacing: 7) {
+                if data.titleCount > 0 && data.toplineCount > 0 {
+                    HStack(spacing: 6) {
+                        Text("\(data.titleCount) \(data.titleCount == 1 ? "title" : "titles")").foregroundStyle(Crab.title)
+                        Text("·").foregroundStyle(Crab.muted)
+                        Text("\(data.toplineCount) \(data.toplineCount == 1 ? "topline" : "toplines")").foregroundStyle(Crab.yellow)
+                    }.font(.system(size: 10, weight: .medium))
+                }
+                ForEach(Array(data.titleTimeline.prefix(40).enumerated()), id: \.offset) { _, item in
+                    let color = item.isTopline ? Crab.yellow : Crab.title
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(item.isTopline ? "✦" : "·").foregroundStyle(color).frame(width: 10, alignment: .center)
+                        Text(item.text).foregroundStyle(color).frame(maxWidth: .infinity, alignment: .leading)
+                        ModuleAge(timestamp: item.timestamp)
+                    }.font(.system(size: 12))
+                }
+            }.textSelection(.enabled).padding(.horizontal, 12).padding(.bottom, 10)
+        }
+    }
     private var prSummary: String {
         let open = prs.filter { $0.state == "OPEN" }.count
         let merged = prs.filter { $0.state == "MERGED" }.count
@@ -175,11 +241,11 @@ struct SessionModules: View {
             .scaleEffect(revealed ? 1 : 0.96, anchor: .bottom)
             .offset(y: revealed ? 0 : 14)
             .animation(reduceMotion ? nil : revealed
-                ? .spring(response: 0.36, dampingFraction: 0.76).delay(Double(4 - moduleIndex(key)) * 0.035)
+                ? .spring(response: 0.36, dampingFraction: 0.76).delay(Double(5 - moduleIndex(key)) * 0.035)
                 : .easeIn(duration: 0.14).delay(Double(moduleIndex(key)) * 0.016), value: revealed)
     }
     private func moduleIndex(_ key: String) -> Int {
-        ["recap", "prs", "git", "changes", "commits"].firstIndex(of: key) ?? 0
+        ["recap", "prs", "git", "changes", "commits", "titles"].firstIndex(of: key) ?? 0
     }
     private func detailText(_ text: String) -> some View { Text(text).font(.system(size: 12)).foregroundStyle(Crab.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 10) }
     private func changeRows(_ rows: [ModuleChange]) -> some View {
