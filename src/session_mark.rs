@@ -60,6 +60,109 @@ fn glyph_at(index: usize) -> &'static str {
     glyphs()[index].as_str()
 }
 
+/// Same chroma threshold as `flow::claim::mark_accent`: below this, both
+/// colors read as neutral grey rather than a hue on the wheel.
+const MIN_ACCENT_CHROMA: i32 = 48;
+/// Effective hue distance between neutral grey and any chromatic color, so
+/// grey enters after the first four cardinal hues without crowding them.
+const GREY_HUE_DISTANCE: i32 = 60;
+
+/// Accent hue in integer degrees (0..360) for whichever of `bg` or `fg` is
+/// more colorful, or `None` when both are near grey.
+fn accent_hue(bg: Rgb, fg: Rgb) -> Option<i32> {
+    let chroma = |c: Rgb| i32::from(c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2));
+    let pick = if chroma(fg) >= chroma(bg) { fg } else { bg };
+    let r = i32::from(pick.0);
+    let g = i32::from(pick.1);
+    let b = i32::from(pick.2);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d < MIN_ACCENT_CHROMA {
+        return None;
+    }
+    let raw = if max == r {
+        (60 * (g - b)) / d
+    } else if max == g {
+        120 + (60 * (b - r)) / d
+    } else {
+        240 + (60 * (r - g)) / d
+    };
+    Some(raw.rem_euclid(360))
+}
+
+fn hue_distance(a: Option<i32>, b: Option<i32>) -> i32 {
+    match (a, b) {
+        (Some(ha), Some(hb)) => {
+            let diff = (ha - hb).abs();
+            diff.min(360 - diff)
+        }
+        (None, None) => 0,
+        _ => GREY_HUE_DISTANCE,
+    }
+}
+
+fn pick_palette(preferred: usize, glyph: &str, taken: &[SessionMark]) -> (Rgb, Rgb) {
+    let all = palettes();
+    let count = all.len();
+    if taken.is_empty() {
+        return all[preferred];
+    }
+
+    let mut glyph_uses = vec![0usize; count];
+    let mut total_uses = vec![0usize; count];
+    for mark in taken {
+        if let Some(idx) = all
+            .iter()
+            .position(|&(bg, fg)| bg == mark.bg && fg == mark.fg)
+        {
+            total_uses[idx] += 1;
+            if mark.glyph == glyph {
+                glyph_uses[idx] += 1;
+            }
+        }
+    }
+
+    let min_tier = (0..count)
+        .map(|idx| (glyph_uses[idx], total_uses[idx]))
+        .min()
+        .unwrap_or((0, 0));
+
+    let peer_hues: Vec<Option<i32>> = taken
+        .iter()
+        .filter(|mark| {
+            all.iter()
+                .position(|&(bg, fg)| bg == mark.bg && fg == mark.fg)
+                .is_none_or(|idx| total_uses[idx] > min_tier.1)
+        })
+        .map(|mark| accent_hue(mark.bg, mark.fg))
+        .collect();
+
+    let mut best_idx = preferred;
+    let mut best_dist = -1;
+    for offset in 0..count {
+        let idx = (preferred + offset) % count;
+        if (glyph_uses[idx], total_uses[idx]) != min_tier {
+            continue;
+        }
+        let dist = if peer_hues.is_empty() {
+            360
+        } else {
+            let hue = accent_hue(all[idx].0, all[idx].1);
+            peer_hues
+                .iter()
+                .map(|&peer| hue_distance(hue, peer))
+                .min()
+                .unwrap_or(360)
+        };
+        if dist > best_dist {
+            best_dist = dist;
+            best_idx = idx;
+        }
+    }
+    all[best_idx]
+}
+
 impl SessionMark {
     /// Pick a stable mark from a session id (the local crabigator id).
     pub fn from_seed(seed: &str) -> Self {
@@ -67,8 +170,8 @@ impl SessionMark {
     }
 
     /// Prefer the hashed drawing unless another live session already has it.
-    /// Glyphs repeat only when every drawing is taken; colors still change
-    /// first so two sessions with the same drawing stay distinguishable.
+    /// Colors stay unique across live sessions until every palette is in use,
+    /// spreading each new session into the largest open gap on the hue wheel.
     pub fn claim(seed: &str, taken: &[Self]) -> Self {
         let hash = fnv1a64(seed.as_bytes());
         let glyph_count = glyphs().len();
@@ -84,21 +187,13 @@ impl SessionMark {
                 .find(|glyph| !used_glyphs.contains(glyph))
                 .unwrap_or_else(|| glyph_at(preferred_glyph))
         };
-        let used_colors: HashSet<_> = taken
-            .iter()
-            .filter(|mark| mark.glyph == glyph)
-            .map(|mark| (mark.bg, mark.fg))
-            .collect();
-        let (bg, fg) = (0..palette_count)
-            .map(|offset| palettes()[(preferred_palette + offset) % palette_count])
-            .find(|pair| !used_colors.contains(pair))
-            .unwrap_or_else(|| palettes()[preferred_palette]);
+        let (bg, fg) = pick_palette(preferred_palette, glyph, taken);
         Self { glyph, fg, bg }
     }
 
     /// Occupancy-aware pick for a new session: reuse a stored mark when this
-    /// session already published one, otherwise take a drawing no live
-    /// session is using.
+    /// session already published one, otherwise take a drawing and palette no
+    /// live session is using.
     pub fn assign(session_id: &str) -> Self {
         if let Some(mark) = stored_mark(session_id) {
             return mark;
@@ -110,7 +205,15 @@ impl SessionMark {
             .iter()
             .map(|other| other.glyph)
             .collect::<HashSet<_>>();
-        if used_glyphs.contains(mark.glyph) && used_glyphs.len() < glyphs().len() {
+        let used_palettes = taken
+            .iter()
+            .map(|other| (other.bg, other.fg))
+            .collect::<HashSet<_>>();
+        let glyph_collided =
+            used_glyphs.contains(mark.glyph) && used_glyphs.len() < glyphs().len();
+        let palette_collided =
+            used_palettes.contains(&(mark.bg, mark.fg)) && used_palettes.len() < palettes().len();
+        if glyph_collided || palette_collided {
             mark = Self::claim(session_id, &taken);
             publish_stub(session_id, mark, None);
         }
@@ -372,6 +475,30 @@ mod tests {
                 .filter(|mark| mark.glyph == extra.glyph)
                 .all(|mark| (mark.bg, mark.fg) != (extra.bg, extra.fg)),
             "a repeated drawing still changes color"
+        );
+    }
+
+    #[test]
+    fn live_sessions_get_unique_well_spaced_palettes_until_the_set_is_full() {
+        let mut taken = Vec::new();
+        for index in 0..palettes().len() {
+            let mark = SessionMark::claim(&format!("color-session-{index}"), &taken);
+            assert!(
+                taken
+                    .iter()
+                    .all(|other: &SessionMark| (other.bg, other.fg) != (mark.bg, mark.fg)),
+                "palette collided at {index}: {mark:?}"
+            );
+            taken.push(mark);
+        }
+        assert_eq!(taken.len(), palettes().len());
+
+        // The second session lands well across the hue wheel from the first.
+        let first_hue = accent_hue(taken[0].bg, taken[0].fg);
+        let second_hue = accent_hue(taken[1].bg, taken[1].fg);
+        assert!(
+            hue_distance(first_hue, second_hue) >= 120,
+            "expected opposite hue for second session, got {first_hue:?} vs {second_hue:?}"
         );
     }
 
