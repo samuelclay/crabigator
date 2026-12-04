@@ -20,6 +20,77 @@ export const sessionMarkJs = `
             return mark.bg.join(',') + '/' + mark.fg.join(',');
         }
 
+        function sessionMarkAccentHue(bg, fg) {
+            const chroma = c => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+            const pick = chroma(fg) >= chroma(bg) ? fg : bg;
+            const max = Math.max(pick[0], pick[1], pick[2]);
+            const min = Math.min(pick[0], pick[1], pick[2]);
+            const d = max - min;
+            if (d < 48) return null;
+            let raw;
+            if (max === pick[0]) raw = Math.trunc((60 * (pick[1] - pick[2])) / d);
+            else if (max === pick[1]) raw = 120 + Math.trunc((60 * (pick[2] - pick[0])) / d);
+            else raw = 240 + Math.trunc((60 * (pick[0] - pick[1])) / d);
+            return ((raw % 360) + 360) % 360;
+        }
+
+        function sessionMarkHueDist(a, b) {
+            if (a === null && b === null) return 0;
+            if (a === null || b === null) return 60;
+            const diff = Math.abs(a - b);
+            return Math.min(diff, 360 - diff);
+        }
+
+        function sessionMarkPickPalette(preferred, glyph, taken) {
+            const count = SESSION_MARK_PALETTES.length;
+            if (taken.length === 0) return SESSION_MARK_PALETTES[preferred];
+            const keyToIndex = new Map();
+            for (let i = 0; i < count; i++) {
+                keyToIndex.set(SESSION_MARK_PALETTES[i][0].join(',') + '/' + SESSION_MARK_PALETTES[i][1].join(','), i);
+            }
+            const glyphUses = new Array(count).fill(0);
+            const totalUses = new Array(count).fill(0);
+            for (const mark of taken) {
+                const idx = keyToIndex.get(sessionMarkColorKey(mark));
+                if (idx !== undefined) {
+                    totalUses[idx] += 1;
+                    if (mark.glyph === glyph) glyphUses[idx] += 1;
+                }
+            }
+            let minGlyph = Infinity, minTotal = Infinity;
+            for (let i = 0; i < count; i++) {
+                if (glyphUses[i] < minGlyph || (glyphUses[i] === minGlyph && totalUses[i] < minTotal)) {
+                    minGlyph = glyphUses[i];
+                    minTotal = totalUses[i];
+                }
+            }
+            const peerHues = [];
+            for (const mark of taken) {
+                const idx = keyToIndex.get(sessionMarkColorKey(mark));
+                if (idx === undefined || totalUses[idx] > minTotal) {
+                    peerHues.push(sessionMarkAccentHue(mark.bg, mark.fg));
+                }
+            }
+            let bestIdx = preferred, bestDist = -1;
+            for (let offset = 0; offset < count; offset++) {
+                const idx = (preferred + offset) % count;
+                if (glyphUses[idx] !== minGlyph || totalUses[idx] !== minTotal) continue;
+                let dist = 360;
+                if (peerHues.length > 0) {
+                    const hue = sessionMarkAccentHue(SESSION_MARK_PALETTES[idx][0], SESSION_MARK_PALETTES[idx][1]);
+                    for (const peer of peerHues) {
+                        const d = sessionMarkHueDist(hue, peer);
+                        if (d < dist) dist = d;
+                    }
+                }
+                if (dist > bestDist) {
+                    bestDist = dist;
+                    bestIdx = idx;
+                }
+            }
+            return SESSION_MARK_PALETTES[bestIdx];
+        }
+
         function sessionMarkClaim(seed, taken) {
             const hash = sessionMarkFnv1a(seed);
             const preferredGlyph = Number(hash % BigInt(SESSION_MARK_GLYPHS.length));
@@ -35,17 +106,7 @@ export const sessionMarkJs = `
                     }
                 }
             }
-            const usedColors = new Set(
-                taken.filter(mark => mark.glyph === glyph).map(sessionMarkColorKey)
-            );
-            let pair = SESSION_MARK_PALETTES[preferredPalette];
-            for (let offset = 0; offset < SESSION_MARK_PALETTES.length; offset++) {
-                const candidate = SESSION_MARK_PALETTES[(preferredPalette + offset) % SESSION_MARK_PALETTES.length];
-                if (!usedColors.has(candidate[0].join(',') + '/' + candidate[1].join(','))) {
-                    pair = candidate;
-                    break;
-                }
-            }
+            const pair = sessionMarkPickPalette(preferredPalette, glyph, taken);
             return { glyph, bg: pair[0], fg: pair[1] };
         }
 

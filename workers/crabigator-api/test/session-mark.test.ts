@@ -30,13 +30,15 @@ describe('session mark', () => {
         expect(next.glyph).not.toBe(preferred.glyph);
     });
 
-    it('assigns unique glyphs until the set is full', () => {
-        const sessions = Array.from({ length: 8 }, (_, i) => ({
+    it('assigns unique glyphs and palettes until each set is full', () => {
+        const sessions = Array.from({ length: 24 }, (_, i) => ({
             client_session_id: `session-${i}`,
         }));
         const marks = assignSessionMarks(sessions);
         const glyphs = [...marks.values()].map((mark) => mark.glyph);
+        const colors = [...marks.values()].map((mark) => `${mark.bg_hex}/${mark.fg_hex}`);
         expect(new Set(glyphs).size).toBe(glyphs.length);
+        expect(new Set(colors).size).toBe(colors.length);
     });
 
     it('keeps the mark stored on the session', () => {

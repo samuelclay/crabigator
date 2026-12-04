@@ -42,7 +42,97 @@ function colorKey(mark: { bg: Rgb; fg: Rgb }): string {
     return `${mark.bg.join(',')}/${mark.fg.join(',')}`;
 }
 
-/** Occupancy-aware pick. Glyphs stay unique until every drawing is taken. */
+const MIN_ACCENT_CHROMA = 48;
+const GREY_HUE_DISTANCE = 60;
+
+function rgbChroma(c: Rgb): number {
+    return Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+}
+
+function accentHue(bg: Rgb, fg: Rgb): number | null {
+    const pick = rgbChroma(fg) >= rgbChroma(bg) ? fg : bg;
+    const [r, g, b] = pick;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (d < MIN_ACCENT_CHROMA) return null;
+    let raw: number;
+    if (max === r) {
+        raw = Math.trunc((60 * (g - b)) / d);
+    } else if (max === g) {
+        raw = 120 + Math.trunc((60 * (b - r)) / d);
+    } else {
+        raw = 240 + Math.trunc((60 * (r - g)) / d);
+    }
+    return ((raw % 360) + 360) % 360;
+}
+
+function hueDistance(a: number | null, b: number | null): number {
+    if (a === null && b === null) return 0;
+    if (a === null || b === null) return GREY_HUE_DISTANCE;
+    const diff = Math.abs(a - b);
+    return Math.min(diff, 360 - diff);
+}
+
+function pickPalette(preferred: number, glyph: string, taken: SessionMark[]): [Rgb, Rgb] {
+    const count = SESSION_MARK_PALETTES.length;
+    if (taken.length === 0) return SESSION_MARK_PALETTES[preferred];
+
+    const keyToIndex = new Map<string, number>();
+    for (let i = 0; i < count; i++) {
+        const [bg, fg] = SESSION_MARK_PALETTES[i];
+        keyToIndex.set(colorKey({ bg, fg }), i);
+    }
+
+    const glyphUses = new Array<number>(count).fill(0);
+    const totalUses = new Array<number>(count).fill(0);
+    for (const mark of taken) {
+        const idx = keyToIndex.get(colorKey(mark));
+        if (idx !== undefined) {
+            totalUses[idx] += 1;
+            if (mark.glyph === glyph) glyphUses[idx] += 1;
+        }
+    }
+
+    let minGlyph = Infinity;
+    let minTotal = Infinity;
+    for (let i = 0; i < count; i++) {
+        if (glyphUses[i] < minGlyph || (glyphUses[i] === minGlyph && totalUses[i] < minTotal)) {
+            minGlyph = glyphUses[i];
+            minTotal = totalUses[i];
+        }
+    }
+
+    const peerHues: Array<number | null> = [];
+    for (const mark of taken) {
+        const idx = keyToIndex.get(colorKey(mark));
+        if (idx === undefined || totalUses[idx] > minTotal) {
+            peerHues.push(accentHue(mark.bg, mark.fg));
+        }
+    }
+
+    let bestIdx = preferred;
+    let bestDist = -1;
+    for (let offset = 0; offset < count; offset++) {
+        const idx = (preferred + offset) % count;
+        if (glyphUses[idx] !== minGlyph || totalUses[idx] !== minTotal) continue;
+        let dist = 360;
+        if (peerHues.length > 0) {
+            const hue = accentHue(SESSION_MARK_PALETTES[idx][0], SESSION_MARK_PALETTES[idx][1]);
+            for (const peer of peerHues) {
+                const d = hueDistance(hue, peer);
+                if (d < dist) dist = d;
+            }
+        }
+        if (dist > bestDist) {
+            bestDist = dist;
+            bestIdx = idx;
+        }
+    }
+    return SESSION_MARK_PALETTES[bestIdx];
+}
+
+/** Occupancy-aware pick. Glyphs and palettes stay unique and well-spaced until full. */
 export function sessionMarkClaim(seed: string, taken: SessionMark[] = []): SessionMark {
     const hash = fnv1a64(seed);
     const preferredGlyph = Number(hash % BigInt(SESSION_MARK_GLYPHS.length));
@@ -58,17 +148,7 @@ export function sessionMarkClaim(seed: string, taken: SessionMark[] = []): Sessi
             }
         }
     }
-    const usedColors = new Set(
-        taken.filter((mark) => mark.glyph === glyph).map(colorKey),
-    );
-    let pair = SESSION_MARK_PALETTES[preferredPalette];
-    for (let offset = 0; offset < SESSION_MARK_PALETTES.length; offset++) {
-        const candidate = SESSION_MARK_PALETTES[(preferredPalette + offset) % SESSION_MARK_PALETTES.length];
-        if (!usedColors.has(colorKey({ bg: candidate[0], fg: candidate[1] }))) {
-            pair = candidate;
-            break;
-        }
-    }
+    const pair = pickPalette(preferredPalette, glyph, taken);
     return pack(glyph, pair[0], pair[1]);
 }
 
