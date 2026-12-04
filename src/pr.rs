@@ -180,7 +180,7 @@ fn gh_pr_command_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#"(?is)(?:^|&&|\|\||[;\n|]|"(?:command|cmd|input)"\s*:\s*"|exec_command\s+)\s*gh\s+pr\s+(view|checks|edit|ready|merge|reopen|close|comment|diff)\b"#,
+            r#"(?is)(?:^|&&|\|\||[;\n|]|"(?:command|cmd|input|commandline)"\s*:\s*"(?:\\")?|exec_command\s+)\s*gh\s+pr\s+(view|checks|edit|ready|merge|reopen|close|comment|diff)\b"#,
         )
         .expect("valid gh pr command regex")
     })
@@ -787,6 +787,9 @@ pub struct PrTracker {
     /// command text so rescanning the growing transcript does not make one push
     /// look perpetually recent.
     update_commands_seen: HashMap<String, usize>,
+    /// In-flight `gh pr create` commands carried across continuation chunks of
+    /// a long turn so a tool call and its later result still pair up.
+    creation_state: CreationState,
     /// A push can arrive while the startup/current-branch lookup is still in
     /// flight. Carry that activity onto the existing job instead of dropping it.
     pending_pr_active: HashMap<String, bool>,
@@ -855,6 +858,7 @@ impl PrTracker {
             reads_this_window: 0,
             session_activity_at: None,
             update_commands_seen: HashMap::new(),
+            creation_state: CreationState::default(),
             pending_pr_active: HashMap::new(),
             prompt_count: 0,
             command_workdir: false,
@@ -943,6 +947,7 @@ impl PrTracker {
     fn reset_scan_deduplication(&mut self) {
         self.mention_events_seen.clear();
         self.update_commands_seen.clear();
+        self.creation_state = CreationState::default();
         self.scan_prompt_owner = None;
     }
 
@@ -964,8 +969,9 @@ impl PrTracker {
     ///
     /// Bare numbers are validated against the current repository before being
     /// added. Enrichment results land later via [`poll`].
+    #[cfg(test)]
     pub fn scan_text(&mut self, text: &str, cwd: &Path) -> bool {
-        self.scan_slack_metadata(text) | self.scan_text_inner(text, cwd, true, "activity")
+        self.scan_slack_metadata(text) | self.scan_text_inner(text, cwd, true, "activity", false)
     }
 
     /// Restore detections in chronological turn order. This replays evidence,
@@ -992,7 +998,14 @@ impl PrTracker {
         if let Some(prompt) = turn.transcript.user_prompt.as_deref() {
             changed |= self.scan_prompt(prompt, cwd);
         }
-        changed |= self.scan_text(&turn.transcript.activity, cwd);
+        changed |= self.scan_slack_metadata(&turn.transcript.activity)
+            | self.scan_text_inner(
+                &turn.transcript.activity,
+                cwd,
+                true,
+                "activity",
+                turn.continuation,
+            );
         self.replaying_history = false;
         self.mention_time = None;
         changed
@@ -1014,7 +1027,7 @@ impl PrTracker {
             self.note_prompt_urls(text);
             self.scan_declarations(text);
         }
-        self.scan_text_inner(text, cwd, false, "prompt")
+        self.scan_text_inner(text, cwd, false, "prompt", false)
     }
 
     /// Remember URLs the user pasted — preview deployments embed branch names,
@@ -1265,6 +1278,7 @@ impl PrTracker {
         cwd: &Path,
         handle_updates: bool,
         mention_scope: &str,
+        continuation: bool,
     ) -> bool {
         if text.is_empty() {
             return false;
@@ -1274,7 +1288,20 @@ impl PrTracker {
         let mut update_occurrences = HashMap::<String, usize>::new();
         let mut mention_occurrences = HashMap::<String, usize>::new();
         let known_pr_numbers: HashSet<u64> = self.prs.iter().map(|pr| pr.number).collect();
-        for event in scan_events_with_known_prs(text, &known_pr_numbers) {
+        let events = if handle_updates {
+            let mut creation_state = if continuation {
+                std::mem::take(&mut self.creation_state)
+            } else {
+                CreationState::default()
+            };
+            let events = scan_events_with_state(text, &known_pr_numbers, &mut creation_state);
+            self.creation_state = creation_state;
+            events
+        } else {
+            let mut creation_state = CreationState::default();
+            scan_events_with_state(text, &known_pr_numbers, &mut creation_state)
+        };
+        for event in events {
             match event {
                 ScanEvent::Created(loc) if handle_updates => {
                     if self
@@ -1294,19 +1321,28 @@ impl PrTracker {
                 }
                 ScanEvent::Created(_) => {}
                 ScanEvent::Updated(command) if handle_updates => {
-                    let occurrence = update_occurrences.entry(command.clone()).or_default();
-                    *occurrence += 1;
-                    let seen = self.update_commands_seen.entry(command).or_default();
-                    if *occurrence > *seen {
-                        *seen = *occurrence;
-                        if !self.replaying_history {
-                            self.resolve_branch_pr(cwd, true);
+                    let is_new = if continuation {
+                        true
+                    } else {
+                        let occurrence = update_occurrences.entry(command.clone()).or_default();
+                        *occurrence += 1;
+                        let seen = self.update_commands_seen.entry(command).or_default();
+                        if *occurrence > *seen {
+                            *seen = *occurrence;
+                            true
+                        } else {
+                            false
                         }
+                    };
+                    if is_new && !self.replaying_history {
+                        self.resolve_branch_pr(cwd, true);
                     }
                 }
                 ScanEvent::Updated(_) => {}
                 ScanEvent::Located { loc, bulk } => {
-                    if self.is_new_mention(mention_scope, &loc.url, &mut mention_occurrences) {
+                    if continuation
+                        || self.is_new_mention(mention_scope, &loc.url, &mut mention_occurrences)
+                    {
                         // A line that lists many PRs tracks them, but it is not a
                         // reason to ask GitHub about each one.
                         changed |= self.observe_url(&loc, !bulk);
@@ -1316,7 +1352,9 @@ impl PrTracker {
                     }
                 }
                 ScanEvent::CommandLocated { loc, updates } => {
-                    if self.is_new_mention(mention_scope, &loc.url, &mut mention_occurrences) {
+                    if continuation
+                        || self.is_new_mention(mention_scope, &loc.url, &mut mention_occurrences)
+                    {
                         changed |= self.observe_url(&loc, true);
                         changed |= self.record_mention_for_url(&loc.url, user_authored);
                         if updates {
@@ -1326,7 +1364,9 @@ impl PrTracker {
                 }
                 ScanEvent::CommandNumber { number, updates } => {
                     let identity = format!("gh#{number}");
-                    if self.is_new_mention(mention_scope, &identity, &mut mention_occurrences) {
+                    if continuation
+                        || self.is_new_mention(mention_scope, &identity, &mut mention_occurrences)
+                    {
                         changed |= self.resolve_command_number(number, cwd, updates);
                         let recorded = self.record_mention_for_number(number, user_authored);
                         changed |= recorded;
@@ -1341,11 +1381,13 @@ impl PrTracker {
                 // `gh pr view` rejects issue numbers and nonexistent PRs, so only
                 // numbers that are really PRs in this repo reach the visible list.
                 ScanEvent::Mentioned { number, bulk } => {
-                    if self.is_new_mention(
-                        mention_scope,
-                        &format!("#{number}"),
-                        &mut mention_occurrences,
-                    ) {
+                    if continuation
+                        || self.is_new_mention(
+                            mention_scope,
+                            &format!("#{number}"),
+                            &mut mention_occurrences,
+                        )
+                    {
                         self.resolve_mentioned_pr(number, cwd);
                         if !bulk {
                             let recorded = self.record_mention_for_number(number, user_authored);
@@ -2410,17 +2452,26 @@ const BULK_MENTION_LINE_THRESHOLD: usize = 4;
 /// without running `gh`. See [`PrTracker::scan_text`] for the rules themselves.
 #[cfg(test)]
 fn scan_events(text: &str) -> Vec<ScanEvent> {
-    scan_events_with_known_prs(text, &HashSet::new())
+    let mut state = CreationState::default();
+    scan_events_with_state(text, &HashSet::new(), &mut state)
 }
 
-fn scan_events_with_known_prs(text: &str, known_pr_numbers: &HashSet<u64>) -> Vec<ScanEvent> {
+#[derive(Default)]
+struct CreationState {
+    creates: Vec<PendingCreation>,
+    result_creates: Vec<usize>,
+    tool_creates: HashMap<String, Vec<usize>>,
+    raw_creates: usize,
+}
+
+fn scan_events_with_state(
+    text: &str,
+    known_pr_numbers: &HashSet<u64>,
+    state: &mut CreationState,
+) -> Vec<ScanEvent> {
     let mut events = Vec::new();
     let mut known_pr_numbers = known_pr_numbers.clone();
     let mut linked_urls = HashSet::new();
-    let mut creates = Vec::<PendingCreation>::new();
-    let mut result_creates = Vec::new();
-    let mut tool_creates = HashMap::new();
-    let mut raw_creates = 0;
 
     for (channel, body) in split_channels(text) {
         let first_event = events.len();
@@ -2437,11 +2488,11 @@ fn scan_events_with_known_prs(text: &str, known_pr_numbers: &HashSet<u64>) -> Ve
                     // Legacy unmarked scrollback can contain the command and
                     // its stdout together. Ordinary prose links prove no creation.
                     if line.starts_with("gh pr create") || line.contains("Bash(gh pr create") {
-                        raw_creates += 1;
-                    } else if raw_creates > 0 {
+                        state.raw_creates += 1;
+                    } else if state.raw_creates > 0 {
                         if let Some(loc) = standalone_pr_url(line) {
                             events.push(ScanEvent::Created(loc));
-                            raw_creates -= 1;
+                            state.raw_creates -= 1;
                         }
                     }
                     if is_pr_update_command(line) {
@@ -2452,23 +2503,30 @@ fn scan_events_with_known_prs(text: &str, known_pr_numbers: &HashSet<u64>) -> Ve
                 events.extend(gh_pr_command_events(&body));
             }
             Channel::Tool => {
-                result_creates.clear();
+                state.result_creates.clear();
                 let count = body.matches("gh pr create").count();
                 if count > 0 {
-                    result_creates.push(creates.len());
-                    creates.push(PendingCreation {
+                    state.result_creates.push(state.creates.len());
+                    state.creates.push(PendingCreation {
                         remaining: count,
                         sessions: HashSet::new(),
                     });
-                } else if body.contains("write_stdin") || body.contains("wait") {
+                } else if body.contains("write_stdin")
+                    || body.contains("wait")
+                    || body.contains("manage_task")
+                {
                     let sessions = command_session_ids(&body);
-                    result_creates.extend(creates.iter().enumerate().filter_map(|(i, create)| {
-                        (create.remaining > 0 && !create.sessions.is_disjoint(&sessions))
-                            .then_some(i)
-                    }));
+                    state
+                        .result_creates
+                        .extend(state.creates.iter().enumerate().filter_map(|(i, create)| {
+                            (create.remaining > 0 && !create.sessions.is_disjoint(&sessions))
+                                .then_some(i)
+                        }));
                 }
                 if let Some(call_id) = tool_call_id(&body) {
-                    tool_creates.insert(call_id.to_string(), result_creates.clone());
+                    state
+                        .tool_creates
+                        .insert(call_id.to_string(), state.result_creates.clone());
                 }
                 for line in body.lines().filter(|line| is_pr_update_command(line)) {
                     events.push(ScanEvent::Updated(line.trim().to_string()));
@@ -2476,9 +2534,21 @@ fn scan_events_with_known_prs(text: &str, known_pr_numbers: &HashSet<u64>) -> Ve
                 events.extend(gh_pr_command_events(&body));
             }
             Channel::ToolResult => {
+                let finished_task = finished_task_id(&body).map(str::to_string);
                 let matching_creates = match tool_call_id(&body) {
-                    Some(id) => tool_creates.get(id).cloned().unwrap_or_default(),
-                    None => result_creates.clone(),
+                    Some(id) => state.tool_creates.get(id).cloned().unwrap_or_default(),
+                    None => match finished_task.as_deref() {
+                        Some(task_id) => state
+                            .creates
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, create)| {
+                                (create.remaining > 0 && create.sessions.contains(task_id))
+                                    .then_some(i)
+                            })
+                            .collect(),
+                        None => state.result_creates.clone(),
+                    },
                 };
                 if matching_creates.is_empty() {
                     continue;
@@ -2486,11 +2556,14 @@ fn scan_events_with_known_prs(text: &str, known_pr_numbers: &HashSet<u64>) -> Ve
                 let output = creation_output(&body);
                 let mut urls = output.urls.into_iter();
                 for &index in &matching_creates {
-                    let create = &mut creates[index];
+                    let create = &mut state.creates[index];
                     for loc in urls.by_ref().take(create.remaining) {
                         create.remaining -= 1;
                         events.push(ScanEvent::Created(loc.clone()));
                         push_located(&mut events, vec![loc]);
+                    }
+                    if let Some(task_id) = finished_task.as_deref() {
+                        create.sessions.remove(task_id);
                     }
                     // An async command or exec cell can finish in a later poll.
                     // Only polls of this execution may supply its creation URL.
@@ -2521,6 +2594,14 @@ fn tool_call_id(body: &str) -> Option<&str> {
     body.lines().next()?.strip_prefix("call_id: ")
 }
 
+fn finished_task_id(body: &str) -> Option<&str> {
+    body.lines()
+        .next()?
+        .strip_prefix("Task id \"")?
+        .strip_suffix("\" finished with result:")
+        .filter(|id| !id.is_empty())
+}
+
 #[derive(Default)]
 struct PendingCreation {
     remaining: usize,
@@ -2536,7 +2617,7 @@ struct CreationOutput {
 fn command_session_ids(text: &str) -> HashSet<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#"(?:session_id|cell_id)["']?\s*:\s*["']?([A-Za-z0-9_-]+)"#)
+        Regex::new(r#"(?i)(?:session_id|cell_id|taskid)["']?\s*:\s*(?:\\?["'])*([A-Za-z0-9_/-]+)"#)
             .expect("valid command session regex")
     })
     .captures_iter(text)
@@ -2600,6 +2681,10 @@ fn creation_output(text: &str) -> CreationOutput {
         if text.lines().any(|line| {
             line.strip_prefix("Process exited with code ")
                 .or_else(|| line.strip_prefix("Exit code: "))
+                .or_else(|| {
+                    line.strip_prefix("Command exited with code ")
+                        .map(|rest| rest.trim_end_matches('.'))
+                })
                 .and_then(|code| code.trim().parse::<i32>().ok())
                 .is_some_and(|code| code != 0)
         }) || text.lines().any(|line| {
@@ -2623,6 +2708,7 @@ fn creation_output(text: &str) -> CreationOutput {
                 for marker in [
                     "Process running with session ID ",
                     "Script running with cell ID ",
+                    "Tool is running as a background task with task id: ",
                 ] {
                     if let Some((_, tail)) = line.split_once(marker) {
                         if let Some(id) = tail.split_whitespace().next() {
@@ -2783,15 +2869,22 @@ fn gh_pr_loop_events(section: &str) -> Vec<ScanEvent> {
     let input = section
         .find('{')
         .and_then(|start| serde_json::from_str::<serde_json::Value>(section[start..].trim()).ok());
-    let command = input
+    let raw_command = input
         .as_ref()
         .and_then(|input| {
             input
                 .get("command")
                 .or_else(|| input.get("cmd"))
                 .or_else(|| input.get("input"))
+                .or_else(|| input.get("CommandLine"))
         })
-        .and_then(serde_json::Value::as_str)
+        .and_then(serde_json::Value::as_str);
+    let unwrapped_command = raw_command
+        .filter(|s| s.starts_with('"'))
+        .and_then(|s| serde_json::from_str::<String>(s).ok());
+    let command = unwrapped_command
+        .as_deref()
+        .or(raw_command)
         .unwrap_or(section);
     // Here-documents need a shell parser to distinguish data from commands.
     if command.contains("<<") {
@@ -2800,7 +2893,7 @@ fn gh_pr_loop_events(section: &str) -> Vec<ScanEvent> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(
-            r#"(?:^|&&|\|\||[;\n|]|"(?:command|cmd|input)"\s*:\s*"|exec_command\s+)\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([0-9][0-9 \t]*)\s*;\s*do\s+gh\s+pr\s+(view|checks|edit|ready|merge|reopen|close|comment|diff)\b"#,
+            r#"(?:^|&&|\|\||[;\n|]|"(?:command|cmd|input|CommandLine)"\s*:\s*"|exec_command\s+)\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([0-9][0-9 \t]*)\s*;\s*do\s+gh\s+pr\s+(view|checks|edit|ready|merge|reopen|close|comment|diff)\b"#,
         )
         .expect("valid literal PR loop regex")
     });
@@ -3987,6 +4080,7 @@ mod tests {
             number: 1,
             timestamp: 1000,
             cwd: None,
+            continuation: false,
         };
         tracker.scan_transcript_turn(&turn, cwd, true);
         tracker.reclassify("main", cwd);
@@ -4039,6 +4133,7 @@ mod tests {
             number: 1,
             timestamp: 1000,
             cwd: None,
+            continuation: false,
         };
         tracker.scan_transcript_turn(&turn, Path::new("/tmp"), true);
         assert!(tracker.prs[0].watched);
@@ -4070,6 +4165,7 @@ mod tests {
                     number,
                     timestamp: number as u64 * 1000,
                     cwd: None,
+                    continuation: false,
                 },
                 cwd,
                 true,
@@ -4974,6 +5070,7 @@ functions.wait {"cell_id":"17"}
             Ok("codex") => crate::platforms::PlatformKind::Codex,
             Ok("grok") => crate::platforms::PlatformKind::Grok,
             Ok("opencode") => crate::platforms::PlatformKind::Opencode,
+            Ok("antigravity") => crate::platforms::PlatformKind::Antigravity,
             _ => crate::platforms::PlatformKind::Claude,
         };
         let content = std::fs::read_to_string(&path).expect("transcript is readable");
@@ -4985,7 +5082,9 @@ functions.wait {"cell_id":"17"}
             .iter()
             .enumerate()
             .filter(|(_, line)| {
-                line.contains(r#""role":"user""#) || line.contains(r#""type":"user""#)
+                line.contains(r#""role":"user""#)
+                    || line.contains(r#""type":"user""#)
+                    || line.contains(r#""type":"USER_INPUT""#)
             })
             .map(|(i, _)| i)
             .collect();
@@ -5039,6 +5138,15 @@ functions.wait {"cell_id":"17"}
                             loc.owner, loc.repo, loc.number
                         );
                         located.push(loc);
+                    }
+                    ScanEvent::Created(loc) => {
+                        eprintln!(
+                            "turn {turn}: CREATED {}/{} #{}",
+                            loc.owner, loc.repo, loc.number
+                        );
+                        if !located.contains(&loc) {
+                            located.push(loc);
+                        }
                     }
                     _ => {}
                 }
@@ -5957,6 +6065,233 @@ functions.wait {"cell_id":"17"}
         assert!(tracker.apply_fetch(json, None, false));
         assert_eq!(tracker.prs()[0].title, "Open PR");
         assert_eq!(tracker.prs()[0].closed_at, 0);
+    }
+
+    #[test]
+    fn antigravity_commands_and_background_create_track_prs() {
+        let events = scan_events(concat!(
+            "[tool]\n",
+            r#"run_command {"CommandLine":"gh pr view 178 --repo o/evals --json number"}"#,
+            "\n[tool]\n",
+            r#"run_command {"CommandLine":"gh pr ready 2349"}"#,
+            "\n[tool]\n",
+            r#"run_command {"CommandLine":"gh pr checks 2349 --watch"}"#,
+            "\n[tool]\n",
+            r#"run_command {"CommandLine":"for n in 3453 3454; do gh pr edit $n --repo o/rqh; done"}"#,
+            "\n[tool]\n",
+            r#"run_command {"CommandLine":"\"gh pr edit 999\""}"#,
+            "\n"
+        ));
+        assert!(events.contains(&ScanEvent::CommandLocated {
+            loc: PrLocation::new("o", "evals", 178),
+            updates: false,
+        }));
+        assert!(events.contains(&ScanEvent::CommandNumber {
+            number: 2349,
+            updates: true,
+        }));
+        assert!(events.contains(&ScanEvent::CommandNumber {
+            number: 2349,
+            updates: false,
+        }));
+        assert!(events.contains(&ScanEvent::CommandLocated {
+            loc: PrLocation::new("o", "rqh", 3453),
+            updates: true,
+        }));
+        assert!(events.contains(&ScanEvent::CommandLocated {
+            loc: PrLocation::new("o", "rqh", 3454),
+            updates: true,
+        }));
+        assert!(events.contains(&ScanEvent::CommandNumber {
+            number: 999,
+            updates: true,
+        }));
+
+        // Failed Antigravity `gh pr create` does not claim any PR.
+        let failed = scan_events(concat!(
+            "[tool]\n",
+            r#"run_command {"CommandLine":"gh pr create --draft"}"#,
+            "\n[tool_result]\n",
+            "Command exited with code 1.\n\nCommand output:\nhttps://github.com/o/r/pull/1\n"
+        ));
+        assert!(
+            !failed.iter().any(|e| matches!(e, ScanEvent::Created(_))),
+            "failed Antigravity create must not claim a PR: {failed:?}"
+        );
+
+        // Backgrounded Antigravity `gh pr create` survives intervening tools and
+        // completes when its SYSTEM_MESSAGE finished notification arrives.
+        let background = scan_events(concat!(
+            "[tool]\n",
+            r#"run_command {"CommandLine":"gh pr create --draft"}"#,
+            "\n[tool_result]\n",
+            "Tool is running as a background task with task id: conv/task-443\n",
+            "[tool]\n",
+            r#"read_file {"Path":"/tmp/a.rs"}"#,
+            "\n[tool_result]\n",
+            "file contents\n",
+            "[tool_result]\n",
+            "Task id \"conv/task-443\" finished with result:\n",
+            "Command exited with code 0.\n\nCommand output:\n",
+            "https://github.com/o/portal/pull/2349\n"
+        ));
+        assert!(background.contains(&ScanEvent::Created(PrLocation::new("o", "portal", 2349))));
+    }
+
+    #[test]
+    fn long_antigravity_turn_tracks_created_and_updated_prs_across_continuations() {
+        use crate::platforms::PlatformKind;
+        use std::io::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let padding_line = serde_json::json!({
+            "type": "GENERIC",
+            "content": "p".repeat(120_000)
+        })
+        .to_string();
+        {
+            let mut file = std::fs::File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-04T17:21:54Z",
+                    "content": "<USER_REQUEST>\nFix it and open a PR\n</USER_REQUEST>"
+                })
+            )
+            .unwrap();
+            for _ in 0..5 {
+                writeln!(file, "{padding_line}").unwrap();
+            }
+        }
+
+        let mut cursor = None;
+        let mut tracker = PrTracker::new();
+        // Keep the test completely offline.
+        tracker.reads_this_window = SESSION_READS_PER_HOUR;
+        tracker.read_window_started = Some(Instant::now());
+        let cwd = Path::new("/tmp");
+
+        let scan = |tracker: &mut PrTracker, cursor: &mut Option<_>| {
+            if let Some(update) = crate::recap::collect_tracking_turns_incremental(
+                PlatformKind::Antigravity,
+                &path,
+                cursor,
+            )
+            .unwrap()
+            {
+                for turn in &update.turns {
+                    tracker.scan_transcript_turn(turn, cwd, false);
+                }
+            }
+        };
+
+        // Tick 1: initial scan past 512 KiB.
+        scan(&mut tracker, &mut cursor);
+        assert!(tracker.prs().is_empty());
+
+        let mut append = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+
+        // Tick 2: `gh pr create` starts in one continuation tick before its output lands.
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {
+                        "BypassSandbox": "true",
+                        "CommandLine": "\"gh pr create --draft --title \\\"fix\\\"\""
+                    }
+                }]
+            })
+        )
+        .unwrap();
+        scan(&mut tracker, &mut cursor);
+        assert!(tracker.prs().is_empty());
+
+        // Tick 3: `gh pr create` output lands in a later continuation tick.
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "GENERIC",
+                "content": "Command exited with code 0.\n\nCommand output:\nhttps://github.com/o/portal/pull/2349\r\n"
+            })
+        )
+        .unwrap();
+        scan(&mut tracker, &mut cursor);
+        assert_eq!(tracker.prs().len(), 1);
+        assert!(tracker.prs()[0].created_here);
+        assert!(!tracker.prs()[0].updated_here);
+        let mentions_after_create = tracker.prs()[0].mentions;
+
+        // Tick 4: `gh pr ready 2349` and assistant prose in another continuation tick.
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {"CommandLine": "\"gh pr ready 2349\""}
+                }]
+            })
+        )
+        .unwrap();
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "content": "Opened PR [#2349](https://github.com/o/portal/pull/2349)."
+            })
+        )
+        .unwrap();
+        scan(&mut tracker, &mut cursor);
+        assert!(tracker.prs()[0].updated_here);
+        assert_eq!(tracker.prs()[0].last_mention_prompt, 1);
+        assert!(tracker.prs()[0].mentions > mentions_after_create);
+        let mentions_after_ready = tracker.prs()[0].mentions;
+
+        // Tick 5: another continuation mention is still counted (not suppressed).
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "content": "CI passed on PR [#2349](https://github.com/o/portal/pull/2349)."
+            })
+        )
+        .unwrap();
+        scan(&mut tracker, &mut cursor);
+        assert_eq!(tracker.prs()[0].mentions, mentions_after_ready + 1);
+
+        // Tick 6: Turn 2 arrives and stamps `last_mention_prompt == 2`.
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "USER_INPUT",
+                "created_at": "2026-12-04T18:27:00Z",
+                "content": "<USER_REQUEST>\nMove this work into a worktree\n</USER_REQUEST>"
+            })
+        )
+        .unwrap();
+        writeln!(
+            append,
+            "{}",
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "content": "Updated PR [#2349](https://github.com/o/portal/pull/2349)."
+            })
+        )
+        .unwrap();
+        scan(&mut tracker, &mut cursor);
+        assert_eq!(tracker.prs()[0].last_mention_prompt, 2);
     }
 
     /// Minimal `gh pr view` payload for a PR in the given state.

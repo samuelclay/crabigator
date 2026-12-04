@@ -97,6 +97,7 @@ pub fn read_jsonl_window(
             text: String::new(),
             end: file_len,
             reached_end: true,
+            segments: vec![(0, file_len)],
         });
     }
     file.seek(SeekFrom::Start(start))?;
@@ -109,12 +110,14 @@ pub fn read_jsonl_window(
                     text: String::new(),
                     end: start,
                     reached_end: true,
+                    segments: vec![(0, start)],
                 });
             }
             consumed += partial.bytes;
         }
     }
     let mut text = String::new();
+    let mut segments = vec![(0usize, start + consumed)];
     let mut reached_end = false;
     while consumed < max_bytes {
         let Some(record) = read_jsonl_record(&mut reader, MAX_LINE_BYTES)? else {
@@ -125,8 +128,21 @@ pub fn read_jsonl_window(
             // Leave the unfinished line for the next read.
             break;
         }
+        let record_start = start + consumed;
         consumed += record.bytes;
         if let Some(line) = record.text {
+            let text_start = text.len();
+            let expected_file = segments
+                .last()
+                .map(|&(seg_text, seg_file)| seg_file + (text_start - seg_text) as u64)
+                .unwrap_or(record_start);
+            if record_start != expected_file {
+                if segments.last().is_some_and(|&(seg_text, _)| seg_text == text_start) {
+                    segments.last_mut().unwrap().1 = record_start;
+                } else {
+                    segments.push((text_start, record_start));
+                }
+            }
             text.push_str(&line);
             text.push('\n');
         }
@@ -139,6 +155,7 @@ pub fn read_jsonl_window(
         text,
         end: end.min(file_len),
         reached_end,
+        segments,
     })
 }
 
@@ -147,6 +164,24 @@ pub struct JsonlWindow {
     /// Absolute offset just past the last complete record that was consumed.
     pub end: u64,
     pub reached_end: bool,
+    /// `(text_offset, file_offset)` checkpoints wherever skipped records or
+    /// alignment shift `text` relative to the underlying file.
+    segments: Vec<(usize, u64)>,
+}
+
+impl JsonlWindow {
+    /// Map a byte offset inside `text` back to its absolute file byte offset.
+    pub fn file_offset(&self, text_offset: usize) -> u64 {
+        let idx = self
+            .segments
+            .partition_point(|&(seg_text, _)| seg_text <= text_offset);
+        let (seg_text, seg_file) = self
+            .segments
+            .get(idx.saturating_sub(1))
+            .copied()
+            .unwrap_or((0, self.end));
+        seg_file + (text_offset - seg_text) as u64
+    }
 }
 
 /// How many bytes a redraw may pull from a transcript in one pass.
@@ -209,5 +244,26 @@ mod tests {
             .unwrap();
         assert!(!record.complete);
         assert_eq!(record.text.as_deref(), Some("{\"partial\":true"));
+    }
+
+    #[test]
+    fn file_offset_accounts_for_alignment_and_skipped_oversize_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let first = "{\"a\":1}\n";
+        let kept_one = "{\"b\":2}\n";
+        let huge = format!("{{\"blob\":\"{}\"}}\n", "x".repeat(MAX_LINE_BYTES + 32));
+        let kept_two = "{\"c\":3}\n";
+        std::fs::write(&path, format!("{first}{kept_one}{huge}{kept_two}")).unwrap();
+
+        let start = 3u64; // mid-line inside `first`
+        let window = read_jsonl_window(&path, start, (huge.len() + 1024) as u64, true).unwrap();
+        let kept_one_pos = window.text.find(kept_one).unwrap();
+        let kept_two_pos = window.text.find(kept_two).unwrap();
+        assert_eq!(window.file_offset(kept_one_pos), first.len() as u64);
+        assert_eq!(
+            window.file_offset(kept_two_pos),
+            (first.len() + kept_one.len() + huge.len()) as u64
+        );
     }
 }

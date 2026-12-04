@@ -626,6 +626,8 @@ pub(crate) struct TranscriptCursor {
     turn_start: u64,
     /// Ordinal of the turn at turn_start, including history before a resume.
     turn_number: u32,
+    /// Whether the transcript has entered an active turn at or before `len`.
+    in_turn: bool,
     cwd: Option<PathBuf>,
 }
 
@@ -650,6 +652,10 @@ pub(crate) struct TrackingTurn {
     pub number: u32,
     pub timestamp: u64,
     pub cwd: Option<PathBuf>,
+    /// True when this turn holds only newly appended bytes of a long turn that
+    /// already exceeded [`MAX_TURN_REREAD`], rather than a full re-read from
+    /// the turn's user prompt.
+    pub continuation: bool,
 }
 
 pub(crate) struct TrackingUpdate {
@@ -664,19 +670,23 @@ const MAX_TURN_REREAD: u64 = 512 * 1024;
 /// long session: start at the tail so the redraw does not parse it all.
 const MAX_FIRST_READ: u64 = 8 * 1024 * 1024;
 
-/// Where this scan should start reading.
-fn tracking_read_start(len: u64, previous: Option<&TranscriptCursor>) -> u64 {
+/// Where this scan should start reading, and whether it continues from
+/// `previous.len` (delta-only) instead of re-reading from `turn_start`.
+fn tracking_read_start(len: u64, previous: Option<&TranscriptCursor>) -> (u64, bool) {
     let Some(previous) = previous else {
-        return len.saturating_sub(MAX_FIRST_READ);
+        return (len.saturating_sub(MAX_FIRST_READ), false);
     };
     if len < previous.len {
-        return 0;
+        return (0, false);
+    }
+    if !previous.in_turn {
+        return (previous.len, true);
     }
     let reread_from = previous.turn_start.min(previous.len);
     if len.saturating_sub(reread_from) <= MAX_TURN_REREAD {
-        reread_from
+        (reread_from, false)
     } else {
-        previous.len
+        (previous.len, true)
     }
 }
 
@@ -704,8 +714,7 @@ pub(crate) fn collect_tracking_turns_incremental(
     // Equal length with a new mtime is a rewrite, not an append.
     let previous = cursor.as_ref().filter(|c| same_file && len > c.len);
     let reset = previous.is_none();
-    let start = tracking_read_start(len, previous);
-    let first_number = previous.map_or(0, |c| c.turn_number.saturating_sub(1));
+    let (start, continuing) = tracking_read_start(len, previous);
     let previous_cwd = previous.and_then(|c| c.cwd.clone());
     let tail = reset && len > MAX_FIRST_READ;
     let budget = if tail {
@@ -717,34 +726,63 @@ pub(crate) fn collect_tracking_turns_incremental(
     };
     let window = crate::jsonl::read_jsonl_window(path, start, budget, tail)
         .with_context(|| format!("Failed to read transcript {}", path.display()))?;
-    let continuing = previous.is_some_and(|cursor| start == cursor.len);
-    let turns = tracking_turns(
+    let continuing_prefix = (continuing && previous.is_some_and(|c| c.in_turn)) || tail;
+    let base_turn_number = match previous {
+        None => 0,
+        Some(c) if continuing => c.turn_number,
+        Some(c) => c.turn_number.saturating_sub(1),
+    };
+    let parsed = tracking_turns(
         platform,
         &window.text,
-        first_number,
-        previous_cwd,
-        continuing,
+        base_turn_number,
+        previous_cwd.clone(),
+        continuing_prefix,
     );
-    let last = turns.last();
+    let (turn_start, turn_number, in_turn) = if let Some(offset) = parsed.last_boundary_offset {
+        (
+            window.file_offset(offset),
+            parsed.last_turn_number.unwrap_or(base_turn_number),
+            true,
+        )
+    } else if let Some(prev) = previous {
+        (prev.turn_start, prev.turn_number, prev.in_turn)
+    } else if tail {
+        (0, parsed.last_turn_number.unwrap_or(1), true)
+    } else {
+        (window.end, 0, false)
+    };
     *cursor = Some(TranscriptCursor {
         path: path.to_path_buf(),
         len: window.end,
         modified: if window.reached_end { modified } else { None },
-        turn_start: start + last.map_or(0, |turn| turn.transcript.turn_start as u64),
-        turn_number: last.map_or(first_number, |turn| turn.number),
-        cwd: last.and_then(|turn| turn.cwd.clone()),
+        turn_start,
+        turn_number,
+        in_turn,
+        cwd: parsed.latest_cwd.or(previous_cwd),
     });
-    Ok(Some(TrackingUpdate { turns, reset }))
+    Ok(Some(TrackingUpdate {
+        turns: parsed.turns,
+        reset,
+    }))
+}
+
+struct ParsedTurns {
+    turns: Vec<TrackingTurn>,
+    last_boundary_offset: Option<usize>,
+    last_turn_number: Option<u32>,
+    latest_cwd: Option<PathBuf>,
 }
 
 fn tracking_turns(
     platform: PlatformKind,
     content: &str,
-    first_number: u32,
+    base_turn_number: u32,
     mut cwd: Option<PathBuf>,
-    continuing: bool,
-) -> Vec<TrackingTurn> {
+    continuing_prefix: bool,
+) -> ParsedTurns {
     let mut boundaries = Vec::new();
+    let mut prefix_cwd = cwd.clone();
     for line in content.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -757,6 +795,9 @@ fn tracking_turns(
         {
             if Path::new(path).is_absolute() {
                 cwd = Some(PathBuf::from(path));
+                if boundaries.is_empty() {
+                    prefix_cwd = cwd.clone();
+                }
             }
         }
         let prompt = match platform {
@@ -809,7 +850,8 @@ fn tracking_turns(
         }
     }
     let mut turns: Vec<TrackingTurn> = Vec::new();
-    if continuing {
+    let mut next_boundary_number = base_turn_number;
+    if continuing_prefix {
         let prefix_end = boundaries
             .first()
             .map(|(start, _, _, _)| *start)
@@ -817,50 +859,66 @@ fn tracking_turns(
         if prefix_end > 0 {
             let transcript = finish_latest_turn_in(platform, &content[..prefix_end], true);
             if transcript.user_prompt.is_some() || !transcript.activity.trim().is_empty() {
+                let number = base_turn_number.max(1);
+                next_boundary_number = next_boundary_number.max(number);
                 turns.push(TrackingTurn {
                     transcript,
-                    number: first_number.saturating_add(1),
+                    number,
                     timestamp: 0,
-                    cwd: cwd.clone(),
+                    cwd: prefix_cwd,
+                    continuation: true,
                 });
             }
         }
     }
     let mut unpaired_codex_prompt = None;
+    let mut last_boundary_offset = None;
     for (i, (start, timestamp, cwd, event_prompt)) in boundaries.iter().enumerate() {
         let end = boundaries.get(i + 1).map_or(content.len(), |next| next.0);
         let mut transcript = finish_latest_turn(platform, &content[*start..end]);
         transcript.turn_start += start;
         // Codex writes both event_msg and response_item for the same prompt.
         // Pair those copies once, preserving deliberately repeated prompts.
-        if platform == PlatformKind::Codex
+        let paired_number = if platform == PlatformKind::Codex
             && unpaired_codex_prompt.is_some_and(|previous| previous != *event_prompt)
             && turns.last().is_some_and(|previous| {
-                previous.transcript.activity.trim().is_empty()
+                !previous.continuation
+                    && previous.transcript.activity.trim().is_empty()
                     && previous.transcript.user_prompt == transcript.user_prompt
-            })
-        {
+            }) {
             // Re-read both records on the next incremental scan so the second
             // copy cannot pair with a later, deliberately repeated prompt.
-            transcript.turn_start = turns
-                .pop()
-                .expect("duplicate has a previous turn")
-                .transcript
-                .turn_start;
+            let prev = turns.pop().expect("duplicate has a previous turn");
+            transcript.turn_start = prev.transcript.turn_start;
             unpaired_codex_prompt = None;
+            Some(prev.number)
         } else {
             unpaired_codex_prompt = Some(*event_prompt);
-        }
+            None
+        };
+        let number = match paired_number {
+            Some(number) => number,
+            None => {
+                next_boundary_number = next_boundary_number.saturating_add(1);
+                next_boundary_number
+            }
+        };
+        last_boundary_offset = Some(transcript.turn_start);
         turns.push(TrackingTurn {
             transcript,
-            number: first_number
-                .saturating_add(turns.len() as u32)
-                .saturating_add(1),
+            number,
             timestamp: *timestamp,
             cwd: cwd.clone(),
+            continuation: false,
         });
     }
-    turns
+    let last_turn_number = turns.last().map(|turn| turn.number);
+    ParsedTurns {
+        turns,
+        last_boundary_offset,
+        last_turn_number,
+        latest_cwd: cwd,
+    }
 }
 
 fn collect_latest_turn(job: &RecapJob) -> Result<TurnTranscript> {
@@ -1999,6 +2057,119 @@ mod tests {
         );
         assert!(cursor.as_ref().unwrap().len > after_first);
         assert!(cursor.as_ref().unwrap().len > MAX_TURN_REREAD);
+        assert_eq!(cursor.as_ref().unwrap().turn_start, 0);
+        assert_eq!(cursor.as_ref().unwrap().turn_number, 1);
+        assert!(next.turns[0].continuation);
+
+        // Subsequent appends — including ones with no emitted activity — keep
+        // scanning new bytes instead of falling into a dead zone.
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type": "event_msg", "payload": {"type": "other"}})
+        )
+        .unwrap();
+        let empty = collect_tracking_turns_incremental(PlatformKind::Codex, &path, &mut cursor)
+            .unwrap()
+            .unwrap();
+        assert!(empty.turns.is_empty());
+        assert_eq!(cursor.as_ref().unwrap().turn_start, 0);
+        assert_eq!(cursor.as_ref().unwrap().turn_number, 1);
+
+        writeln!(file, "{}", codex_assistant("opened PR #2349")).unwrap();
+        let third = collect_tracking_turns_incremental(PlatformKind::Codex, &path, &mut cursor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(third.turns.len(), 1);
+        assert_eq!(third.turns[0].number, 1);
+        assert!(third.turns[0].continuation);
+        assert!(third.turns[0].transcript.activity.contains("opened PR #2349"));
+
+        // A new user prompt advances turn_start and numbers the new turn as 2,
+        // even after a long turn, while still emitting trailing turn 1 output.
+        writeln!(file, "{}", codex_assistant("turn 1 tail")).unwrap();
+        let turn2_offset = fs::metadata(&path).unwrap().len();
+        writeln!(file, "{}", codex_user("move to worktree")).unwrap();
+        let fourth = collect_tracking_turns_incremental(PlatformKind::Codex, &path, &mut cursor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fourth.turns.len(), 2);
+        assert_eq!(fourth.turns[0].number, 1);
+        assert!(fourth.turns[0].continuation);
+        assert!(fourth.turns[0].transcript.activity.contains("turn 1 tail"));
+        assert_eq!(fourth.turns[1].number, 2);
+        assert!(!fourth.turns[1].continuation);
+        assert_eq!(
+            fourth.turns[1].transcript.user_prompt.as_deref(),
+            Some("move to worktree")
+        );
+        assert_eq!(cursor.as_ref().unwrap().turn_start, turn2_offset);
+        assert_eq!(cursor.as_ref().unwrap().turn_number, 2);
+
+        // Turn 2 is short again, so subsequent appends re-read from turn 2's prompt.
+        writeln!(file, "{}", codex_assistant("moved to worktree")).unwrap();
+        let fifth = collect_tracking_turns_incremental(PlatformKind::Codex, &path, &mut cursor)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fifth.turns.len(), 1);
+        assert_eq!(fifth.turns[0].number, 2);
+        assert!(!fifth.turns[0].continuation);
+        assert_eq!(
+            fifth.turns[0].transcript.user_prompt.as_deref(),
+            Some("move to worktree")
+        );
+        assert!(fifth.turns[0]
+            .transcript
+            .activity
+            .contains("moved to worktree"));
+    }
+
+    #[test]
+    fn turn_start_stays_exact_after_a_skipped_oversize_line() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let turn1 = serde_json::json!({
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nFirst\n</USER_REQUEST>"
+        })
+        .to_string();
+        let huge = serde_json::json!({
+            "type": "GENERIC",
+            "content": "z".repeat(crate::jsonl::MAX_LINE_BYTES + 128)
+        })
+        .to_string();
+        let turn2 = serde_json::json!({
+            "type": "USER_INPUT",
+            "content": "<USER_REQUEST>\nSecond\n</USER_REQUEST>"
+        })
+        .to_string();
+        fs::write(&path, format!("{turn1}\n{huge}\n{turn2}\n")).unwrap();
+        let expected_turn2_offset = (turn1.len() + 1 + huge.len() + 1) as u64;
+
+        let mut cursor = None;
+        let first =
+            collect_tracking_turns_incremental(PlatformKind::Antigravity, &path, &mut cursor)
+                .unwrap()
+                .unwrap();
+        assert_eq!(first.turns.len(), 2);
+        assert_eq!(cursor.as_ref().unwrap().turn_start, expected_turn2_offset);
+
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type": "PLANNER_RESPONSE", "content": "Done"})
+        )
+        .unwrap();
+        let next =
+            collect_tracking_turns_incremental(PlatformKind::Antigravity, &path, &mut cursor)
+                .unwrap()
+                .unwrap();
+        assert_eq!(next.turns.len(), 1);
+        assert_eq!(next.turns[0].number, 2);
+        assert_eq!(next.turns[0].transcript.user_prompt.as_deref(), Some("Second"));
+        assert!(next.turns[0].transcript.activity.contains("Done"));
     }
 
     #[test]

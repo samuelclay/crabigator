@@ -641,6 +641,42 @@ pub(crate) fn user_prompt(entry: &Value) -> Option<&str> {
     (!prompt.is_empty()).then_some(prompt)
 }
 
+/// Antigravity encodes each value inside `tool_calls[*].args` as a JSON string
+/// (for example `"CommandLine": "\"gh pr ready 2349\""`). Unwrap those encoded
+/// values so downstream command scanners, recaps, and scrollback see plain JSON.
+fn decode_tool_args(args: &Value) -> Value {
+    let Some(map) = args.as_object() else {
+        return args.clone();
+    };
+    let decoded = map
+        .iter()
+        .map(|(k, v)| {
+            let value = v
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or_else(|| v.clone());
+            (k.clone(), value)
+        })
+        .collect();
+    Value::Object(decoded)
+}
+
+/// Extract the body of a completed background task notification from a
+/// `SYSTEM_MESSAGE` entry, ignoring running reminders and other system notes.
+fn finished_task_result(content: &str) -> Option<&str> {
+    let start = content.find("Task id \"")?;
+    let body = &content[start..];
+    let first_line = body.lines().next()?;
+    if !first_line.ends_with("\" finished with result:") {
+        return None;
+    }
+    let trimmed = body
+        .rsplit_once("</SYSTEM_MESSAGE>")
+        .map_or(body, |(inner, _)| inner)
+        .trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 pub(crate) fn visit_activity(entry: &Value, mut emit: impl FnMut(&str, &str)) {
     let content = entry["content"].as_str().unwrap_or("").trim();
     match entry["type"].as_str() {
@@ -650,11 +686,19 @@ pub(crate) fn visit_activity(entry: &Value, mut emit: impl FnMut(&str, &str)) {
             }
             for call in entry["tool_calls"].as_array().into_iter().flatten() {
                 if let Some(name) = call["name"].as_str() {
-                    emit("tool", &format!("{} {}", name, call["args"]));
+                    emit(
+                        "tool",
+                        &format!("{} {}", name, decode_tool_args(&call["args"])),
+                    );
                 }
             }
         }
         Some("GENERIC") if !content.is_empty() => emit("tool_result", content),
+        Some("SYSTEM_MESSAGE") => {
+            if let Some(result) = finished_task_result(content) {
+                emit("tool_result", result);
+            }
+        }
         Some("ERROR_MESSAGE") if !content.is_empty() => emit("error", content),
         _ => {}
     }
@@ -998,5 +1042,58 @@ mod tests {
         let t2 = history.stats.last_updated;
         assert_eq!(history.stats.total_tool_calls(), 1);
         assert!(t2 > t1);
+    }
+
+    #[test]
+    fn visit_activity_decodes_json_encoded_tool_args_and_finished_tasks() {
+        let mut emitted = Vec::new();
+        let entry = json!({
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{
+                "name": "run_command",
+                "args": {
+                    "BypassSandbox": "true",
+                    "CommandLine": "\"gh pr create --title \\\"fix\\\"\"",
+                    "WaitMsBeforeAsync": "5000"
+                }
+            }]
+        });
+        visit_activity(&entry, |kind, text| {
+            emitted.push((kind.to_string(), text.to_string()));
+        });
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].0, "tool");
+        assert!(
+            emitted[0].1.contains(r#""CommandLine":"gh pr create --title \"fix\"""#),
+            "decoded CommandLine should be a plain JSON string, got: {}",
+            emitted[0].1
+        );
+
+        let mut task_emitted = Vec::new();
+        let finished = json!({
+            "type": "SYSTEM_MESSAGE",
+            "content": "The following is a <SYSTEM_MESSAGE>.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T18:20:00Z sender=conv/task-443 priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv/task-443\" finished with result:\nCommand exited with code 0.\n\nCommand output:\nhttps://github.com/o/r/pull/2349\n</SYSTEM_MESSAGE>"
+        });
+        visit_activity(&finished, |kind, text| {
+            task_emitted.push((kind.to_string(), text.to_string()));
+        });
+        assert_eq!(task_emitted.len(), 1);
+        assert_eq!(task_emitted[0].0, "tool_result");
+        assert!(task_emitted[0]
+            .1
+            .starts_with("Task id \"conv/task-443\" finished with result:"));
+        assert!(task_emitted[0]
+            .1
+            .contains("https://github.com/o/r/pull/2349"));
+
+        let mut reminder_emitted = Vec::new();
+        let reminder = json!({
+            "type": "SYSTEM_MESSAGE",
+            "content": "<SYSTEM_MESSAGE>\n[Message] content=Background command is still running after 300s: gh pr checks 2349 --watch\n</SYSTEM_MESSAGE>"
+        });
+        visit_activity(&reminder, |kind, text| {
+            reminder_emitted.push((kind.to_string(), text.to_string()));
+        });
+        assert!(reminder_emitted.is_empty());
     }
 }
