@@ -6,6 +6,7 @@ import { notificationPreviewHtml, notificationCss, notificationJs } from './land
 import { harborCss, harborHtml, harborJs } from './landing/harbor';
 import { surfaceCarouselCss, surfaceCarouselJs } from './landing/surface-carousel';
 import { sessionSwitcherHtml, sessionSwitcherCss, sessionSwitcherJs } from './landing/session-switcher';
+import { toplinePreviewHtml, toplinePreviewCss, toplinePreviewJs } from './landing/topline-preview';
 import { flowPlayerJs } from './landing/flow-player';
 import { claimsHtml, cardsHtml } from './landing/features';
 import { tabletPreviewHtml, webPreviewHtml, androidPreviewHtml } from './landing/product-previews';
@@ -49,7 +50,7 @@ export const landingHtml = `<!DOCTYPE html>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-    <style>${mcpCss}${homeCss}${productPreviewsCss}${heroStreamCss}${sessionSwitcherCss}${notificationCss}${harborCss}${surfaceCarouselCss}</style>
+    <style>${mcpCss}${homeCss}${productPreviewsCss}${heroStreamCss}${sessionSwitcherCss}${toplinePreviewCss}${notificationCss}${harborCss}${surfaceCarouselCss}</style>
 </head>
 <body>
     <header class="site-header">
@@ -57,6 +58,7 @@ export const landingHtml = `<!DOCTYPE html>
         <nav aria-label="Main navigation">
             <a href="#codex">Terminal to phone</a>
             <a href="#claude-code">How it works</a>
+            <a href="#topline">Topline</a>
             <a href="#apps">Apps</a>
             <a href="#install">Install</a>
             <a href="https://github.com/samuelclay/crabigator" target="_blank" rel="noopener">GitHub</a>
@@ -102,6 +104,11 @@ export const landingHtml = `<!DOCTYPE html>
         <section class="section agent" id="claude-code" aria-labelledby="claude-code-title">
             <h2 id="claude-code-title">Your CLI agent, unchanged.</h2>
             ${sessionSwitcherHtml}
+        </section>
+
+        <section class="section topline-showcase" id="topline" aria-labelledby="topline-title">
+            <h2 id="topline-title">Know where every session stands.<span>Questions pinned to the top. Everything else in one line.</span></h2>
+            ${toplinePreviewHtml}
         </section>
 
         <section class="section surfaces" id="apps" aria-labelledby="surfaces-title">
@@ -177,7 +184,7 @@ ${cardsHtml}
     </footer>
     <p id="copy-status" class="sr-only" role="status"></p>
     <script>${analyticsJs}</script>
-    <script>${landingJs}${heroStreamJs}${sessionSwitcherJs}${notificationJs}${flowPlayerJs}${harborJs}${surfaceCarouselJs}</script>
+    <script>${landingJs}${heroStreamJs}${sessionSwitcherJs}${toplinePreviewJs}${notificationJs}${flowPlayerJs}${harborJs}${surfaceCarouselJs}</script>
 </body>
 </html>`;
 
