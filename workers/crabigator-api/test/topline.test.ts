@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
 import { getPrBoard, getTopline } from '../src/handlers/pr-board';
 import { dashboardJs } from '../src/dashboard/js/index';
+import { toplinePreviewHtml } from '../src/landing/topline-preview';
 import {
     buildToplineFingerprint,
     fallbackTopline,
@@ -318,4 +319,12 @@ it('bundles dashboardJs with valid JavaScript syntax including Topline helpers',
     expect(dashboardJs).toContain('function showTopline()');
     expect(dashboardJs).toContain('function renderToplineBody()');
     expect(dashboardJs).toContain('function mountFlowCanvas(');
+    expect(dashboardJs).toContain('tl-pr-diff');
+    expect(dashboardJs).not.toContain("mergeText = 'Clean'");
+    expect(toplinePreviewHtml).toContain('tp-pr-diff');
+    expect(toplinePreviewHtml).toContain('+148');
+    expect(toplinePreviewHtml).toContain('−32');
+    expect(toplinePreviewHtml).toContain('Conflicts');
+    expect(toplinePreviewHtml).toContain('Behind');
+    expect(toplinePreviewHtml).not.toContain('>Clean<');
 });

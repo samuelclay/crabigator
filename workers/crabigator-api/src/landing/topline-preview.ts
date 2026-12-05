@@ -19,8 +19,8 @@ interface PrInfo {
     comments?: number;
     review: '✓' | '◌' | '✗' | '—';
     reviewTone: 'mint' | 'muted' | 'red';
-    merge: 'Clean' | 'Behind' | 'Conflicts' | '—';
-    mergeTone: 'mint' | 'yellow' | 'red' | 'muted';
+    merge?: 'Behind' | 'Conflicts';
+    mergeTone?: 'yellow' | 'red';
 }
 
 interface PromptOption {
@@ -81,7 +81,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'Opus · ~/projects/billing-api',
         branch: 'webhook-backoff',
         files: 4,
-        pr: { number: 418, state: 'Open', checks: '✓ 8/8', checksTone: 'mint', comments: 2, review: '◌', reviewTone: 'muted', merge: 'Clean', mergeTone: 'mint' },
+        pr: { number: 418, state: 'Open', checks: '✓ 8/8', checksTone: 'mint', comments: 2, review: '◌', reviewTone: 'muted' },
         promptAge: '4m',
         completionAge: '1m',
         flow: 'mosaic_balloon',
@@ -134,7 +134,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'GPT-5 · ~/src/billing-api',
         branch: 'invoice-idx',
         files: 2,
-        pr: { number: 415, state: 'Open', checks: '✓ 6/6', checksTone: 'mint', review: '✓', reviewTone: 'mint', merge: 'Clean', mergeTone: 'mint' },
+        pr: { number: 415, state: 'Open', checks: '✓ 6/6', checksTone: 'mint', review: '✓', reviewTone: 'mint' },
         promptAge: '9m',
         completionAge: '2m',
         flow: 'mosaic_starship',
@@ -186,7 +186,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'Opus · ~/projects/crabigator',
         branch: 'topline-layout',
         files: 3,
-        pr: { number: 204, state: 'Open', checks: '◌ 3/5', checksTone: 'yellow', review: '◌', reviewTone: 'muted', merge: 'Clean', mergeTone: 'mint' },
+        pr: { number: 204, state: 'Open', checks: '◌ 3/5', checksTone: 'yellow', review: '◌', reviewTone: 'muted' },
         promptAge: '3m',
         completionAge: '6m',
         flow: 'mosaic_roadster',
@@ -240,7 +240,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'GPT-5 · ~/projects/crabigator',
         branch: 'main',
         files: 2,
-        pr: { number: 201, state: 'Merged', checks: '✓ 5/5', checksTone: 'mint', review: '—', reviewTone: 'muted', merge: '—', mergeTone: 'muted' },
+        pr: { number: 201, state: 'Merged', checks: '✓ 5/5', checksTone: 'mint', review: '—', reviewTone: 'muted' },
         promptAge: '24m',
         completionAge: '18m',
         flow: 'mosaic_train',
@@ -288,7 +288,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'GPT-5 · ~/projects/crabigator',
         branch: 'flow-wasm',
         files: 6,
-        pr: { number: 206, state: 'Open', checks: '✓ 5/5', checksTone: 'mint', review: '✓', reviewTone: 'mint', merge: 'Clean', mergeTone: 'mint' },
+        pr: { number: 206, state: 'Open', checks: '✓ 5/5', checksTone: 'mint', review: '✓', reviewTone: 'mint' },
         promptAge: '8m',
         completionAge: '12m',
         flow: 'mosaic_earthrise',
@@ -314,7 +314,7 @@ const sessions: ToplineSession[] = [
         modelLine: 'Sonnet · ~/projects/ios-app',
         branch: 'main',
         files: 2,
-        pr: { number: 86, state: 'Merged', checks: '✓ 4/4', checksTone: 'mint', review: '—', reviewTone: 'muted', merge: '—', mergeTone: 'muted' },
+        pr: { number: 86, state: 'Merged', checks: '✓ 4/4', checksTone: 'mint', review: '—', reviewTone: 'muted' },
         promptAge: '1h',
         completionAge: '54m',
         flow: 'mosaic_fire',
@@ -335,19 +335,24 @@ function statusHtml(state: ToplineSession['state']): string {
     return '<span class="tp-status tp-st-complete" aria-label="Complete">✓</span>';
 }
 
-function prHtml(pr: PrInfo, compact = false): string {
+function prHtml(pr: PrInfo, stats: { adds: number; dels: number }, compact = false): string {
     const stateClass = pr.state.toLowerCase();
+    const diff = `<span class="tp-pr-diff"><span class="tp-c-mint">+${stats.adds}</span> <span class="tp-c-red">−${stats.dels}</span></span>`;
     const comments = pr.comments
         ? `<span class="tp-pr-comments">${iconBubble}<span>${pr.comments}</span></span>`
         : compact ? '' : '<span class="tp-pr-comments"></span>';
     const showOpenExtras = !compact || pr.state === 'Open';
+    const merge = pr.merge && pr.mergeTone
+        ? `<span class="tp-pr-merge tp-c-${pr.mergeTone}">${pr.merge}</span>`
+        : compact ? '' : '<span class="tp-pr-merge"></span>';
     return `<span class="${compact ? 'tp-side-pr' : 'tp-pr-col'}" aria-hidden="true">
         <span class="tp-pr-num">#${pr.number}</span>
         <span class="tp-pr-state tp-pr-${stateClass}">${pr.state}</span>
+        ${diff}
         <span class="tp-pr-checks tp-c-${pr.checksTone}">${pr.checks}</span>
         ${comments}
         ${showOpenExtras ? `<span class="tp-pr-rev tp-c-${pr.reviewTone}">${pr.review}</span>` : ''}
-        ${showOpenExtras ? `<span class="tp-pr-merge tp-c-${pr.mergeTone}">${pr.merge}</span>` : ''}
+        ${merge}
     </span>`;
 }
 
@@ -362,9 +367,9 @@ function rowHtml(s: ToplineSession): string {
                 <span class="tp-title">${s.title}</span><span class="tp-sep"> · </span><span class="tp-proj">${s.project}</span><span class="tp-meta-machine"><span class="tp-sep"> · </span><span class="tp-machine" style="color:${machineColor}">${s.machine}</span></span>
             </span>
             <span class="tp-side-times" aria-hidden="true">${statusHtml(s.state)}<span class="tp-age-prompt">⟩ ${s.promptAge}</span><span class="tp-age-done">⋖ ${s.completionAge}</span></span>
-            ${prHtml(s.pr, true)}
+            ${prHtml(s.pr, s.stats, true)}
         </span>
-        ${prHtml(s.pr, false)}
+        ${prHtml(s.pr, s.stats, false)}
         <span class="tp-times" aria-hidden="true">
             ${statusHtml(s.state)}
             <span class="tp-age-prompt">⟩ ${s.promptAge}</span>
@@ -785,18 +790,19 @@ export const toplinePreviewCss = `
 .tp-side-times { display: none; align-items: center; gap: .6cqw; margin-top: .16cqw; font: .86cqw/1 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; }
 .tp-side-pr { display: none; align-items: center; flex-wrap: nowrap; gap: .42cqw; margin-top: .14cqw; font: .82cqw/1.2 'JetBrains Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
 
-/* Aligned PR column (full-width iPad mini Topline, 254pt = 22.4cqw) */
+/* Aligned PR column (full-width iPad mini Topline) */
 .tp-pr-col {
     flex: none;
-    width: 22.2cqw;
+    width: 26.8cqw;
     display: grid;
-    grid-template-columns: 3.5cqw 4.6cqw 4.1cqw 2.4cqw 1.3cqw 4.9cqw;
+    grid-template-columns: 3.3cqw 4.2cqw 5.8cqw 4.0cqw 2.1cqw 1.2cqw 4.6cqw;
     align-items: center;
-    gap: .28cqw;
-    font: .86cqw/1.2 'JetBrains Mono', ui-monospace, monospace;
+    gap: .26cqw;
+    font: .84cqw/1.2 'JetBrains Mono', ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
+.tp-pr-diff { white-space: nowrap; }
 .tp-pr-num { color: #af87ff; font-weight: 600; }
 .tp-pr-state {
     justify-self: start;

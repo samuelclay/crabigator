@@ -281,7 +281,11 @@ export const toplineJs = `
             parkToplineTerminals();
 
             const anyHasPrs = filtered.some(({ prs }) => prs && prs.length > 0);
+            const anyMergeWarning = filtered.some(({ prs }) => (prs || []).slice(0, 2).some(pr =>
+                pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.merge_state_status === 'BEHIND')
+            ));
             body.classList.toggle('has-prs', anyHasPrs);
+            body.classList.toggle('has-pr-merge', anyMergeWarning);
 
             const renderPrColumn = prs => {
                 if (!prs || !prs.length) return anyHasPrs ? '<div class="tl-prs tl-prs-empty"></div>' : '';
@@ -297,6 +301,12 @@ export const toplineJs = `
                     const stateLabel = pr.is_draft && pr.state === 'OPEN' ? 'Draft'
                         : pr.state ? (pr.state.charAt(0) + pr.state.slice(1).toLowerCase()) : 'Pending';
                     const stateHtml = '<span class="tl-pr-state" style="color:' + stateColor + ';background:' + stateColor + '1f">' + escapeHtml(stateLabel) + '</span>';
+                    const additions = pr.additions || 0;
+                    const deletions = pr.deletions || 0;
+                    const diffInner = (additions > 0 || deletions > 0)
+                        ? '<span class="tl-pr-add">+' + additions + '</span> <span class="tl-pr-del">−' + deletions + '</span>'
+                        : '';
+                    const diffHtml = '<span class="tl-pr-diff">' + (diffInner ? prbLink(pr.url ? pr.url + '/files' : '', diffInner) : '') + '</span>';
                     let ciText = '—';
                     let ciColor = PRB_C.gray;
                     if (pr.checks_total) {
@@ -318,16 +328,17 @@ export const toplineJs = `
                         else { reviewGlyph = '◌'; reviewColor = PRB_C.darkGray; reviewTitle = 'Awaiting review'; }
                     }
                     const reviewHtml = '<span class="tl-pr-rev" style="color:' + reviewColor + '" title="' + reviewTitle + '">' + reviewGlyph + '</span>';
-                    let mergeText = '—';
+                    let mergeText = '';
                     let mergeColor = PRB_C.gray;
                     if (pr.state === 'OPEN') {
                         if (pr.mergeable === 'CONFLICTING') { mergeText = 'Conflicts'; mergeColor = PRB_C.red; }
                         else if (pr.merge_state_status === 'BEHIND') { mergeText = 'Behind'; mergeColor = PRB_C.yellow; }
-                        else if (pr.mergeable === 'MERGEABLE') { mergeText = 'Clean'; mergeColor = PRB_C.green; }
                     }
-                    const mergeHtml = '<span class="tl-pr-merge" style="color:' + mergeColor + '">' + mergeText + '</span>';
+                    const mergeHtml = anyMergeWarning
+                        ? '<span class="tl-pr-merge" style="color:' + mergeColor + '">' + mergeText + '</span>'
+                        : '';
                     const moreHtml = (idx === shown.length - 1 && overflow > 0) ? '<span class="tl-pr-more">+' + overflow + '</span>' : '';
-                    return '<div class="tl-pr-line">' + numHtml + stateHtml + ciHtml + commentsHtml + reviewHtml + mergeHtml + moreHtml + '</div>';
+                    return '<div class="tl-pr-line">' + numHtml + stateHtml + diffHtml + ciHtml + commentsHtml + reviewHtml + mergeHtml + moreHtml + '</div>';
                 });
                 return '<div class="tl-prs">' + lines.join('') + '</div>';
             };
