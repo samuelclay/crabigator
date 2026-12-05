@@ -220,6 +220,21 @@ func toplineDisplayText(_ session: Session) -> String {
     return session.title
 }
 
+/// Only surface actionable branch problems in Topline PR rows; clean/merged PRs omit text.
+func toplineMergeWarning(_ pr: PullRequest) -> String {
+    guard pr.state == "OPEN" else { return "" }
+    if pr.mergeable == "CONFLICTING" { return "Conflicts" }
+    if pr.mergeState == "BEHIND" { return "Behind" }
+    return ""
+}
+
+/// Line diff counts for a Topline PR row, omitted when both counts are missing or zero.
+func toplineDiffCounts(_ pr: PullRequest) -> (additions: Int, deletions: Int)? {
+    let add = pr.additions ?? 0
+    let del = pr.deletions ?? 0
+    return (add > 0 || del > 0) ? (add, del) : nil
+}
+
 func buildToplineBands(
     sessions: [Session],
     prsBySession: [String: [PullRequest]],

@@ -244,15 +244,18 @@ struct BoardView: View {
         let paused = !toplineMode || model.navigation.conductor || (!wide && model.selectionID != nil)
         let contentWidth = width - 24 - (flowWidth > 0 ? flowWidth + 10 : 0)
         let anyPrs = bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty }
-        let prColumn = anyPrs && contentWidth >= 720
+        let anyMergeWarning = (bands.needsYou + bands.activeRecent).contains { entry in
+            entry.prs.prefix(2).contains { !toplineMergeWarning($0).isEmpty }
+        }
+        let prColumn = anyPrs && contentWidth >= (anyMergeWarning ? 780 : 720)
         let sideTimes = contentWidth >= 480
-        let layoutKey = "\(fullScreen)-\(prColumn)-\(sideTimes)-\(flowWidth > 0)"
+        let layoutKey = "\(fullScreen)-\(prColumn)-\(anyMergeWarning)-\(sideTimes)-\(flowWidth > 0)"
         return ScrollView {
             LazyVStack(spacing: spacing.gap(7)) {
                 if !bands.needsYou.isEmpty {
                     toplineBandHeader(title: "Needs you", count: bands.needsYou.count, accent: Crab.orange)
                     ForEach(bands.needsYou) { entry in
-                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, showMergeColumn: anyMergeWarning, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
                     }
                 }
                 if !bands.activeRecent.isEmpty {
@@ -286,7 +289,7 @@ struct BoardView: View {
                                         .padding(.horizontal, 8).padding(.top, spacing.gap(4))
                                 }
                                 ForEach(project.entries) { entry in
-                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, showMergeColumn: anyMergeWarning, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
                                 }
                             }
                         }
@@ -354,7 +357,7 @@ struct BoardView: View {
         }
         .accessibilityAddTraits(.isHeader)
     }
-    private func toplineButton(_ entry: ToplineEntry, showProject: Bool, showMachine: Bool, prColumn: Bool, sideTimes: Bool, layoutKey: String, flowWidth: CGFloat, flowPaused: Bool, order: [Session], projectOptions: [ProjectFilterOption]) -> some View {
+    private func toplineButton(_ entry: ToplineEntry, showProject: Bool, showMachine: Bool, prColumn: Bool, showMergeColumn: Bool, sideTimes: Bool, layoutKey: String, flowWidth: CGFloat, flowPaused: Bool, order: [Session], projectOptions: [ProjectFilterOption]) -> some View {
         let session = entry.session
         let selected = !(wide && expanded) && model.selectionID == session.id
         let shape = RoundedRectangle(cornerRadius: 8)
@@ -365,6 +368,7 @@ struct BoardView: View {
                 showProject: showProject,
                 showMachine: showMachine,
                 prColumn: prColumn,
+                showMergeColumn: showMergeColumn,
                 sideTimes: sideTimes,
                 flowWidth: flowWidth,
                 flowPaused: flowPaused,
@@ -575,6 +579,7 @@ struct ToplineRow: View {
     var showProject = true
     var showMachine = true
     var prColumn = false
+    var showMergeColumn = false
     var sideTimes = true
     var flowWidth: CGFloat = 0
     var flowPaused = false
@@ -595,7 +600,7 @@ struct ToplineRow: View {
         let scale = max(0.85, textSize / 14)
         let recencyColWidth: CGFloat = (72 * scale).rounded()
         let timesWidth: CGFloat = 14 + 8 + recencyColWidth * 2 + 8
-        let prColWidth: CGFloat = (254 * min(1.25, scale)).rounded()
+        let prColWidth: CGFloat = ((showMergeColumn ? 330 : 274) * min(1.25, scale)).rounded()
         HStack(alignment: .center, spacing: 12) {
             IdentityChip(session: session)
             VStack(alignment: .leading, spacing: spacing.gap(4)) {
@@ -616,12 +621,12 @@ struct ToplineRow: View {
                     statusAndRecency(columnWidth: recencyColWidth)
                 }
                 if !prColumn && !entry.prs.isEmpty {
-                    ToplinePRColumn(prs: entry.prs, aligned: false)
+                    ToplinePRColumn(prs: entry.prs, aligned: false, showMergeColumn: false)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if prColumn {
-                ToplinePRColumn(prs: entry.prs, aligned: true)
+                ToplinePRColumn(prs: entry.prs, aligned: true, showMergeColumn: showMergeColumn)
                     .frame(width: prColWidth, alignment: .leading)
             }
             if sideTimes {
@@ -675,12 +680,13 @@ struct ToplineRow: View {
 private struct ToplinePRColumn: View {
     var prs: [PullRequest]
     var aligned: Bool
+    var showMergeColumn: Bool
     var body: some View {
         let shown = Array(prs.prefix(2))
         let overflow = max(0, prs.count - shown.count)
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(shown.enumerated()), id: \.element.id) { index, pr in
-                ToplinePRLine(pr: pr, aligned: aligned, overflow: index == shown.count - 1 ? overflow : 0)
+                ToplinePRLine(pr: pr, aligned: aligned, showMergeColumn: showMergeColumn, overflow: index == shown.count - 1 ? overflow : 0)
             }
         }
     }
@@ -689,8 +695,11 @@ private struct ToplinePRColumn: View {
 private struct ToplinePRLine: View {
     var pr: PullRequest
     var aligned: Bool
+    var showMergeColumn: Bool
     var overflow: Int
     var body: some View {
+        let diff = toplineDiffCounts(pr)
+        let warning = toplineMergeWarning(pr)
         HStack(spacing: 5) {
             Text(verbatim: "#\(pr.number)")
                 .foregroundStyle(pr.primary || pr.watched ? Crab.purple : Crab.muted)
@@ -698,6 +707,23 @@ private struct ToplinePRLine: View {
                 .lineLimit(1)
                 .frame(width: aligned ? 46 : nil, alignment: .leading)
             stateBadge
+            if aligned || diff != nil {
+                Group {
+                    if let diff {
+                        Text("+\(diff.additions)").foregroundColor(Crab.mint)
+                            + Text(" ")
+                            + Text("−\(diff.deletions)").foregroundColor(Crab.red)
+                    } else {
+                        Text("")
+                    }
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .frame(width: aligned ? 72 : nil, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(diff.map { "\($0.additions) additions, \($0.deletions) deletions" } ?? "")
+            }
             Text(pr.checks.isEmpty ? "—" : pr.checks)
                 .foregroundStyle(pr.checks.isEmpty ? Crab.muted : pr.checksFailed > 0 ? Crab.red : pr.checksPending > 0 ? Crab.yellow : Crab.mint)
                 .lineLimit(1)
@@ -717,11 +743,12 @@ private struct ToplinePRLine: View {
                     .foregroundStyle(approval.color)
                     .frame(width: aligned ? 14 : nil, alignment: .center)
             }
-            if aligned || pr.state == "OPEN" {
-                Text(mergeStatus)
-                    .foregroundStyle(mergeStatus == "Conflicts" ? Crab.red : mergeStatus == "Behind" ? Crab.yellow : mergeStatus == "Clean" ? Crab.mint : Crab.muted)
+            if (aligned && showMergeColumn) || (!aligned && !warning.isEmpty) {
+                Text(warning)
+                    .foregroundStyle(warning == "Conflicts" ? Crab.red : Crab.yellow)
                     .lineLimit(1)
                     .frame(width: aligned ? 52 : nil, alignment: .leading)
+                    .accessibilityLabel(warning.isEmpty ? "" : "Branch status: \(warning)")
             }
             if overflow > 0 {
                 Text("+\(overflow)").foregroundStyle(Crab.dim).lineLimit(1)
@@ -746,11 +773,5 @@ private struct ToplinePRLine: View {
         if pr.review == "CHANGES_REQUESTED" { return ("✗", Crab.red) }
         if pr.reviewDismissed { return ("⊘", Crab.orange) }
         return ("◌", Crab.muted)
-    }
-    private var mergeStatus: String {
-        guard pr.state == "OPEN" else { return "—" }
-        if pr.mergeable == "CONFLICTING" { return "Conflicts" }
-        if pr.mergeState == "BEHIND" { return "Behind" }
-        return pr.mergeable == "MERGEABLE" ? "Clean" : "—"
     }
 }

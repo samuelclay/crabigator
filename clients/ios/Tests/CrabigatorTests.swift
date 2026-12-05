@@ -1228,6 +1228,36 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(bands.needsYou.first?.text, "Grandfather old plans or migrate?")
         XCTAssertEqual(bands.activeRecent.map(\.id), ["s-work", "s-done"])
     }
+    func testToplinePrDiffCountsAndMergeWarningsOmitClean() {
+        let clean = PullRequest([
+            "owner": "samuelclay", "repo": "crabigator", "number": 42,
+            "pr": ["state": "OPEN", "mergeable": "MERGEABLE", "merge_state_status": "CLEAN", "additions": 148, "deletions": 32],
+        ])
+        XCTAssertEqual(toplineMergeWarning(clean), "")
+        XCTAssertEqual(toplineDiffCounts(clean)?.additions, 148)
+        XCTAssertEqual(toplineDiffCounts(clean)?.deletions, 32)
+
+        let conflicts = PullRequest([
+            "owner": "samuelclay", "repo": "crabigator", "number": 43,
+            "pr": ["state": "OPEN", "mergeable": "CONFLICTING", "additions": 5, "deletions": 0],
+        ])
+        XCTAssertEqual(toplineMergeWarning(conflicts), "Conflicts")
+        XCTAssertEqual(toplineDiffCounts(conflicts)?.additions, 5)
+        XCTAssertEqual(toplineDiffCounts(conflicts)?.deletions, 0)
+
+        let behind = PullRequest([
+            "owner": "samuelclay", "repo": "crabigator", "number": 44,
+            "pr": ["state": "OPEN", "mergeable": "MERGEABLE", "merge_state_status": "BEHIND", "additions": 0, "deletions": 0],
+        ])
+        XCTAssertEqual(toplineMergeWarning(behind), "Behind")
+        XCTAssertNil(toplineDiffCounts(behind))
+
+        let merged = PullRequest([
+            "owner": "samuelclay", "repo": "crabigator", "number": 45,
+            "pr": ["state": "MERGED", "mergeable": "CONFLICTING", "additions": 10, "deletions": 4],
+        ])
+        XCTAssertEqual(toplineMergeWarning(merged), "")
+    }
     @MainActor
     func testSessionStreamTracksAndClearsSuggestion() {
         let stream = SessionStream()
