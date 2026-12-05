@@ -366,6 +366,7 @@ impl History {
         self.cwd.set_base(snapshot_base_cwd(snapshot, launch_cwd));
         let old_prompts = self.stats.prompts;
         let old_completions = self.stats.completions;
+        let old_compressions = self.stats.compressions;
         let old_tools = self.stats.total_tool_calls();
         let old_mode = self.stats.mode;
         let old_model = self.stats.model.clone();
@@ -376,7 +377,11 @@ impl History {
             if file.metadata()?.len() < self.offset {
                 self.offset = 0;
                 self.stats.prompts = 0;
+                self.stats.prompts_changed_at = None;
                 self.stats.completions = 0;
+                self.stats.completions_changed_at = None;
+                self.stats.compressions = 0;
+                self.stats.compressions_changed_at = None;
                 self.stats.tools.clear();
                 self.stats.tool_timestamps.clear();
                 self.awaiting_reply = false;
@@ -469,6 +474,7 @@ impl History {
         if stats.state != state
             || stats.prompts != old_prompts
             || stats.completions != old_completions
+            || stats.compressions != old_compressions
             || stats.total_tool_calls() != old_tools
             || stats.mode != old_mode
             || stats.model != old_model
@@ -546,6 +552,10 @@ impl History {
             }
             Some("GENERIC") => {
                 self.complete_pending_tool(entry["content"].as_str().unwrap_or(""));
+            }
+            Some("CHECKPOINT") if entry["status"].as_str().is_none_or(|s| s == "DONE") => {
+                self.stats.compressions = self.stats.compressions.saturating_add(1);
+                self.stats.compressions_changed_at = time;
             }
             _ => {}
         }
@@ -1677,6 +1687,89 @@ mod tests {
     }
 
     #[test]
+    fn counts_checkpoint_compactions_with_timestamp_and_resets_on_truncation() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = json!({
+            "conversation_id": id,
+            "agent_state": "working",
+            "transcript_path": path,
+        });
+        let mut log = fs::File::create(&path).unwrap();
+        let mut history = History::default();
+
+        history.update(&status, "").unwrap();
+        let t0 = history.stats.last_updated;
+        assert_eq!(history.stats.compressions, 0);
+
+        // In-progress checkpoints are ignored until DONE.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 300,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "status": "RUNNING",
+                "created_at": "2026-12-04T20:53:00Z",
+                "content": "# Resuming from a compaction"
+            })
+        )
+        .unwrap();
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.compressions, 0);
+
+        std::thread::sleep(Duration::from_millis(2));
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 301,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "created_at": "2026-12-04T20:53:05Z",
+                "content": "# Resuming from a compaction\n\nSummary body."
+            })
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 808,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "created_at": "2026-12-04T21:50:46Z",
+                "content": "# Resuming from a compaction\n\nSecond summary."
+            })
+        )
+        .unwrap();
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.compressions, 2);
+        assert!(history.stats.last_updated > t0);
+        let expected_ts = chrono::DateTime::parse_from_rfc3339("2026-12-04T21:50:46Z")
+            .unwrap()
+            .timestamp_millis() as f64
+            / 1000.0;
+        assert_eq!(history.stats.compressions_changed_at, Some(expected_ts));
+        assert!(
+            read_transcript(&path, 0).unwrap().0.is_empty(),
+            "compaction checkpoints should not pollute scrollback"
+        );
+
+        // Truncating/replacing the log resets compaction count and timestamp.
+        fs::write(&path, "").unwrap();
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.compressions, 0);
+        assert_eq!(history.stats.compressions_changed_at, None);
+    }
+
+    #[test]
     #[ignore = "Read-only live audit; set CRABIGATOR_ANTIGRAVITY_TRANSCRIPT and CRABIGATOR_ANTIGRAVITY_CWD"]
     fn audit_live_antigravity_cwd() {
         let transcript = std::env::var("CRABIGATOR_ANTIGRAVITY_TRANSCRIPT").unwrap();
@@ -1694,8 +1787,11 @@ mod tests {
             history.update(&status, &launch_cwd).unwrap();
         }
         eprintln!(
-            "resolved working_directory={:?} from_command={}",
-            history.stats.working_directory, history.stats.working_directory_from_command
+            "resolved working_directory={:?} from_command={} compressions={} compressions_changed_at={:?}",
+            history.stats.working_directory,
+            history.stats.working_directory_from_command,
+            history.stats.compressions,
+            history.stats.compressions_changed_at
         );
     }
 }

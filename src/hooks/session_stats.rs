@@ -297,7 +297,11 @@ impl SessionStats {
 
                 if stats.compressions != self.last_compressions {
                     self.last_compressions = stats.compressions;
-                    self.compressions_changed_at = Some(now);
+                    self.compressions_changed_at =
+                        Some(stats.compressions_changed_at.unwrap_or(now));
+                }
+                if stats.compressions_changed_at.is_some() {
+                    self.compressions_changed_at = stats.compressions_changed_at;
                 }
 
                 self.platform_stats = stats;

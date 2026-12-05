@@ -320,6 +320,8 @@ pub struct PlatformStats {
     pub prompts_changed_at: Option<f64>,
     #[serde(default)]
     pub completions_changed_at: Option<f64>,
+    #[serde(default)]
+    pub compressions_changed_at: Option<f64>,
     /// Rolling log of hook events for debugging
     #[serde(default)]
     pub event_history: Vec<HookEvent>,
