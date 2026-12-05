@@ -2,6 +2,7 @@ package com.crabigator.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +88,65 @@ class ToplineBoardTest {
         assertEquals("Grandfather old plans or migrate?", bands.needsYou.first().text)
         assertTrue(bands.needsYou.all { it.needsYou })
         assertEquals(listOf("s-work", "s-done"), bands.activeRecent.map { it.session.id })
+    }
+
+    @Test
+    fun prDiffCountsAndMergeWarningsOmitClean() {
+        val clean = PullRequest.parse(JSONObject(mapOf(
+            "owner" to "samuelclay",
+            "repo" to "crabigator",
+            "number" to 42,
+            "pr" to JSONObject(mapOf(
+                "state" to "OPEN",
+                "mergeable" to "MERGEABLE",
+                "merge_state_status" to "CLEAN",
+                "additions" to 148,
+                "deletions" to 32,
+            )),
+        )))
+        assertEquals("", toplineMergeWarning(clean))
+        assertEquals(148 to 32, toplineDiffCounts(clean))
+
+        val conflicts = PullRequest.parse(JSONObject(mapOf(
+            "owner" to "samuelclay",
+            "repo" to "crabigator",
+            "number" to 43,
+            "pr" to JSONObject(mapOf(
+                "state" to "OPEN",
+                "mergeable" to "CONFLICTING",
+                "additions" to 5,
+                "deletions" to 0,
+            )),
+        )))
+        assertEquals("Conflicts", toplineMergeWarning(conflicts))
+        assertEquals(5 to 0, toplineDiffCounts(conflicts))
+
+        val behind = PullRequest.parse(JSONObject(mapOf(
+            "owner" to "samuelclay",
+            "repo" to "crabigator",
+            "number" to 44,
+            "pr" to JSONObject(mapOf(
+                "state" to "OPEN",
+                "mergeable" to "MERGEABLE",
+                "merge_state_status" to "BEHIND",
+                "additions" to 0,
+                "deletions" to 0,
+            )),
+        )))
+        assertEquals("Behind", toplineMergeWarning(behind))
+        assertNull(toplineDiffCounts(behind))
+
+        val merged = PullRequest.parse(JSONObject(mapOf(
+            "owner" to "samuelclay",
+            "repo" to "crabigator",
+            "number" to 45,
+            "pr" to JSONObject(mapOf(
+                "state" to "MERGED",
+                "mergeable" to "CONFLICTING",
+                "additions" to 10,
+                "deletions" to 4,
+            )),
+        )))
+        assertEquals("", toplineMergeWarning(merged))
     }
 }

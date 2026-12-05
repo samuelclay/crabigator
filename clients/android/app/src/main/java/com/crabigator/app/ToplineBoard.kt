@@ -77,6 +77,23 @@ internal fun toplineDisplayText(session: Session): String {
     return session.title
 }
 
+/** Only surface actionable branch problems in Topline PR rows; clean/merged PRs omit text. */
+internal fun toplineMergeWarning(pr: PullRequest): String {
+    if (pr.state != "OPEN") return ""
+    return when {
+        pr.mergeable == "CONFLICTING" -> "Conflicts"
+        pr.mergeState == "BEHIND" -> "Behind"
+        else -> ""
+    }
+}
+
+/** Line diff counts for a Topline PR row, omitted when both counts are missing or zero. */
+internal fun toplineDiffCounts(pr: PullRequest): Pair<Int, Int>? {
+    val add = pr.additions ?: 0
+    val del = pr.deletions ?: 0
+    return if (add > 0 || del > 0) add to del else null
+}
+
 internal fun buildToplineBands(
     sessions: List<Session>,
     prs: List<PullRequest>,
@@ -196,7 +213,10 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
         val flowWidth = if (showFlow) maxWidth * .15f else 0.dp
         val contentWidth = maxWidth - 24.dp - if (flowWidth > 0.dp) flowWidth + 10.dp else 0.dp
         val anyPrs = bands.needsYou.any { it.prs.isNotEmpty() } || bands.activeRecent.any { it.prs.isNotEmpty() }
-        val prColumn = anyPrs && contentWidth >= 720.dp
+        val anyMergeWarning = (bands.needsYou + bands.activeRecent).any { entry ->
+            entry.prs.take(2).any { toplineMergeWarning(it).isNotEmpty() }
+        }
+        val prColumn = anyPrs && contentWidth >= if (anyMergeWarning) 780.dp else 720.dp
         val sideTimes = contentWidth >= 480.dp
         if (bands.needsYou.isEmpty() && bands.activeRecent.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -220,6 +240,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                         showProject = true,
                         showMachine = prefs.boardComputer.isBlank(),
                         prColumn = prColumn,
+                        showMergeColumn = anyMergeWarning,
                         sideTimes = sideTimes,
                         flowWidth = flowWidth,
                         flowPaused = flowPaused,
@@ -262,6 +283,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     showProject = !byProject,
                                     showMachine = !byComputer && prefs.boardComputer.isBlank(),
                                     prColumn = prColumn,
+                                    showMergeColumn = anyMergeWarning,
                                     sideTimes = sideTimes,
                                     flowWidth = flowWidth,
                                     flowPaused = flowPaused,
@@ -300,6 +322,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     showProject: Boolean,
     showMachine: Boolean,
     prColumn: Boolean,
+    showMergeColumn: Boolean,
     sideTimes: Boolean,
     flowWidth: Dp,
     flowPaused: Boolean,
@@ -399,11 +422,16 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                         BoardRecency(session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
                     }
                     if (!prColumn && entry.prs.isNotEmpty()) {
-                        ToplinePrColumn(entry.prs, aligned = false)
+                        ToplinePrColumn(entry.prs, aligned = false, showMergeColumn = false)
                     }
                 }
                 if (prColumn) {
-                    ToplinePrColumn(entry.prs, aligned = true, modifier = Modifier.width(254.dp))
+                    ToplinePrColumn(
+                        entry.prs,
+                        aligned = true,
+                        showMergeColumn = showMergeColumn,
+                        modifier = Modifier.width(if (showMergeColumn) 324.dp else 268.dp),
+                    )
                 }
                 if (sideTimes) {
                     BoardRecency(session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
@@ -432,17 +460,19 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
 }
 
-@Composable private fun ToplinePrColumn(prs: List<PullRequest>, aligned: Boolean, modifier: Modifier = Modifier) {
+@Composable private fun ToplinePrColumn(prs: List<PullRequest>, aligned: Boolean, showMergeColumn: Boolean, modifier: Modifier = Modifier) {
     val shown = prs.take(2)
     val overflow = (prs.size - shown.size).coerceAtLeast(0)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         shown.forEachIndexed { index, pr ->
-            ToplinePrLine(pr, aligned = aligned, overflow = if (index == shown.lastIndex) overflow else 0)
+            ToplinePrLine(pr, aligned = aligned, showMergeColumn = showMergeColumn, overflow = if (index == shown.lastIndex) overflow else 0)
         }
     }
 }
 
-@Composable private fun ToplinePrLine(pr: PullRequest, aligned: Boolean, overflow: Int) {
+@Composable private fun ToplinePrLine(pr: PullRequest, aligned: Boolean, showMergeColumn: Boolean, overflow: Int) {
+    val diff = toplineDiffCounts(pr)
+    val warning = toplineMergeWarning(pr)
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         FittedStatusText(
             "#${pr.number}",
@@ -450,6 +480,20 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
             if (aligned) Modifier.width(44.dp) else Modifier,
         )
         PrState(pr, compact = true)
+        if (aligned || diff != null) {
+            Row(
+                (if (aligned) Modifier.width(70.dp) else Modifier).semantics(mergeDescendants = true) {
+                    if (diff != null) contentDescription = "${diff.first} additions, ${diff.second} deletions"
+                },
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (diff != null) {
+                    FittedStatusText("+${diff.first}", Mint, Modifier.weight(1f, fill = false))
+                    FittedStatusText("−${diff.second}", CrabColors.Red, Modifier.weight(1f, fill = false))
+                }
+            }
+        }
         val ciColor = when {
             pr.checks.isBlank() -> Muted
             pr.checksFailed > 0 -> CrabColors.Red
@@ -491,24 +535,14 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                 (if (aligned) Modifier.width(14.dp) else Modifier).semantics { contentDescription = "Approval: ${approval.second}" },
             )
         }
-        if (aligned || pr.state == "OPEN") {
-            val merge = when {
-                pr.state != "OPEN" -> "—"
-                pr.mergeable == "CONFLICTING" -> "Conflicts"
-                pr.mergeState == "BEHIND" -> "Behind"
-                pr.mergeable == "MERGEABLE" -> "Clean"
-                else -> "—"
-            }
-            val mergeColor = when (merge) {
-                "Conflicts" -> CrabColors.Red
-                "Behind" -> CrabColors.Yellow
-                "Clean" -> Mint
-                else -> Muted
-            }
+        if ((aligned && showMergeColumn) || (!aligned && warning.isNotEmpty())) {
+            val mergeColor = if (warning == "Conflicts") CrabColors.Red else CrabColors.Yellow
             FittedStatusText(
-                merge,
+                warning,
                 mergeColor,
-                (if (aligned) Modifier.width(50.dp) else Modifier).semantics { contentDescription = "Branch status: $merge" },
+                (if (aligned) Modifier.width(50.dp) else Modifier).semantics {
+                    if (warning.isNotEmpty()) contentDescription = "Branch status: $warning"
+                },
             )
         }
         if (overflow > 0) {
