@@ -185,43 +185,156 @@ fn is_divider(line: &str) -> bool {
     !trimmed.is_empty() && trimmed.chars().all(|c| c == '─' || c == '━')
 }
 
+fn is_antigravity_browse_footer(line: &str) -> bool {
+    (line == "↑/↓ Navigate" || line.starts_with("↑/↓ Navigate ·"))
+        && !line.contains("esc Cancel")
+}
+
+fn is_antigravity_write_in_footer(line: &str) -> bool {
+    !line.contains("esc Cancel")
+        && line.strip_prefix("enter Submit").is_some_and(|rest| {
+            rest == " ·"
+                || rest == " All ·"
+                || rest.starts_with(" · e")
+                || rest.starts_with(" All · e")
+        })
+}
+
+fn is_antigravity_trailing_line(line: &str) -> bool {
+    if is_divider(line)
+        || matches!(line, "esc" | "esc t" | "esc to")
+        || line.starts_with("esc to ")
+        || line.contains("task(s)")
+        || line.contains("/tasks")
+        || line.contains("Δ +")
+        || line.contains("Δ -")
+        || line.contains("Δ 0")
+    {
+        return true;
+    }
+    if line.ends_with(" ago") && line.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    const PREFIXES: &[&str] = &[
+        "auto · ",
+        "plan · ",
+        "accept-edits · ",
+        "normal · ",
+        "default · ",
+        "yolo · ",
+        "ask · ",
+        "← Back",
+        "→ Next",
+        "space Toggle",
+        "enter Select",
+        "enter Write-in",
+        "enter Submit",
+        "esc Skip",
+        "esc Back",
+        "· ← Back",
+        "· → Next",
+        "· space Toggle",
+        "· enter Select",
+        "· enter Write-in",
+        "· enter Submit",
+        "· esc Skip",
+        "· esc Back",
+    ];
+    PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+}
+
+fn has_antigravity_trailing_lines(after_footer: &[&str]) -> bool {
+    let mut count = 0;
+    for line in after_footer.iter().copied().filter(|s| !s.is_empty()) {
+        count += 1;
+        if count > 4 || !is_antigravity_trailing_line(line) {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_antigravity_header(line: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = line.strip_prefix("Question:") {
+        return Some((0, rest.trim()));
+    }
+    let rest = line.strip_prefix("Question ")?;
+    let (pages, question) = rest.split_once(':')?;
+    let (n, total) = pages.trim().split_once('/')?;
+    let n = n.trim().parse::<usize>().ok()?;
+    let total = total.trim().parse::<usize>().ok()?;
+    (n >= 1 && n <= total).then_some((n - 1, question.trim()))
+}
+
+/// Whether Antigravity's question dialog is currently showing its free-text
+/// write-in editor instead of the option list.
+pub fn antigravity_question_write_in(screen: &str) -> bool {
+    let plain = strip_ansi_codes(screen);
+    let lines: Vec<_> = plain.lines().map(str::trim).collect();
+    let Some(footer) = lines
+        .iter()
+        .rposition(|s| is_antigravity_browse_footer(s) || is_antigravity_write_in_footer(s))
+    else {
+        return false;
+    };
+    is_antigravity_write_in_footer(lines[footer])
+        && has_antigravity_trailing_lines(&lines[footer + 1..])
+}
+
 fn parse_antigravity(screen: &str) -> Option<QuestionScreen> {
     let plain = strip_ansi_codes(screen);
     let lines: Vec<_> = plain.lines().map(str::trim).collect();
-    let footer = lines.iter().rposition(|s| {
-        (s.starts_with("↑/↓ Navigate") && s.ends_with("esc Skip"))
-            || s.starts_with("enter Submit · esc Back")
-    })?;
-    if lines[footer + 1..].iter().filter(|s| !s.is_empty()).count() > 1 {
+    let footer = lines
+        .iter()
+        .rposition(|s| is_antigravity_browse_footer(s) || is_antigravity_write_in_footer(s))?;
+    if !has_antigravity_trailing_lines(&lines[footer + 1..]) {
         return None;
     }
-    let header = lines[..footer]
+    let search_start = lines[..footer]
         .iter()
-        .rposition(|s| s.starts_with("Question ") && s.contains(": "))?;
-    let (pages, question) = lines[header].strip_prefix("Question ")?.split_once(": ")?;
-    let (n, _) = pages.split_once('/')?;
-    let page_index = n.parse::<usize>().ok()?.checked_sub(1)?;
-    let mut rows = Vec::new();
-    let mut question = question.to_owned();
-    for line in &lines[header + 1..footer] {
+        .rposition(|s| is_divider(s))
+        .map_or(0, |i| i + 1);
+    let (body_start, page_index, mut question) = lines[search_start..footer]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(offset, s)| {
+            let (page, text) = parse_antigravity_header(s)?;
+            Some((search_start + offset + 1, Some(page), text.to_owned()))
+        })
+        .unwrap_or((search_start, None, String::new()));
+    let mut runs: Vec<Vec<ScreenRow>> = Vec::new();
+    for line in &lines[body_start..footer] {
         if *line == "Your answer:" {
             break;
         }
-        let (cursor, text) = match line.strip_prefix("> ") {
-            Some(row) => (true, row),
-            None => (false, *line),
-        };
+        let (cursor, text) = line
+            .strip_prefix("> ")
+            .or_else(|| line.strip_prefix("❯ "))
+            .or_else(|| line.strip_prefix("› "))
+            .or_else(|| line.strip_prefix("▸ "))
+            .map_or((false, *line), |row| (true, row));
         let Some((number, label)) = text
             .split_once(". ")
             .and_then(|(n, s)| Some((n.parse::<u32>().ok()?, s)))
         else {
-            if rows.is_empty() && !line.is_empty() {
-                question.push(' ');
+            if page_index.is_some() && runs.is_empty() && !line.is_empty() {
+                if !question.is_empty() {
+                    question.push(' ');
+                }
                 question.push_str(line);
             }
             continue;
         };
-        let (checked, label) = if let Some(s) = label.strip_prefix("[x] ") {
+        if number == 0 || number > 50 {
+            continue;
+        }
+        let (checked, label) = if let Some(s) = label
+            .strip_prefix("[x] ")
+            .or_else(|| label.strip_prefix("[X] "))
+            .or_else(|| label.strip_prefix("[✓] "))
+            .or_else(|| label.strip_prefix("[✔] "))
+        {
             (Some(true), s)
         } else if let Some(s) = label.strip_prefix("[ ] ") {
             (Some(false), s)
@@ -233,27 +346,47 @@ fn parse_antigravity(screen: &str) -> Option<QuestionScreen> {
         } else {
             (None, label)
         };
-        rows.push(ScreenRow {
+        let row = ScreenRow {
             number,
             checked,
             label: label.to_owned(),
             cursor,
-        });
+        };
+        if let Some(run) = runs
+            .iter_mut()
+            .rev()
+            .find(|r| r.last().is_some_and(|prev| number == prev.number + 1))
+        {
+            run.push(row);
+        } else {
+            runs.push(vec![row]);
+        }
     }
-    if lines[footer].starts_with("enter Submit · esc Back") {
+    let mut rows = runs
+        .into_iter()
+        .enumerate()
+        .max_by_key(|(idx, r)| (r.len(), r.iter().any(|row| row.cursor), *idx))
+        .map(|(_, r)| r)
+        .unwrap_or_default();
+    if is_antigravity_write_in_footer(lines[footer]) {
         if let (Some(i), Some(row)) = (
-            lines[header..footer]
+            lines[body_start..footer]
                 .iter()
                 .rposition(|s| *s == "Your answer:"),
             rows.last_mut(),
         ) {
-            row.label = lines[header + i + 1..footer].join(" ").trim().to_owned();
+            row.label = lines[body_start + i + 1..footer]
+                .iter()
+                .copied()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
         }
     }
     (!rows.is_empty()).then_some(QuestionScreen::Page {
         question,
         rows,
-        page_index: Some(page_index),
+        page_index,
         submit_row: None,
     })
 }
@@ -2213,6 +2346,208 @@ esc to cancel
         assert_eq!(rows[3].label, "Sourdough");
         assert_eq!(rows[3].checked, Some(true));
         assert!(!rows[3].is_placeholder());
+    }
+
+    #[test]
+    fn parses_antigravity_truncated_footers_extra_status_and_headers() {
+        let q2_narrow = "\
+Question 2/3: Which drink?
+> 1. Coffee
+  2. Tea
+  3. Write-in...
+  ↑/↓ Navigate · ← Back · → Next · enter Select · es
+esc to cancelauto · Gemini 4 Neon · xhigh
+";
+        let QuestionScreen::Page {
+            page_index, rows, ..
+        } = QuestionScreen::parse(q2_narrow).unwrap()
+        else {
+            panic!("expected narrow Q2 page");
+        };
+        assert_eq!(page_index, Some(1));
+        assert_eq!(rows[0].label, "Coffee");
+        assert!(rows[0].cursor);
+
+        let q3_multi_narrow = "\
+Question 3/3: Which snacks?
+> 1. [x] Chips
+  2. [ ] Pretzels
+  3. Write-in...
+  ↑/↓ Navigate · ← Back · space Toggle · enter Submit All · esc Sk
+esc to cancelauto · Gemini 4 Neon · xhigh
+1h28m ago Δ +2975 -194
+";
+        let QuestionScreen::Page {
+            page_index, rows, ..
+        } = QuestionScreen::parse(q3_multi_narrow).unwrap()
+        else {
+            panic!("expected narrow Q3 multi-select page");
+        };
+        assert_eq!(page_index, Some(2));
+        assert_eq!(rows[0].checked, Some(true));
+        assert_eq!(rows[1].checked, Some(false));
+
+        let wrapped_header = "\
+Question 2/3:
+Which drink do you prefer?
+  1. Coffee
+> 2. Tea
+  3. Write-in...
+  ↑/↓ Navigate · ← Back · → Next · enter Select · esc Skip
+  1 task(s) · /tasks
+auto · Gemini 4 Neon · xhigh
+";
+        let QuestionScreen::Page {
+            question,
+            page_index,
+            rows,
+            ..
+        } = QuestionScreen::parse(wrapped_header).unwrap()
+        else {
+            panic!("expected wrapped header page");
+        };
+        assert_eq!(page_index, Some(1));
+        assert_eq!(question, "Which drink do you prefer?");
+        assert!(rows[1].cursor);
+
+        let single_header = "\
+Question: Deploy now?
+> 1. Yes
+  2. No
+  3. Write-in...
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel
+";
+        let QuestionScreen::Page {
+            question,
+            page_index,
+            ..
+        } = QuestionScreen::parse(single_header).unwrap()
+        else {
+            panic!("expected single question page");
+        };
+        assert_eq!(page_index, Some(0));
+        assert_eq!(question, "Deploy now?");
+
+        let write_in_truncated = "\
+Question 2/3: Which drink?
+  1. Coffee
+  2. Tea
+> 3. Write-in...
+Your answer:
+Oat latte
+  enter Submit · esc Ba
+esc to cancelauto · Gemini 4 Neon · xhigh
+1h28m ago Δ +10 -2
+
+
+";
+        assert!(antigravity_question_write_in(write_in_truncated));
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(write_in_truncated).unwrap()
+        else {
+            panic!("expected write-in page");
+        };
+        assert_eq!(rows[2].label, "Oat latte");
+
+        let last_write_in = "\
+Question 3/3: Pick snacks
+  1. [ ] Chips
+  2. [ ] Pretzels
+> 3. Write-in...
+  Your answer:
+  Trail mix
+  enter Submit All · esc Back
+esc to cancelauto · Gemini 4 Neon · xhigh
+";
+        assert!(antigravity_question_write_in(last_write_in));
+        let QuestionScreen::Page {
+            page_index, rows, ..
+        } = QuestionScreen::parse(last_write_in).unwrap()
+        else {
+            panic!("expected final write-in page");
+        };
+        assert_eq!(page_index, Some(2));
+        assert_eq!(rows[2].label, "Trail mix");
+
+        let stale_shortcuts = "\
+Question 1/3: Which drink?
+> 1. Coffee
+  2. Tea
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+────────────────────────────────────────
+>
+────────────────────────────────────────
+? for shortcutsauto · Gemini 4 Neon · xhigh
+";
+        assert!(QuestionScreen::parse(stale_shortcuts).is_none());
+        assert!(!antigravity_question_write_in(stale_shortcuts));
+    }
+
+    #[test]
+    fn parses_antigravity_scrolled_off_header_and_resolves_question() {
+        let scrolled_off = "\
+     continuation of option 1 with 1995. year note
+> 2. Tea — hot herbal blend
+     1. nested bullet inside option 2
+  3. Sparkling water
+  4. Write-in...
+  ↑/↓ Navigate · ← Back · → Next · enter Select · es
+esc to cancelauto · Gemini 4 Neon · xhigh
+";
+        let parsed = QuestionScreen::parse(scrolled_off).unwrap();
+        let QuestionScreen::Page {
+            page_index, rows, ..
+        } = &parsed
+        else {
+            panic!("expected page");
+        };
+        assert_eq!(*page_index, None);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.number, r.label.as_str(), r.cursor))
+                .collect::<Vec<_>>(),
+            vec![
+                (2, "Tea — hot herbal blend", true),
+                (3, "Sparkling water", false),
+                (4, "Write-in...", false),
+            ]
+        );
+
+        let opt = |label: &str| QuestionOption {
+            label: label.to_owned(),
+            description: None,
+            preview: None,
+        };
+        let prompt = crate::platforms::ActivePrompt::Question {
+            questions: vec![
+                Question {
+                    question: "Which color?".into(),
+                    header: Some("Color".into()),
+                    options: vec![opt("Red"), opt("Blue"), opt("Green")],
+                    multi_select: false,
+                    allows_other: Some(true),
+                },
+                Question {
+                    question: "Which drink?".into(),
+                    header: Some("Drink".into()),
+                    options: vec![
+                        opt("Coffee"),
+                        opt("Tea — hot herbal blend from Oregon"),
+                        opt("Sparkling water"),
+                    ],
+                    multi_select: false,
+                    allows_other: Some(true),
+                },
+            ],
+        };
+        let event = crate::cloud::SessionEventBuilder::prompt(
+            Some(&prompt),
+            None,
+            Some(&parsed),
+            Some("antigravity"),
+        );
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["prompt"]["current_question"], 1);
     }
 
     #[test]

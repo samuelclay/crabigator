@@ -189,21 +189,13 @@ fn question_ui_for_screen(platform: PlatformKind, screen: &str) -> Option<&'stat
                 "opencode"
             },
         ),
-        PlatformKind::Antigravity => {
-            let stripped = crate::parsers::strip_ansi_for_debug(screen);
-            Some(
-                if stripped
-                    .lines()
-                    .rev()
-                    .take(3)
-                    .any(|l| l.contains("enter Submit · esc Back"))
-                {
-                    "antigravity_write_in"
-                } else {
-                    "antigravity"
-                },
-            )
-        }
+        PlatformKind::Antigravity => Some(
+            if crate::parsers::question_prompt::antigravity_question_write_in(screen) {
+                "antigravity_write_in"
+            } else {
+                "antigravity"
+            },
+        ),
         PlatformKind::Codex => match crate::parsers::question_prompt::codex_question_view(screen) {
             Some(crate::parsers::CodexQuestionView::Confirm) => Some("codex_confirm"),
             Some(crate::parsers::CodexQuestionView::Sync) => Some(
@@ -2398,13 +2390,28 @@ impl App {
             // question card, Antigravity's question dialog, and Codex's question
             // views turn pages and move the cursor without a log event, so mirror
             // the page on screen to the dashboard as it changes.
-            let question_screen_changed = self.question_screen_open()
-                && (crate::parsers::QuestionScreen::parse(&screen) != self.last_question_screen
-                    || question_ui_for_screen(self.platform.kind(), &screen)
-                        != self.last_question_ui
-                    || (self.platform.kind() == PlatformKind::Codex
-                        && crate::parsers::question_prompt::codex_sync_unanswered(&screen)
-                            != self.last_codex_unanswered));
+            let question_screen_changed = if self.question_screen_open() {
+                let parsed_question_screen = crate::parsers::QuestionScreen::parse(&screen);
+                // Antigravity paints onto a stripped alternate screen without
+                // synchronized updates, so mid-repaint frames can briefly clear
+                // the dialog. Keep the previous parsed page until the next
+                // frame paints a dialog or the question state ends.
+                if self.platform.kind() == PlatformKind::Antigravity
+                    && parsed_question_screen.is_none()
+                    && self.last_question_screen.is_some()
+                {
+                    false
+                } else {
+                    parsed_question_screen != self.last_question_screen
+                        || question_ui_for_screen(self.platform.kind(), &screen)
+                            != self.last_question_ui
+                        || (self.platform.kind() == PlatformKind::Codex
+                            && crate::parsers::question_prompt::codex_sync_unanswered(&screen)
+                                != self.last_codex_unanswered)
+                }
+            } else {
+                false
+            };
 
             let new_effective_state = self.session_stats.effective_state();
             let new_active_prompt = self.session_stats.active_prompt().cloned();
@@ -3560,6 +3567,15 @@ impl App {
         let mut question_screen = raw_question_screen
             .as_deref()
             .and_then(crate::parsers::QuestionScreen::parse);
+        let transient_antigravity_blank = self.platform.kind() == PlatformKind::Antigravity
+            && question_screen.is_none()
+            && self.last_question_screen.is_some()
+            && raw_question_screen.as_deref().is_some_and(|s| {
+                crate::parsers::strip_ansi_for_debug(s).trim().is_empty()
+            });
+        if transient_antigravity_blank {
+            question_screen = self.last_question_screen.clone();
+        }
         self.last_question_screen = question_screen.clone();
 
         // Claude never redraws a row above the screen, so add the ticks we
@@ -3600,9 +3616,13 @@ impl App {
             self.codex_sync_answers.fill(codex_questions, screen);
         }
 
-        let question_ui = raw_question_screen
-            .as_deref()
-            .and_then(|screen| question_ui_for_screen(self.platform.kind(), screen));
+        let question_ui = if transient_antigravity_blank {
+            self.last_question_ui
+        } else {
+            raw_question_screen
+                .as_deref()
+                .and_then(|screen| question_ui_for_screen(self.platform.kind(), screen))
+        };
         self.last_question_ui = question_ui;
 
         // Build and send the event
