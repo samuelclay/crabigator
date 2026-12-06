@@ -96,7 +96,7 @@ internal class ModuleSummary(data: SessionModuleData, prs: List<PullRequest>, pr
     val flow = data.flow.takeIf { prefs.visible("flow") }
     Column(modifier.fillMaxWidth().background(Panel)) {
       BoxWithConstraints(Modifier.weight(1f, fill = false)) {
-        val flowWidth = minOf(220.dp, maxWidth * .36f)
+        val flowWidth = minOf(220.dp, maxWidth * .25f)
         Column(Modifier.heightIn(min = if (flow != null) 44.dp else 0.dp).padding(end = if (flow != null) flowWidth else 0.dp).verticalScroll(rememberScrollState())) {
             if (prefs.visible("recap") && data.recap.isNotBlank()) {
                 ModuleSection("Recap", data.recap, updatedAt = data.recapAt, color = CrabColors.Cyan, expanded = "recap" in expanded, toggle = { toggle("recap") }, modifier = revealScope.moduleEntrance(0)) {
