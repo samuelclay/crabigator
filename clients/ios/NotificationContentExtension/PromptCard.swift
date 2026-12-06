@@ -49,6 +49,11 @@ import UserNotificationsUI
         watching = Task { await refresh(); if status != .resolved && !Task.isCancelled { await watch() } }
     }
     func stopWatching() { watching?.cancel(); watching = nil }
+    private func restartWatch() {
+        guard watching != nil, !id.isEmpty else { return }
+        watching?.cancel()
+        watching = Task { await watch() }
+    }
     func reply(_ text: String) {
         guard open, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let toggling = PromptActions.question(prompt)?.bool("multi_select") == true
@@ -102,6 +107,7 @@ import UserNotificationsUI
                 guard self.revision <= sent else { status = .ready; changed(); return }
                 if let question { answered[question] = label }
                 status = .sent(label); changed()
+                restartWatch()
             } catch {
                 guard self.id == id else { return }
                 // Show the prompt as it is now, and say that the tap sent nothing.
@@ -117,15 +123,17 @@ import UserNotificationsUI
     /// Follows the session while the view is open: shows each newer prompt, such as
     /// the next question, and closes once the session has moved past this view's answer.
     private func watch() async {
-        var quiet = 0
+        var quietSince: Date?
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let waitingOnAnswer: Bool
+            if case .sent = status { waitingOnAnswer = true } else { waitingOnAnswer = false }
+            try? await Task.sleep(nanoseconds: waitingOnAnswer ? 300_000_000 : 1_000_000_000)
             guard !Task.isCancelled else { return }
             if case .sending = status { continue }
             guard let snap = try? await API.shared.snapshot(id) else { continue }
             guard !Task.isCancelled else { return }
             if NotificationContent.answerable(snap) {
-                quiet = 0
+                quietSince = nil
                 adopt(NotificationContent.prompt(snap), revision: snap.int("prompt_revision"))
                 continue
             }
@@ -133,8 +141,9 @@ import UserNotificationsUI
                 break
             }
             // An answered prompt keeps its revision until the terminal moves on, if it ever does.
-            quiet += 1
-            if snap.int("prompt_revision") > sent || quiet >= 5 { break }
+            let since = quietSince ?? Date()
+            quietSince = since
+            if snap.int("prompt_revision") > sent || Date().timeIntervalSince(since) >= 5 { break }
         }
         guard !Task.isCancelled else { return }
         await resolve()
@@ -180,11 +189,69 @@ private let textColor = Color(uiColor: TerminalText.rgb(0xE9EEF4))
 
 struct PromptCard: View {
     @ObservedObject var model: PromptCardModel
+    @State private var lastSession = ""
+    @State private var lastScrolled = 0
+
+    private struct ScrollState: Equatable {
+        let session: String
+        let question: Int
+        let hasQuestions: Bool
+        let review: Bool
+    }
+
+    private var scrollState: ScrollState {
+        let p = model.prompt
+        return ScrollState(
+            session: model.id,
+            question: model.current,
+            hasQuestions: p.text("prompt_type") == "question" && !p.array("questions").isEmpty,
+            review: p["review"] != nil
+        )
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView { PromptCardContent(model: model) }.scrollBounceBehavior(.basedOnSize)
-                // Bring the next question into view once the terminal moves on to it.
-                .onChange(of: model.current) { _, current in withAnimation { proxy.scrollTo(current, anchor: .top) } }
+                // Bring the active question into view when advancing or opening mid-set.
+                .task(id: scrollState) {
+                    let state = scrollState
+                    let sameSession = state.session == lastSession
+                    let previous = lastScrolled
+                    lastSession = state.session
+                    lastScrolled = state.question
+                    let target: String?
+                    if state.review && sameSession {
+                        target = "prompt-top"
+                    } else if state.hasQuestions && !state.review {
+                        if state.question > 0 {
+                            target = "question-\(state.question)"
+                        } else if sameSession && previous > 0 {
+                            target = "prompt-top"
+                        } else {
+                            target = nil
+                        }
+                    } else {
+                        target = nil
+                    }
+                    guard let target else { return }
+                    let animate = sameSession
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    scroll(proxy, to: target, animated: animate)
+                    // NotificationViewController.fit() resizes preferredContentSize asynchronously;
+                    // scroll again once layout settles so SpringBoard does not clip or drop it.
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard !Task.isCancelled else { return }
+                    scroll(proxy, to: target, animated: animate)
+                }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, to target: String, animated: Bool) {
+        if animated {
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(target, anchor: .top) }
+        } else {
+            proxy.scrollTo(target, anchor: .top)
         }
     }
 }
@@ -205,6 +272,7 @@ struct PromptCardContent: View {
         let customSelected = PromptActions.isCustomSelected(p)
         VStack(alignment: .leading, spacing: 14) {
             Text(model.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Crab.muted).lineLimit(2)
+                .id("prompt-top")
             if let counter = PromptActions.pageCounter(p) {
                 let canBack = PromptActions.canGoBack(p)
                 let canNext = PromptActions.canGoForward(p)
@@ -276,7 +344,7 @@ struct PromptCardContent: View {
                 }.buttonStyle(.plain).disabled(!model.canSubmit).opacity(model.canSubmit ? 1 : 0.45)
                     .accessibilityIdentifier("Submit choices")
             }
-        }.opacity(current || model.answered[index] != nil ? 1 : 0.6).id(index)
+        }.opacity(current || model.answered[index] != nil ? 1 : 0.6).id("question-\(index)")
     }
 
     /// Permissions, plans, the review page, and questions read only from the screen.
