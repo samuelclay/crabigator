@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BoardView: View {
     @ObservedObject var model: SessionModel
@@ -586,6 +587,7 @@ struct ToplineRow: View {
     var projectOptions: [ProjectFilterOption] = []
     @Environment(\.boardSpacing) private var spacing
     @Environment(\.boardTextSize) private var textSize
+    @Environment(\.displayScale) private var displayScale
     var body: some View {
         let session = entry.session
         let rowFlow = (flowWidth > 0 && session.active) ? session.flow : nil
@@ -598,18 +600,31 @@ struct ToplineRow: View {
             || (!repo.isEmpty && rawTitle.caseInsensitiveCompare(repo) == .orderedSame))
             ? "" : rawTitle
         let scale = max(0.85, textSize / 14)
+        let titleFontSize = (sideTimes ? 17 : 15.5) * textSize / 14
+        let chipHeight = max(14, (titleFontSize * 1.18).rounded())
+        let chipWidth = max(28, (34 * scale).rounded())
+        let titleUIFont = UIFont.systemFont(ofSize: titleFontSize, weight: entry.needsYou ? .semibold : .medium)
+        let chipBaselineOffset = (titleUIFont.capHeight - chipHeight) / 2
+        let chipImage = InlineIdentityChip.image(
+            glyph: session.glyph,
+            fgHex: session.color,
+            bgHex: session.background,
+            width: chipWidth,
+            height: chipHeight,
+            displayScale: displayScale
+        )
         let recencyColWidth: CGFloat = (72 * scale).rounded()
         let timesWidth: CGFloat = 14 + 8 + recencyColWidth * 2 + 8
         let prColWidth: CGFloat = ((showMergeColumn ? 330 : 274) * min(1.25, scale)).rounded()
         HStack(alignment: .center, spacing: 12) {
-            IdentityChip(session: session)
             VStack(alignment: .leading, spacing: spacing.gap(4)) {
-                Text(entry.text)
+                (Text(chipImage).baselineOffset(chipBaselineOffset) + Text("\u{00A0}") + Text(entry.text))
                     .boardFont(sideTimes ? 17 : 15.5, weight: entry.needsYou ? .semibold : .medium)
                     .foregroundStyle(entry.needsYou ? Crab.hex("F7D2A8") : (session.active ? Crab.text : Crab.muted))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(entry.text)
                 if let meta = metaLine(title: title, repo: repo, machine: machine) {
                     meta
                         .boardFont(12)
@@ -674,6 +689,60 @@ struct ToplineRow: View {
                 )
             }
         }
+    }
+}
+
+private enum InlineIdentityChip {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func image(
+        glyph: String,
+        fgHex: String,
+        bgHex: String,
+        width: CGFloat,
+        height: CGFloat,
+        displayScale: CGFloat
+    ) -> Image {
+        let scale = max(1, displayScale)
+        let trailingGap: CGFloat = 2
+        let key = "\(glyph)|\(fgHex)|\(bgHex)|\(Int(width))x\(Int(height))|\(Int(scale * 10))" as NSString
+        let uiImage: UIImage
+        if let cached = cache.object(forKey: key) {
+            uiImage = cached
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = false
+            let rendered = UIGraphicsImageRenderer(
+                size: CGSize(width: width + trailingGap, height: height),
+                format: format
+            ).image { _ in
+                let pill = CGRect(x: 0, y: 0, width: width, height: height)
+                UIColor(Crab.hex(bgHex)).setFill()
+                UIBezierPath(roundedRect: pill, cornerRadius: 4.5).fill()
+                let fgColor = UIColor(Crab.hex(fgHex))
+                let maxTextWidth = max(1, width - 5)
+                var fontSize = min(height * 0.64, 13 * max(0.85, height / 20))
+                var font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                var measured = (glyph as NSString).size(withAttributes: [.font: font])
+                if measured.width > maxTextWidth {
+                    fontSize = max(7, fontSize * (maxTextWidth / measured.width))
+                    font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                    measured = (glyph as NSString).size(withAttributes: [.font: font])
+                }
+                let origin = CGPoint(
+                    x: (width - measured.width) / 2,
+                    y: (height - measured.height) / 2
+                )
+                (glyph as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: fgColor])
+            }
+            cache.setObject(rendered, forKey: key)
+            uiImage = rendered
+        }
+        if let cg = uiImage.cgImage {
+            return Image(decorative: cg, scale: scale)
+        }
+        return Image(uiImage: uiImage)
     }
 }
 
