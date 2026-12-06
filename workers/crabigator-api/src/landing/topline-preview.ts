@@ -360,9 +360,8 @@ function rowHtml(s: ToplineSession): string {
     const machineColor = MACHINE_COLOR[s.machine];
     const classes = ['tp-row', s.needsYou ? 'needs' : '', s.state === 'working' ? 'working' : ''].filter(Boolean).join(' ');
     return `<button type="button" class="${classes}" data-row="${s.id}" data-machine="${s.machine}" aria-label="Open ${s.title}: ${s.topline}">
-        <span class="tp-chip" style="color:${s.mark.fg};background:${s.mark.bg}" aria-hidden="true">${s.mark.glyph}</span>
         <span class="tp-main">
-            <span class="tp-text">${s.topline}</span>
+            <span class="tp-text"><span class="tp-chip" style="color:${s.mark.fg};background:${s.mark.bg}" aria-hidden="true">${s.mark.glyph}</span><span class="tp-text-copy">${s.topline}</span></span>
             <span class="tp-meta">
                 <span class="tp-title">${s.title}</span><span class="tp-sep"> · </span><span class="tp-proj">${s.project}</span><span class="tp-meta-machine"><span class="tp-sep"> · </span><span class="tp-machine" style="color:${machineColor}">${s.machine}</span></span>
             </span>
@@ -774,6 +773,15 @@ export const toplinePreviewCss = `
     overflow: hidden;
     text-overflow: ellipsis;
 }
+.tp-text .tp-chip {
+    width: 2.9cqw;
+    height: 1.55cqw;
+    border-radius: .36cqw;
+    font-size: .86cqw;
+    margin-right: .48cqw;
+    vertical-align: middle;
+    transform: translateY(-.09cqw);
+}
 .tp-row.needs .tp-text { color: #f7d2a8; font-weight: 600; }
 .tp-meta {
     font-family: 'JetBrains Mono', ui-monospace, monospace;
@@ -867,6 +875,7 @@ export const toplinePreviewCss = `
 /* Sidebar layout in Split View (360pt column, compact PR line under times) */
 .topline-stage[data-mode="split"] .tp-row { align-items: flex-start; gap: .65cqw; padding: .58cqw .65cqw; }
 .topline-stage[data-mode="split"] .tp-text { font-size: 1.08cqw; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.topline-stage[data-mode="split"] .tp-text .tp-chip { width: 2.35cqw; height: 1.28cqw; font-size: .72cqw; margin-right: .36cqw; border-radius: .3cqw; }
 .topline-stage[data-mode="split"] .tp-meta { font-size: .84cqw; }
 .topline-stage[data-mode="split"] .tp-pr-col,
 .topline-stage[data-mode="split"] .tp-times,
@@ -1343,7 +1352,7 @@ export const toplinePreviewJs = `
             if (row && targetBox) {
                 row.classList.remove('needs');
                 row.classList.add('working', 'just-settled');
-                row.querySelector('.tp-text').textContent = s.answeredTopline;
+                row.querySelector('.tp-text-copy').textContent = s.answeredTopline;
                 row.querySelectorAll('.tp-status').forEach(el => {
                     el.className = 'tp-status tp-st-working';
                     el.textContent = '';
@@ -1369,7 +1378,7 @@ export const toplinePreviewJs = `
             if (row) {
                 row.classList.remove('working', 'just-settled', 'is-cue', 'is-selected');
                 row.classList.add('needs');
-                row.querySelector('.tp-text').textContent = s.topline;
+                row.querySelector('.tp-text-copy').textContent = s.topline;
                 const cls = s.state === 'question' ? 'tp-st-question' : 'tp-st-permission';
                 const sym = s.state === 'question' ? '?' : '!';
                 const lbl = s.state === 'question' ? 'Question' : 'Permission';

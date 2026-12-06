@@ -372,11 +372,8 @@ export const toplineJs = `
                 if (machine) metaParts.push('<span class="tl-machine" style="color:' + computerColor(session.device_name || machine) + '">' + escapeHtml(machine) + '</span>');
                 return '<div class="tl-item' + (needs ? ' needs' : '') + (!session.active ? ' stale' : '') + '" data-session-id="' + escapeHtml(session.session_id) + '">'
                     + '<div class="tl-row" role="button" tabindex="0" aria-expanded="' + String(expandedSessions.has(session.session_id)) + '">'
-                    + '<div class="tl-lead">'
-                    + sessionMarkChipHtml(session)
-                    + '</div>'
                     + '<div class="tl-main">'
-                    + '<div class="tl-text">' + escapeHtml(text) + '</div>'
+                    + '<div class="tl-text">' + sessionMarkChipHtml(session) + escapeHtml(text) + '</div>'
                     + (metaParts.length ? '<div class="tl-meta">' + metaParts.join('<span class="tl-sep"> · </span>') + '</div>' : '')
                     + '</div>'
                     + renderPrColumn(prs)
