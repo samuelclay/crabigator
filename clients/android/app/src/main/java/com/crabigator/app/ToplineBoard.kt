@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -19,14 +21,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -380,14 +384,43 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
             ) {
                 val fg = remember(session.color) { runCatching { Color(android.graphics.Color.parseColor(session.color)) }.getOrDefault(Peach) }
                 val bg = remember(session.background) { runCatching { Color(android.graphics.Color.parseColor(session.background)) }.getOrDefault(Panel) }
-                Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.width(38.dp)) {
-                    Text(session.glyph, color = fg, fontSize = 13.sp, maxLines = 1, softWrap = false, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 2.dp))
+                val titleSp = if (sideTimes) 17.sp else 15.5.sp
+                val chipWidthSp = with(LocalDensity.current) { 40.dp.toSp() }
+                val chipHeightSp = (titleSp.value * 1.18f).sp
+                val inlineChip = remember(session.glyph, fg, bg, chipWidthSp, chipHeightSp) {
+                    mapOf(
+                        "chip" to InlineTextContent(
+                            Placeholder(
+                                width = chipWidthSp,
+                                height = chipHeightSp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                            ),
+                        ) {
+                            Box(
+                                Modifier.fillMaxSize().padding(end = 6.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxSize()) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        FittedStatusText(session.glyph, fg)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+                val headline = remember(entry.text) {
+                    buildAnnotatedString {
+                        appendInlineContent("chip", "")
+                        append(entry.text)
+                    }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
                     Text(
-                        entry.text,
+                        headline,
+                        inlineContent = inlineChip,
                         color = textColor,
-                        fontSize = if (sideTimes) 17.sp else 15.5.sp,
+                        fontSize = titleSp,
                         fontWeight = if (entry.needsYou) FontWeight.SemiBold else FontWeight.Medium,
                         lineHeight = spacing.lineHeight(if (sideTimes) 22 else 20),
                         maxLines = 3,
