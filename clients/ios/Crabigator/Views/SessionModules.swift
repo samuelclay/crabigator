@@ -103,7 +103,7 @@ struct SessionModules: View {
     private let line = Color.white.opacity(0.07)
     /// The session's flow scene sits at the right of the modules, as in the terminal.
     private var flow: JSON? { prefs.visible("flow") ? data.flow : nil }
-    private var flowWidth: CGFloat { min(220, width * 0.36) }
+    private var flowWidth: CGFloat { min(220, width * 0.25) }
     var body: some View {
         VStack(spacing: 0) {
         ScrollView {
