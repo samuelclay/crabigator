@@ -44,10 +44,8 @@ Prefer working in `~/projects/crabigator` so the user can test changes immediate
 - **Terminal model**: run on the primary screen buffer (strip child alternate screens) with mouse capture disabled so native scrollback and text selection keep working.
 - **Startup path**: nothing on the startup path may block on the network; cloud registration, pairing, and update checks run in background tasks.
 - **Bare session IDs**: when the user gives an unlabeled 8-character ID (e.g. `ab9b47bb`), it is almost always the streaming ID prefix (`Streaming ab9b47bb`). Resolve `/tmp/crabigator-<id>*/inspect.json` to get `session_id`, `cloud_session_id`, and `transcript_path` (all three IDs symlink to the canonical `/tmp/crabigator-<id>/` folder alongside `screen.txt` and `scrollback.log`). Fall back to `grep -l "$ID" /tmp/crabigator-*/inspect.json`.
-- **Rust module layout**: use `folder.rs` instead of `folder/mod.rs` for module roots.
 - **ANSI escapes**: add new Rust escape sequences in `src/terminal/escape.rs` rather than inline.
 - **Flow scenes**: `src/flow/` is a cell-exact port of `robdmac/flow` (`frames_match_flow`). Log upstream ports in `src/flow/FORK.md` (see `.agents/skills/flow-upstream/SKILL.md`), and rebuild shared iOS/Android/WASM artifacts with `crates/flow-render/build.sh` using rustup's cargo.
-- **Worker SVG icons**: keep new SVG icons in `workers/crabigator-api/src/dashboard/icons.ts` or `src/landing/icons.ts` instead of inlining them in templates (`%23` for `#` in URL-encoded data-URI favicons).
 
 ## Releasing
 
