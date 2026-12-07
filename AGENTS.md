@@ -22,6 +22,16 @@ Other subcommands: `inspect` (view running instances), `prs` (live cross-session
 
 Preferences live in `~/.crabigator/config.toml` (default platform, `ide` for clickable file links, terminal emulator override, recap settings, `[flow] enabled` for the flow column (new sessions pick an enabled scene; only Off persists), `[flow] fade` to relight its scene at each change of state, optional `[flow] level` and `night` overrides, and `[flow] color` (session, natural or a named hue), and `[pr_board]` view preferences saved by the PR board).
 
+## Always Commit, Push, and Deploy
+
+After every verified change in this repository, commit, push, and deploy without waiting to be asked (unless the user explicitly asks to leave changes uncommitted):
+
+- **Stage only your changes**: leave unrelated in-progress edits from other sessions untouched.
+- **Split logically**: keep one coherent commit per feature, fix, or layer (Rust CLI, Worker, iOS, Android) using plain-language messages (see below).
+- **Push to `origin/main`** right after committing.
+- **Deploy the Worker** whenever `workers/` (or Worker-bundled assets) changes: run `WRANGLER_CONFIG=wrangler.production.jsonc WRANGLER_PROFILE=newsblur make deploy` and verify with `GET https://drinkcrabigator.com/` (`HTTP 200`; `HEAD` returns `404`).
+- If `origin/main` moved ahead, pull with rebase and retry; if a build or check fails in files you did not touch, report it instead of editing another session's work.
+
 ## Ask Questions Liberally
 
 **Use the AskUserQuestion tool frequently throughout development - not just during planning.**
