@@ -43,7 +43,7 @@ final class ModuleTests: XCTestCase {
         XCTAssertEqual(prs.value as? String, "Collapsed")
         let terminal = app.textViews["terminal-output"]
         let collapsedHeight = terminal.frame.height
-        XCTAssertEqual(terminal.frame.width - recap.frame.width, min(220, terminal.frame.width * 0.25), accuracy: 2)
+        XCTAssertEqual(terminal.frame.width - recap.frame.width, min(220, terminal.frame.width * 0.20), accuracy: 2)
         XCTAssertTrue(recap.staticTexts["7m ago"].exists)
         XCTAssertTrue(prs.staticTexts["3h ago"].exists)
         XCTAssertTrue(app.buttons["module-commits"].staticTexts["2h ago"].exists)
