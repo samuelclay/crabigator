@@ -16,8 +16,17 @@ enum NotificationContent {
             ?? defaults.object(forKey: "notificationSound") as? Bool ?? true
     }
 
+    static var permissionSound: Bool {
+        #if targetEnvironment(macCatalyst)
+        let fallback = true
+        #else
+        let fallback = false
+        #endif
+        return Credentials.defaults.object(forKey: "notificationSound") as? Bool ?? fallback
+    }
+
     static func soundEnabled(question: Bool) -> Bool {
-        question ? questionSound : Credentials.defaults.bool(forKey: "notificationSound")
+        question ? questionSound : permissionSound
     }
 
     static let detailLimit = 2000

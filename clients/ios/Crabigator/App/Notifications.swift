@@ -22,7 +22,7 @@ import UserNotifications
     func register() async {
         guard !api.credentials.connection().token.isEmpty, let token = Credentials.defaults.string(forKey: "apnsToken") else { return }
         do {
-            let result = try await api.call("/api/mobile/push", body: ["platform": "ios", "token": token, "environment": Self.pushEnvironment, "sound": Credentials.defaults.bool(forKey: "notificationSound"), "question_sound": NotificationContent.questionSound])
+            let result = try await api.call("/api/mobile/push", body: ["platform": "ios", "token": token, "environment": Self.pushEnvironment, "sound": NotificationContent.permissionSound, "question_sound": NotificationContent.questionSound])
             Credentials.defaults.set(result.bool("configured"), forKey: "pushConfigured"); Credentials.defaults.removeObject(forKey: "pushError")
         } catch { Credentials.defaults.set(error.localizedDescription, forKey: "pushError") }
     }
@@ -45,18 +45,27 @@ import UserNotifications
     // Release builds can also be development-signed. The profile determines APNs,
     // not the compiler's optimization configuration. Store builds use production.
     static var pushEnvironment: String {
-        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
-           let data = try? Data(contentsOf: url),
-           let start = data.range(of: Data("<?xml".utf8)),
-           let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
-           let profile = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<end.upperBound], format: nil) as? JSON {
-            return profile.object("Entitlements").text("aps-environment") == "development" ? "sandbox" : "production"
+        #if targetEnvironment(macCatalyst)
+        let url: URL? = Bundle.main.bundleURL.appendingPathComponent("Contents/embedded.provisionprofile")
+        let key = "com.apple.developer.aps-environment"
+        #else
+        let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        let key = "aps-environment"
+        #endif
+        if let url, let data = try? Data(contentsOf: url), let environment = pushEnvironment(fromProfile: data, key: key) {
+            return environment
         }
         #if targetEnvironment(simulator)
         return "sandbox"
         #else
         return "production"
         #endif
+    }
+    static func pushEnvironment(fromProfile data: Data, key: String) -> String? {
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+              let profile = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<end.upperBound], format: nil) as? JSON else { return nil }
+        return profile.object("Entitlements").text(key) == "development" ? "sandbox" : "production"
     }
     private func sync(_ id: String) async {
         // A hint received during a snapshot must trigger another read after that snapshot.

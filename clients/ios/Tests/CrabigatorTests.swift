@@ -1115,9 +1115,16 @@ final class CrabigatorTests: XCTestCase {
         }
     }
     func testNotificationsUseRevisionSilentDefaultAndGuardPermissionReplies() {
-        Credentials.defaults.removeObject(forKey: "notificationSound")
+        let defaults = Credentials.defaults
+        let oldSound = defaults.object(forKey: "notificationSound")
+        defer { defaults.set(oldSound, forKey: "notificationSound") }
+        defaults.removeObject(forKey: "notificationSound")
         let content = NotificationContent.content(["title": "Session", "state": "permission", "prompt_revision": 42], id: "session")
+        #if targetEnvironment(macCatalyst)
+        XCTAssertNotNil(content.sound)
+        #else
         XCTAssertNil(content.sound)
+        #endif
         XCTAssertEqual(content.userInfo["revision"] as? Int, 42)
         XCTAssertEqual(content.categoryIdentifier, NotificationContent.category)
         XCTAssertEqual(content.threadIdentifier, "session")
@@ -1360,5 +1367,19 @@ final class CrabigatorTests: XCTestCase {
             TitleTimelineEntry(isTopline: true, text: "Fixing iOS push delivery", timestamp: 1150),
             TitleTimelineEntry(isTopline: false, text: "Initial setup", timestamp: 1000),
         ])
+    }
+
+    @MainActor func testPushEnvironmentReadsPlatformEntitlementKey() {
+        func profile(_ key: String, _ value: String) -> Data {
+            Data("CMS-prefix<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Entitlements</key><dict><key>\(key)</key><string>\(value)</string></dict></dict></plist>CMS-suffix".utf8)
+        }
+        let iosDev = profile("aps-environment", "development")
+        let macDev = profile("com.apple.developer.aps-environment", "development")
+        let macProd = profile("com.apple.developer.aps-environment", "production")
+        XCTAssertEqual(Notifications.pushEnvironment(fromProfile: iosDev, key: "aps-environment"), "sandbox")
+        XCTAssertEqual(Notifications.pushEnvironment(fromProfile: macDev, key: "com.apple.developer.aps-environment"), "sandbox")
+        XCTAssertEqual(Notifications.pushEnvironment(fromProfile: macProd, key: "com.apple.developer.aps-environment"), "production")
+        XCTAssertEqual(Notifications.pushEnvironment(fromProfile: macDev, key: "aps-environment"), "production")
+        XCTAssertNil(Notifications.pushEnvironment(fromProfile: Data("not a plist".utf8), key: "aps-environment"))
     }
 }

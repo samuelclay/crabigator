@@ -91,7 +91,7 @@ struct AccountScreen: View {
     }
     /// "On, silent" in the design's words, from the notifications page's own status.
     private var notificationSummary: (text: String, color: Color) {
-        if notifications == "Notifications on" { return ((NotificationContent.questionSound || Credentials.defaults.bool(forKey: "notificationSound")) ? "On, with sound" : "On, silent", Crab.mint) }
+        if notifications == "Notifications on" { return ((NotificationContent.questionSound || NotificationContent.permissionSound) ? "On, with sound" : "On, silent", Crab.mint) }
         if notifications == "Notifications off" { return ("Off", Crab.dim) }
         return (notifications, Crab.yellow)
     }
@@ -397,7 +397,7 @@ struct BoardActionForm: View {
 struct NotificationSettings: View {
     @State private var status = ""
     @State private var questions = NotificationContent.questionSound
-    @State private var sound = Credentials.defaults.bool(forKey: "notificationSound")
+    @State private var sound = NotificationContent.permissionSound
     var body: some View {
         Form {
             Section("Questions and permissions") {
@@ -412,7 +412,11 @@ struct NotificationSettings: View {
                     Task { await Notifications.shared.register() }
                 }
                 Button("Enable notifications") { Task { await Notifications.shared.requestPermission(); await refresh() } }
+                #if targetEnvironment(macCatalyst)
+                Link("macOS notification settings", destination: URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                #else
                 Link("iOS notification settings", destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
+                #endif
             }
         }.navigationTitle("Notifications").task { await refresh() }
     }

@@ -291,7 +291,9 @@ final class NotificationTests: XCTestCase {
         app.launchEnvironment = environment
         app.launch()
         Thread.sleep(forTimeInterval: 1)
+        #if !targetEnvironment(macCatalyst)
         XCUIDevice.shared.press(.home)
+        #endif
     }
     private func expand(_ banner: XCUIElement, wait: TimeInterval) {
         XCTAssertTrue(banner.waitForExistence(timeout: wait))

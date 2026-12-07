@@ -387,7 +387,9 @@ final class ReadingTests: XCTestCase {
         let allow = springboard.buttons["Allow"]
         if allow.waitForExistence(timeout: 3) { allow.tap() }
         XCTAssertTrue(app.staticTexts["Notifications on"].waitForExistence(timeout: 15))
+        #if !targetEnvironment(macCatalyst)
         XCUIDevice.shared.press(.home)
+        #endif
         print("Ready for live APNs delivery")
         let notification = springboard.staticTexts["Crabigator push delivery check"]
         XCTAssertTrue(notification.waitForExistence(timeout: 60))

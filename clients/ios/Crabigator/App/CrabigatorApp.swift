@@ -18,7 +18,13 @@ import UserNotifications
                     #endif
                     delegate.model = model; model.start()
                 }
-                .onChange(of: phase) { _, phase in if phase == .active { model.start() } else { model.stop() } }
+                .onChange(of: phase) { _, phase in
+                    #if targetEnvironment(macCatalyst)
+                    if phase == .background { model.stop() } else { model.start() }
+                    #else
+                    if phase == .active { model.start() } else { model.stop() }
+                    #endif
+                }
                 .onOpenURL { url in
                     if url.scheme == "crabigator", url.host == "session", let id = url.pathComponents.dropFirst().first { Task { await model.open(id) } }
                     if url.scheme == "crabigator", url.host == "pair", let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value { Task { await model.pair(code: code, origin: model.origin) } }

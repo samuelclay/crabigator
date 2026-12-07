@@ -1,6 +1,6 @@
-# Crabigator for iPhone and iPad
+# Crabigator for iPhone, iPad, and Mac
 
-A native SwiftUI app with a read-only UIKit terminal. Requires iOS 17 or later. The Android app's final behavior is the reference; see [the commit-by-commit port log](docs/parity.md).
+A native SwiftUI app with a read-only UIKit terminal. Requires iOS 17 or later on iPhone and iPad, or macOS 15 or later via Mac Catalyst (Optimize for Mac). The Android app's final behavior is the reference; see [the commit-by-commit port log](docs/parity.md).
 
 Each screen has its own **View** button. On the List and the PR board it ends the filter bar, after three chips: the activity window, projects, and the computer. The View panel repeats those three filters alongside the Ended sessions switch, then draws every other choice: how sessions are grouped, what a row shows, and its size and spacing. A sample row, drawn by the real row view, follows each change. On a session, View holds the terminal text, long lines, the terminal's height, the details drawer and the stats strip. A panel opens as a popover on an iPad and as a sheet on an iPhone.
 
@@ -21,6 +21,16 @@ xcodebuild -project clients/ios/Crabigator.xcodeproj -scheme Crabigator \
 ```
 
 If several runtimes have an iPhone 17e, use its simulator ID instead of its name. Install with `xcrun simctl install DEVICE clients/ios/build/Build/Products/Debug-iphonesimulator/Crabigator.app`. Launch with `xcrun simctl launch DEVICE com.newsblur.crabigator`.
+
+To build the Mac Catalyst app (first add the Rust targets with `~/.cargo/bin/rustup target add aarch64-apple-ios-macabi x86_64-apple-ios-macabi` — `x86_64` is needed for universal Release archives — and sign into the NewsBlur developer account in Xcode → Settings → Accounts so automatic signing can create Mac Catalyst profiles):
+
+```sh
+xcodebuild -project clients/ios/Crabigator.xcodeproj -scheme Crabigator \
+  -destination 'platform=macOS,variant=Mac Catalyst' \
+  -derivedDataPath clients/ios/build -allowProvisioningUpdates build
+```
+
+All three targets keep their shared bundle IDs (`com.newsblur.crabigator`, `.NotificationService`, `.NotificationContentExtension`) and reuse the existing APNs topic. Mac builds use sandboxed `*.mac.entitlements` files (`com.apple.developer.aps-environment`, outbound network, microphone input, `group.com.newsblur.crabigator`, and the Data Protection Keychain).
 
 Run `crabigator pair` on a paired computer, then enter its code in the app. The Server control supports a compatible HTTPS deployment. Pairing credentials live in a device-only shared Keychain entry; neither credentials nor prompts are included in notification transport payloads.
 
@@ -49,7 +59,7 @@ The Worker requires migration `0023_apple_push.sql` and an `APNS_CREDENTIALS` se
 
 Store the secret through Wrangler's secret input; never put it in this repository. Deploy using the repository's official deployment instructions after reviewing the prepared changes. Migration 0023 preserves existing Android registrations. Tests cover independence between Apple and Firebase provider failures.
 
-The device registers its token, signing environment, and sound preference after pairing. Enable notifications in Account → Notifications. Question sound starts on. Permission sound starts off. A saved sound preference carries over to both switches. The notification service extension loads the current prompt using the shared Keychain credential. Choices and free-text replies carry the displayed prompt revision; changed or disconnected prompts cannot receive stale answers. Ambiguous input failures are never retried by the app.
+The device registers its token, signing environment, and sound preference after pairing. Enable notifications in Account → Notifications. Question sound starts on. Permission sound starts off on iPhone and iPad, and on on Mac. A saved sound preference carries over to both switches. The notification service extension loads the current prompt using the shared Keychain credential. Choices and free-text replies carry the displayed prompt revision; changed or disconnected prompts cannot receive stale answers. Ambiguous input failures are never retried by the app.
 
 A question notification shows the question, then every choice on one line. Long-pressing it opens the content extension, which lists every question with its choices and their descriptions. Each choice is a button there; multi-select questions get checkboxes and a Submit button. Answers from that view use the same revision check as the app, and a locked device opens the session instead of answering. The expanded card hides the system action buttons, so each choice appears once. If the custom view cannot load, the system actions remain available as a fallback. A notification without choice buttons, such as a multi-select question, gets an Open session button, because iOS only expands a notification that has a regular button.
 

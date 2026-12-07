@@ -3,12 +3,13 @@
 # WebAssembly targets need it), by full path so the CLI keeps its own toolchain.
 #
 #   build.sh wasm                    the dashboard's WebAssembly, written into the Worker
-#   build.sh apple PLATFORM ARCHS…   a static library for Xcode (iphoneos or iphonesimulator)
+#   build.sh apple PLATFORM ARCHS…   a static library for Xcode (iphoneos, iphonesimulator, or maccatalyst)
 #   build.sh android JNI_LIBS_DIR    shared libraries for the Android app
 #
 # One-time setup:
 #   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
 #   ~/.cargo/bin/rustup target add wasm32-unknown-unknown aarch64-apple-ios aarch64-apple-ios-sim \
+#       aarch64-apple-ios-macabi x86_64-apple-ios-macabi \
 #       aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 #   ~/.cargo/bin/cargo install cargo-ndk   (and the Android NDK, through the SDK manager)
 set -euo pipefail
@@ -48,6 +49,8 @@ apple)
         case "$platform/$arch" in
             iphoneos/arm64) target=aarch64-apple-ios ;;
             iphonesimulator/arm64) target=aarch64-apple-ios-sim ;;
+            maccatalyst/arm64) target=aarch64-apple-ios-macabi ;;
+            maccatalyst/x86_64) target=x86_64-apple-ios-macabi ;;
             *) echo "error: no flow-render target for $platform/$arch" >&2; exit 1 ;;
         esac
         "$CARGO" build --release --target "$target"

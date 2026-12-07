@@ -24,9 +24,15 @@ shared = Dir[File.join(root, 'Crabigator/Shared/*.swift')]
 apply_base = lambda do |target|
   target.build_configurations.each do |config|
     config.build_settings.merge!({
-      'SWIFT_VERSION' => '5.0', 'TARGETED_DEVICE_FAMILY' => '1,2',
+      'SWIFT_VERSION' => '5.0', 'TARGETED_DEVICE_FAMILY' => '1,2,6',
+      'SUPPORTS_MACCATALYST' => 'YES',
+      'SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD' => 'NO',
+      'DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER' => 'NO',
       'DEVELOPMENT_TEAM' => 'HR7P97SD72', 'CODE_SIGN_STYLE' => 'Automatic',
-      'IPHONEOS_DEPLOYMENT_TARGET' => '17.0', 'CURRENT_PROJECT_VERSION' => '5',
+      'IPHONEOS_DEPLOYMENT_TARGET' => '17.0',
+      'IPHONEOS_DEPLOYMENT_TARGET[sdk=macosx*]' => '18.0',
+      'MACOSX_DEPLOYMENT_TARGET' => '15.0',
+      'CURRENT_PROJECT_VERSION' => '5',
       'MARKETING_VERSION' => '1.2', 'GENERATE_INFOPLIST_FILE' => 'NO',
       'ENABLE_USER_SCRIPT_SANDBOXING' => 'YES', 'SWIFT_EMIT_LOC_STRINGS' => 'YES',
       'ASSETCATALOG_COMPILER_APPICON_NAME' => target == app ? 'AppIcon' : '',
@@ -55,7 +61,11 @@ end
 # library for the platform being built, before Swift compiles against it through
 # FlowRender/module.modulemap. The step reads and writes outside the build folder.
 flow = app.new_shell_script_build_phase('Build flow scenes')
-flow.shell_script = '"$SRCROOT/../../crates/flow-render/build.sh" apple "$PLATFORM_NAME" $ARCHS'
+flow.shell_script = <<~'SH'
+  platform="$PLATFORM_NAME"
+  [ "${IS_MACCATALYST:-NO}" = YES ] && platform=maccatalyst
+  "$SRCROOT/../../crates/flow-render/build.sh" apple "$platform" $ARCHS
+SH
 flow.always_out_of_date = '1'
 app.build_phases.delete(flow)
 app.build_phases.unshift(flow)
@@ -63,6 +73,7 @@ app.build_phases.unshift(flow)
   t.build_configurations.each do |c|
     c.build_settings['SWIFT_INCLUDE_PATHS'] = '$(SRCROOT)/FlowRender'
     c.build_settings['LIBRARY_SEARCH_PATHS'] = '$(SRCROOT)/../../crates/flow-render/target/apple/$(PLATFORM_NAME)'
+    c.build_settings['LIBRARY_SEARCH_PATHS[sdk=macosx*]'] = '$(SRCROOT)/../../crates/flow-render/target/apple/maccatalyst'
   end
 end
 app.build_configurations.each { |c| c.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO' }
@@ -70,6 +81,7 @@ app.build_configurations.each do |c|
   c.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.newsblur.crabigator'
   c.build_settings['INFOPLIST_FILE'] = 'Crabigator/Resources/Info.plist'
   c.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Crabigator/Crabigator.entitlements'
+  c.build_settings['CODE_SIGN_ENTITLEMENTS[sdk=macosx*]'] = 'Crabigator/Crabigator.mac.entitlements'
 end
 [tests, ui_tests].each do |t|
   t.add_dependency(app)
@@ -102,6 +114,7 @@ content.add_system_framework('UserNotificationsUI')
     c.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = "com.newsblur.crabigator.#{t.name}"
     c.build_settings['INFOPLIST_FILE'] = "#{t.name}/Info.plist"
     c.build_settings['CODE_SIGN_ENTITLEMENTS'] = "#{t.name}/#{t.name}.entitlements"
+    c.build_settings['CODE_SIGN_ENTITLEMENTS[sdk=macosx*]'] = "#{t.name}/#{t.name}.mac.entitlements"
     c.build_settings['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
     c.build_settings['SKIP_INSTALL'] = 'YES'
   end

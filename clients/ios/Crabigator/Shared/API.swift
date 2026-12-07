@@ -14,6 +14,9 @@ final class Credentials {
     private let lock = NSRecursiveLock()
     private var query: [String: Any] {
         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.newsblur.crabigator", kSecAttrAccount as String: "connection"]
+        #if targetEnvironment(macCatalyst)
+        q[kSecUseDataProtectionKeychain as String] = true
+        #endif
         if let group = Bundle.main.object(forInfoDictionaryKey: "SharedKeychainGroup") as? String, !group.contains("$(") { q[kSecAttrAccessGroup as String] = group }
         return q
     }
