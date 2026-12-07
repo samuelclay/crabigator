@@ -838,4 +838,27 @@ mod tests {
             KeyboardDisambiguation::None
         );
     }
+
+    #[test]
+    fn rust_module_roots_use_folder_rs_not_mod_rs() {
+        fn find_mod_rs(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    find_mod_rs(&path, found);
+                } else if path.file_name().is_some_and(|name| name == "mod.rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let mut violations = Vec::new();
+        find_mod_rs(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut violations,
+        );
+        assert!(
+            violations.is_empty(),
+            "Use folder.rs instead of folder/mod.rs for Rust module roots: {violations:?}"
+        );
+    }
 }
