@@ -1,5 +1,5 @@
 // Dashboard JavaScript - session
-import { iconMicrophone, iconKeyboard, iconClose, iconPencil, iconSliders } from '../icons';
+import { iconMicrophone, iconKeyboard, iconClose, iconPencil, iconSliders, iconEye } from '../icons';
 
 export const sessionJs = `
         let hasLoadedSessionsOnce = false;
@@ -449,10 +449,7 @@ export const sessionJs = `
                     </div>
                     <div class="info-popover-actions">
                         <button class="focus-session-btn" onclick="focusOnSession('\${session.id}')" title="View only this session">
-                            <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12">
-                                <path d="M10.5 8a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z"/>
-                                <path fill-rule="evenodd" d="M0 8s3-5.5 8-5.5S16 8 16 8s-3 5.5-8 5.5S0 8 0 8zm8 3.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7z"/>
-                            </svg>
+                            ${iconEye}
                             Focus
                         </button>
                     </div>
