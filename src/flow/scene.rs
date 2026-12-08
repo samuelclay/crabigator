@@ -86,7 +86,7 @@ pub fn scenes() -> &'static [SceneDef] {
     &SCENES
 }
 
-static SCENES: [SceneDef; 21] = [
+static SCENES: [SceneDef; 27] = [
     super::scenes::fire::DEF,
     super::scenes::warp::DEF,
     super::scenes::avalon::DEF,
@@ -109,6 +109,13 @@ static SCENES: [SceneDef; 21] = [
     super::scenes::lab::DEF,
     super::scenes::tetris::DEF,
     super::scenes::rain::DEF,
+    // Batch 2
+    super::scenes::bonsai::DEF,
+    super::scenes::storm::DEF,
+    super::scenes::cablecar::DEF,
+    super::scenes::orrery::DEF,
+    super::scenes::pinball::DEF,
+    super::scenes::koi::DEF,
 ];
 
 /// A scene by name.
@@ -158,7 +165,22 @@ mod tests {
         use super::super::agents::{AgentDial, AgentState};
         use super::super::cells::DEFAULT_COLOR;
 
-        let names = ["lighthouse", "aurora", "submarine", "lab", "tetris", "rain"];
+        let names = [
+            // Batch 1
+            "lighthouse",
+            "aurora",
+            "submarine",
+            "lab",
+            "tetris",
+            "rain",
+            // Batch 2
+            "bonsai",
+            "storm",
+            "cablecar",
+            "orrery",
+            "pinball",
+            "koi",
+        ];
         for name in names {
             let def = scene_def(name).expect(name);
             assert!(

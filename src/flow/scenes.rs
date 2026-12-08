@@ -19,9 +19,18 @@ pub mod roadster;
 // Original Crabigator Flow scenes (not from upstream robdmac/flow).
 pub mod common;
 
+// Batch 1
 pub mod aurora;
 pub mod lab;
 pub mod lighthouse;
 pub mod rain;
 pub mod submarine;
 pub mod tetris;
+
+// Batch 2
+pub mod bonsai;
+pub mod cablecar;
+pub mod koi;
+pub mod orrery;
+pub mod pinball;
+pub mod storm;
