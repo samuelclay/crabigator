@@ -1382,4 +1382,28 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(Notifications.pushEnvironment(fromProfile: macDev, key: "aps-environment"), "production")
         XCTAssertNil(Notifications.pushEnvironment(fromProfile: Data("not a plist".utf8), key: "aps-environment"))
     }
+
+    func testFlowCellsMaskAndRasterizeProduceExpectedPixels() {
+        XCTAssertEqual(FlowCells.mask(0x20), 0)
+        XCTAssertEqual(FlowCells.mask(0x2588), 255)
+        XCTAssertEqual(FlowCells.mask(0x2580), 0x0F)
+        XCTAssertEqual(FlowCells.mask(0x2584), 0xF0)
+        XCTAssertEqual(FlowCells.mask(0x258C), 0x55)
+        XCTAssertEqual(FlowCells.mask(0x2590), 0xAA)
+        XCTAssertEqual(FlowCells.mask(0x2801), 0x01)
+        XCTAssertEqual(FlowCells.mask(0x2880), 0x80)
+        XCTAssertNil(FlowCells.mask(UInt32(UnicodeScalar("A").value)))
+
+        let clear: UInt32 = 0x0100_0000
+        let cells: [UInt32] = [0x2580, 0x112233, clear, UInt32(UnicodeScalar("A").value), 0x445566, 0x010203]
+        var pixels: [UInt32] = []
+        let frame = cells.withUnsafeBufferPointer { FlowCells.rasterize($0.baseAddress, columns: 2, rows: 1, pixels: &pixels) }
+        XCTAssertEqual(frame.image?.width, 4)
+        XCTAssertEqual(frame.image?.height, 4)
+        XCTAssertEqual(pixels[0], UInt32(0x112233FF).bigEndian)
+        XCTAssertEqual(pixels[8], 0)
+        XCTAssertEqual(pixels[2], UInt32(0x010203FF).bigEndian)
+        XCTAssertEqual(frame.glyphs.count, 1)
+        XCTAssertEqual(frame.glyphs.first?.character, "A")
+    }
 }
