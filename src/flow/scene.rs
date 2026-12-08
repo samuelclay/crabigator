@@ -86,7 +86,7 @@ pub fn scenes() -> &'static [SceneDef] {
     &SCENES
 }
 
-static SCENES: [SceneDef; 39] = [
+static SCENES: [SceneDef; 45] = [
     super::scenes::fire::DEF,
     super::scenes::warp::DEF,
     super::scenes::avalon::DEF,
@@ -130,6 +130,13 @@ static SCENES: [SceneDef; 39] = [
     super::scenes::clockwork::DEF,
     super::scenes::invaders::DEF,
     super::scenes::hourglass::DEF,
+    // Batch 5
+    super::scenes::hearth::DEF,
+    super::scenes::tidepool::DEF,
+    super::scenes::biplane::DEF,
+    super::scenes::printing::DEF,
+    super::scenes::dungeon::DEF,
+    super::scenes::synth::DEF,
 ];
 
 /// A scene by name.
@@ -208,6 +215,13 @@ mod tests {
             "clockwork",
             "invaders",
             "hourglass",
+            // Batch 5
+            "hearth",
+            "tidepool",
+            "biplane",
+            "printing",
+            "dungeon",
+            "synth",
         ];
         for name in names {
             let def = scene_def(name).expect(name);

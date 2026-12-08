@@ -50,3 +50,11 @@ pub mod hourglass;
 pub mod invaders;
 pub mod metro;
 pub mod waterfall;
+
+// Batch 5
+pub mod biplane;
+pub mod dungeon;
+pub mod hearth;
+pub mod printing;
+pub mod synth;
+pub mod tidepool;
