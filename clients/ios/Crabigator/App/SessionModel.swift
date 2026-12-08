@@ -307,7 +307,7 @@ import OSLog
     func pair(code: String, origin: String) async {
         guard !loading else { return }; loading = true; error = nil; defer { loading = false }
         do {
-            try await api.pair(code, origin: origin, name: UIDevice.current.name)
+            try await api.pair(code, origin: origin, name: DeviceIdentity.displayName)
             let resume = foreground; stop(); close(); sessions = []; prs = []; rosterStatus = .loading; paired = true
             if resume { start() }
         } catch { self.error = error.localizedDescription }

@@ -106,7 +106,17 @@ extension GroupBy {
 
 /// The least height and width of a control in a panel. A phone draws a sheet at about 96%
 /// of its size until it is fully raised, so 46 keeps each control at 44 points on screen.
+#if targetEnvironment(macCatalyst)
+let panelTouch: CGFloat = 34
+private let chipMinHeight: CGFloat = 32
+private let rulerMinHeight: CGFloat = 42
+private let segmentShowsIndicators = true
+#else
 let panelTouch: CGFloat = 46
+private let chipMinHeight: CGFloat = 44
+private let rulerMinHeight: CGFloat = 52
+private let segmentShowsIndicators = false
+#endif
 
 /// A drawn choice: a thumbnail, its name and sometimes a second line. The chosen tile
 /// has the accent border and a faint accent wash.
@@ -167,7 +177,7 @@ struct Segments<Value: Hashable>: View {
     var scrolls = false
     var body: some View {
         Group {
-            if scrolls { ViewThatFits(in: .horizontal) { row(fill: true); ScrollView(.horizontal, showsIndicators: false) { row(fill: false) } } }
+            if scrolls { ViewThatFits(in: .horizontal) { row(fill: true); ScrollView(.horizontal, showsIndicators: segmentShowsIndicators) { row(fill: false) } } }
             else { row(fill: true) }
         }.padding(3).background(Crab.ink, in: RoundedRectangle(cornerRadius: 10)).accessibilityElement(children: .contain).accessibilityLabel(name)
     }
@@ -198,7 +208,7 @@ struct TimeRuler: View {
                     VStack(spacing: 7) {
                         Capsule().fill(index <= chosen ? Crab.color(Preferences.agePalette(choice)) : Crab.hex(slab)).frame(height: 8)
                         Text(Preferences.ageLabel(choice)).font(.system(size: 12, weight: on ? .bold : .medium)).foregroundStyle(on ? Crab.text : Crab.dim).lineLimit(1)
-                    }.padding(.vertical, 7).padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 52)
+                    }.padding(.vertical, 7).padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: rulerMinHeight)
                         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(on ? Crab.cyan : .clear, lineWidth: 2) }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(Preferences.ageLabel(choice)).accessibilityHint(Preferences.ageMenuLabel(choice))
                     .accessibilityIdentifier("Ruler " + Preferences.ageLabel(choice)).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
@@ -275,7 +285,7 @@ struct ViewButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) { SlidersIcon(knob: open ? Crab.cyan : Crab.panel); Text("View").font(.system(size: 13, weight: .bold)).fixedSize() }
-                .foregroundStyle(open ? Crab.ink : Crab.text).padding(.horizontal, 12).frame(minHeight: 44)
+                .foregroundStyle(open ? Crab.ink : Crab.text).padding(.horizontal, 12).frame(minHeight: chipMinHeight)
                 .background(open ? Crab.cyan : Crab.panel, in: Capsule()).overlay { Capsule().strokeBorder(open ? .clear : Crab.line) }.contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityLabel("View").accessibilityIdentifier(identifier).accessibilityAddTraits(open ? [.isButton, .isSelected] : .isButton)
     }
@@ -290,7 +300,7 @@ struct FilterChip: View {
             if let dot { Circle().fill(dot).frame(width: 8, height: 8) }
             Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(color).lineLimit(1).fixedSize()
             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Crab.dim).accessibilityHidden(true)
-        }.padding(.horizontal, 10).frame(minHeight: 44).background(Crab.panel, in: Capsule()).overlay { Capsule().strokeBorder(Crab.line) }.contentShape(Capsule())
+        }.padding(.horizontal, 10).frame(minHeight: chipMinHeight).background(Crab.panel, in: Capsule()).overlay { Capsule().strokeBorder(Crab.line) }.contentShape(Capsule())
     }
 }
 
@@ -306,7 +316,10 @@ struct PanelHeader: View {
             (Text(title).fontWeight(.bold) + Text(scope.isEmpty ? "" : " " + scope).fontWeight(.medium).foregroundColor(Crab.orange)).font(.system(size: size)).foregroundStyle(Crab.text)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier(scope.isEmpty ? title : title + " " + scope)
             Spacer()
-            Button("Done", action: done).font(.system(size: 16, weight: .semibold)).foregroundStyle(Crab.cyan).frame(minWidth: panelTouch, minHeight: panelTouch).contentShape(Rectangle())
+            Button(action: done) {
+                Text("Done").font(.system(size: 16, weight: .semibold)).foregroundStyle(Crab.cyan)
+                    .frame(minWidth: panelTouch, minHeight: panelTouch).contentShape(Rectangle())
+            }.buttonStyle(.plain)
         }.frame(minHeight: 48).padding(.horizontal, 16).padding(.top, 6)
     }
 }

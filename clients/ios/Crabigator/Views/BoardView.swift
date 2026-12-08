@@ -11,6 +11,13 @@ struct BoardView: View {
     @State private var query = ""
     @State private var account = false
     @State private var viewPanel = false
+    @State private var visitedList = false
+    @State private var visitedBoard = false
+    @State private var visitedTopline = false
+    @State private var listWidth: CGFloat = 0
+    @State private var boardWidth: CGFloat = 0
+    @State private var toplineWidth: CGFloat = 0
+    @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsed: Set<String> = []
     var spacing: BoardSpacing { BoardSpacing(density: model.preferences.density) }
@@ -40,25 +47,47 @@ struct BoardView: View {
                     switch model.rosterStatus {
                     case .loading: ProgressView().tint(Crab.orange).accessibilityLabel("Loading sessions")
                     case .failed: Button("Retry") { Task { await model.refresh() } }.buttonStyle(.bordered)
-                    case .ready: VStack(spacing: 16) { Text("No sessions").foregroundStyle(Crab.muted); PairingFields(model: model) }.padding(24)
+                    case .ready:
+                        ScrollView {
+                            VStack(spacing: 16) {
+                                Text("No sessions").foregroundStyle(Crab.muted)
+                                PairingFields(model: model)
+                            }.padding(24).padding(.bottom, tabletop ? 148 : 88).frame(maxWidth: .infinity)
+                        }
                     }
                     Spacer()
                 } else {
                     GeometryReader { geometry in
+                        let showList = !toplineMode && listMode
+                        let showBoard = !toplineMode && !listMode
+                        let showTopline = toplineMode
+                        let width = geometry.size.width
+                        let bottomInset: CGFloat = tabletop ? 148 : 88
                         ZStack {
-                            boardContent(list: true, width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
-                                .opacity(!toplineMode && listMode ? 1 : 0)
-                                .allowsHitTesting(!toplineMode && listMode)
-                                .accessibilityHidden(toplineMode || !listMode)
-                            boardContent(list: false, width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
-                                .opacity(!toplineMode && !listMode ? 1 : 0)
-                                .allowsHitTesting(!toplineMode && !listMode)
-                                .accessibilityHidden(toplineMode || listMode)
-                            toplineContent(width: geometry.size.width, bottomInset: tabletop ? 148 : 88)
-                                .opacity(toplineMode ? 1 : 0)
-                                .allowsHitTesting(toplineMode)
-                                .accessibilityHidden(!toplineMode)
+                            if showList || visitedList {
+                                boardContent(list: true, width: showList ? width : (listWidth > 0 ? listWidth : width), bottomInset: bottomInset)
+                                    .opacity(showList ? 1 : 0)
+                                    .allowsHitTesting(showList)
+                                    .accessibilityHidden(!showList)
+                            }
+                            if showBoard || visitedBoard {
+                                boardContent(list: false, width: showBoard ? width : (boardWidth > 0 ? boardWidth : width), bottomInset: bottomInset)
+                                    .opacity(showBoard ? 1 : 0)
+                                    .allowsHitTesting(showBoard)
+                                    .accessibilityHidden(!showBoard)
+                            }
+                            if showTopline || visitedTopline {
+                                toplineContent(width: showTopline ? width : (toplineWidth > 0 ? toplineWidth : width), bottomInset: bottomInset)
+                                    .opacity(showTopline ? 1 : 0)
+                                    .allowsHitTesting(showTopline)
+                                    .accessibilityHidden(!showTopline)
+                            }
                         }
+                        .onAppear { recordTabWidth(width, list: showList, board: showBoard, topline: showTopline) }
+                        .onChange(of: showList) { _, active in if active { recordTabWidth(width, list: true, board: false, topline: false) } }
+                        .onChange(of: showBoard) { _, active in if active { recordTabWidth(width, list: false, board: true, topline: false) } }
+                        .onChange(of: showTopline) { _, active in if active { recordTabWidth(width, list: false, board: false, topline: true) } }
+                        .onChange(of: width) { _, next in recordTabWidth(next, list: showList, board: showBoard, topline: showTopline) }
                     }.environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
                 }
             }.background(Crab.ink)
@@ -93,8 +122,28 @@ struct BoardView: View {
         }
         return geometry.size.width
     }
+    private func recordTabWidth(_ width: CGFloat, list: Bool, board: Bool, topline: Bool) {
+        if list { visitedList = true; listWidth = width }
+        if board { visitedBoard = true; boardWidth = width }
+        if topline { visitedTopline = true; toplineWidth = width }
+    }
     private func searchField(width: CGFloat) -> some View {
-        TextField("Search", text: $query).textFieldStyle(.roundedBorder).padding(.horizontal, 12).padding(.bottom, 8).frame(width: width).frame(maxWidth: .infinity, alignment: .trailing).accessibilityIdentifier("Search sessions")
+        HStack(spacing: 6) {
+            TextField("Search", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .focused($searchFocused)
+                .onKeyPress(.escape) {
+                    query = ""; searching = false; searchFocused = false
+                    return .handled
+                }
+                .accessibilityIdentifier("Search sessions")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Crab.muted)
+                }.buttonStyle(.plain).accessibilityLabel("Clear search").help("Clear search")
+            }
+        }
+        .padding(.horizontal, 12).padding(.bottom, 8).frame(width: width).frame(maxWidth: .infinity, alignment: .trailing)
     }
     func header(mark: Bool) -> some View {
         HStack(spacing: 4) {
@@ -104,17 +153,29 @@ struct BoardView: View {
                 IconButton(icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: expanded ? "Return to session" : "Expand List / PR board") { withAnimation(.easeInOut(duration: 0.36)) { expanded.toggle() } }
             }
             AddButton(model: model)
-            IconButton(icon: "magnifyingglass", label: "Search", selected: searching) { withAnimation { searching.toggle(); if !searching { query = "" } } }
+            IconButton(icon: "magnifyingglass", label: "Search", selected: searching) {
+                withAnimation {
+                    searching.toggle()
+                    if searching { searchFocused = true } else { query = ""; searchFocused = false }
+                }
+            }.keyboardShortcut("f", modifiers: .command)
             IconButton(icon: "person", label: "Account", selected: account) { account = true }
                 .popover(isPresented: $account, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { AccountScreen(model: model).panelPresentation(tall: true) }
         }.padding(.horizontal, 8).padding(.vertical, floatingToolbar ? 2 : 6)
+            #if targetEnvironment(macCatalyst)
+            .background {
+                Button("") { Task { await model.refresh() } }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            #endif
             #if DEBUG
             // Opens a panel at launch, so a screenshot needs no taps.
             .task { let open = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"]; try? await Task.sleep(for: .seconds(1)); if open == "account" { account = true } else if open == "view" { viewPanel = true } }
             #endif
     }
     var footer: some View { BrowserModeControl(model: model, wide: wide) }
-    func sections(_ list: Bool, includeAge: Bool = true, includeProject: Bool = true) -> [RosterSection] {
+    func sections(_ list: Bool, includeAge: Bool = true, includeProject: Bool = true, now: Int = Int(Date().timeIntervalSince1970)) -> [RosterSection] {
         var preferences = model.preferences
         if !includeAge { preferences.boardAgeHours = 0 }
         return (list ? model.ordering.list : model.ordering.board).compactMap { section in
@@ -122,7 +183,7 @@ struct BoardView: View {
             copy.sessions = section.sessions.filter { session in
                 let prs = model.ordering.prsBySession[session.id] ?? []
                 let boardPrs = prs.filter { $0.visibleOnBoard(for: session.id) }
-                return preferences.includesSession(session, prs: boardPrs, now: Int(Date().timeIntervalSince1970), includeProject: includeProject, matchPrProjects: !list)
+                return preferences.includesSession(session, prs: boardPrs, now: now, includeProject: includeProject, matchPrProjects: !list)
                     && (session.matches(query) || (!list && boardPrs.contains { $0.matches(query) }))
             }
             return copy.sessions.isEmpty ? nil : copy
@@ -132,7 +193,7 @@ struct BoardView: View {
         let byPR = !list && model.preferences.boardGrouping == "prs"
         let now = Int(Date().timeIntervalSince1970)
         let projectOptions = model.filterProjects(list: list, now: now)
-        let filtered = sections(list, includeAge: !byPR, includeProject: !byPR)
+        let filtered = sections(list, includeAge: !byPR, includeProject: !byPR, now: now)
         let sections = byPR
             ? groupBoardByPullRequest(filtered, prsBySession: model.ordering.prsBySession, now: now,
                                       groupByProject: model.preferences.grouping == "project",
@@ -278,6 +339,7 @@ struct BoardView: View {
                                 }
                                 .boardFont(13, weight: .medium).foregroundStyle(Crab.muted)
                                 .padding(.vertical, spacing.gap(8)).padding(.horizontal, 8)
+                                .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
                         if !byComputer || !collapsed.contains("tl:\(group.machine)") {
@@ -513,7 +575,7 @@ struct PRRow: View {
             }
             if !repoLabel.isEmpty { Text(repoLabel).boardFont(11).foregroundStyle(Crab.yellow).lineLimit(1) }
             if !wide { status }
-        }.fixedSize(horizontal: false, vertical: true)
+        }.fixedSize(horizontal: false, vertical: true).contentShape(Rectangle())
     }
     var status: some View {
         ViewThatFits(in: .horizontal) {

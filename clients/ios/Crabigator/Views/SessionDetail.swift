@@ -43,19 +43,24 @@ struct SessionDetail: View {
                                             ProgressView().tint(Crab.orange).accessibilityIdentifier("session-loading")
                                             if loadingSlowly {
                                                 Text("Waiting for terminal output…").font(.system(size: 13)).foregroundStyle(Crab.muted)
-                                                Button("Reconnect") { stream.stop(); stream.start() }
+                                                Button("Reconnect") { stream.stop(); stream.start() }.buttonStyle(.bordered)
                                             }
                                         }
                                     }
                                 } else {
-                                    TerminalViewport(history: stream.history, screen: stream.screen, preferences: model.preferences, pinned: $pinned, swipe: wide ? { distance, velocity, ended in
+                                    #if targetEnvironment(macCatalyst)
+                                    let swipeHandler: ((CGFloat, CGFloat, Bool) -> Void)? = nil
+                                    #else
+                                    let swipeHandler: ((CGFloat, CGFloat, Bool) -> Void)? = wide ? { distance, velocity, ended in
                                         drag = distance
                                         if ended {
                                             let dismiss = velocity > 600 || (distance > geometry.size.width / 3 && velocity > -600)
                                             withAnimation(.easeOut(duration: 0.28)) { drag = dismiss ? geometry.size.width : 0 }
                                             if dismiss { DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { if model.selectionID == session.id { close() } } }
                                         }
-                                    } : nil).id(session.id)
+                                    } : nil
+                                    #endif
+                                    TerminalViewport(history: stream.history, screen: stream.screen, preferences: model.preferences, pinned: $pinned, swipe: swipeHandler).id(session.id)
                                 }
                             }.frame(height: terminalHeight(area.size.height)).frame(maxWidth: .infinity).background(Color(uiColor: TerminalText.rgb(0x0B0F14)))
                             if model.preferences.terminalHeight > 0 { Spacer(minLength: 0) }
@@ -92,6 +97,7 @@ struct SessionDetail: View {
     private func header(_ session: Session) -> some View {
         HStack(spacing: 2) {
             IconButton(icon: wide ? "xmark" : "chevron.left", label: wide ? "Close session" : "Back to list", action: close)
+                .keyboardShortcut("[", modifiers: .command)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Crab.title).lineLimit(2).accessibilityIdentifier("Selected session \(session.id)")
                 Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)

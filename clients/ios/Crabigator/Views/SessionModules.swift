@@ -105,7 +105,7 @@ struct SessionModules: View {
     private var flow: JSON? { prefs.visible("flow") ? data.flow : nil }
     private var flowWidth: CGFloat { min(220, width * 0.20) }
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
         ScrollView {
             VStack(spacing: 0) {
                 if prefs.visible("recap") && !data.recap.isEmpty { recap }
@@ -137,18 +137,17 @@ struct SessionModules: View {
                     titlesSection
                 }
             }.frame(minHeight: flow == nil ? 0 : 44, alignment: .top)
-                .padding(.trailing, flow == nil ? 0 : flowWidth)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .fixedSize(horizontal: false, vertical: true)
                 .background(GeometryReader { proxy in Color.clear.preference(key: ModuleContentHeight.self, value: proxy.size.height) })
-        }.overlay(alignment: .trailing) {
-            // Outside the scroll view: the scene fills the drawer as it shows and never scrolls.
-            if let flow {
-                FlowView(event: flow).frame(width: flowWidth).frame(maxHeight: .infinity)
-                    .overlay(alignment: .leading) { Rectangle().fill(line).frame(width: 0.5) }
-            }
         }
-        }.background(Crab.panel).accessibilityIdentifier("Session modules")
+        // Outside the scroll view: the scene fills the drawer as it shows without covering the vertical scrollbar.
+        if let flow {
+            FlowView(event: flow, paused: !revealed).frame(width: flowWidth).frame(maxHeight: .infinity)
+                .overlay(alignment: .leading) { Rectangle().fill(line).frame(width: 0.5) }
+        }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Crab.panel).accessibilityIdentifier("Session modules")
     }
     private var recap: some View {
         section("recap", title: "Recap", summary: data.recap, updatedAt: data.recapAt, color: Crab.cyan) {

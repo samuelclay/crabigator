@@ -18,13 +18,30 @@ enum Crab {
     }
     static func hex(_ value: String) -> Color { Color(uiColor: TerminalText.rgb(UInt32(value.trimmingCharacters(in: CharacterSet(charactersIn: "#")), radix: 16) ?? 0xFFAA77)) }
 }
+enum DeviceIdentity {
+    static let displayName: String = {
+        #if targetEnvironment(macCatalyst)
+        var host = ProcessInfo.processInfo.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasSuffix(".local") { host.removeLast(6) }
+        return host.isEmpty ? "Mac" : host
+        #else
+        return UIDevice.current.name
+        #endif
+    }()
+}
 struct IconButton: View {
     var icon: String, label: String
     var selected = false, enabled = true
     var action: () -> Void
     var body: some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).foregroundStyle(selected ? Crab.orange : Crab.muted).background(selected ? Crab.orange.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 10)) }
-            .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.4).accessibilityLabel(label).accessibilityIdentifier(label)
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44)
+                .foregroundStyle(selected ? Crab.orange : Crab.muted)
+                .background(selected ? Crab.orange.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+            .buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.4)
+            .help(label).accessibilityLabel(label).accessibilityIdentifier(label)
     }
 }
 struct IdentityChip: View {
@@ -306,10 +323,18 @@ final class ReturnTextView: UITextView {
         enablesReturnKeyAutomatically = true
     }
     required init?(coder: NSCoder) { super.init(coder: coder) }
+    private var allowLiteralNewline = false
     override func insertText(_ text: String) {
-        if text == "\n", markedTextRange == nil, let onReturn {
+        if !allowLiteralNewline, text == "\n", markedTextRange == nil, let onReturn {
             onReturn()
-        } else { super.insertText(text) }
+            return
+        }
+        super.insertText(text)
+    }
+    override func paste(_ sender: Any?) {
+        allowLiteralNewline = true
+        defer { allowLiteralNewline = false }
+        super.paste(sender)
     }
     /// The Return or Tab press taken by the composer. Only its own release is withheld:
     /// the text system must see every other press end, or Shift can stay held.
@@ -318,13 +343,25 @@ final class ReturnTextView: UITextView {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let press = presses.first, presses.count == 1, markedTextRange == nil, let key = press.key {
             if onReturn != nil, [.keyboardReturnOrEnter, .keypadEnter].contains(key.keyCode),
-               key.modifierFlags.isDisjoint(with: [.alternate, .command, .control]) {
+               !key.modifierFlags.contains(.command) {
                 taken = press
-                if key.modifierFlags.contains(.shift) { super.insertText("\n") } else { onReturn?() }
+                if !key.modifierFlags.isDisjoint(with: [.shift, .alternate, .control]) {
+                    super.insertText("\n")
+                } else {
+                    onReturn?()
+                }
                 return
             }
-            if key.keyCode == .keyboardTab, key.modifierFlags.isEmpty, onTab?() == true {
+            if key.keyCode == .keyboardTab,
+               key.modifierFlags.isDisjoint(with: [.shift, .alternate, .command, .control]),
+               onTab?() == true {
                 taken = press
+                return
+            }
+            if !key.modifierFlags.isDisjoint(with: [.control, .alternate]) {
+                allowLiteralNewline = true
+                defer { allowLiteralNewline = false }
+                super.pressesBegan(presses, with: event)
                 return
             }
         }

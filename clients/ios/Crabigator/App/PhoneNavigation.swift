@@ -22,6 +22,7 @@ struct PhoneNavigation: UIViewControllerRepresentable {
         coordinator.board = board
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:)))
         pan.maximumNumberOfTouches = 1
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         pan.delegate = coordinator
         navigation.view.addGestureRecognizer(pan)
         return navigation
@@ -48,7 +49,7 @@ struct PhoneNavigation: UIViewControllerRepresentable {
 
         func synchronize() {
             guard let navigation, navigation.transitionCoordinator == nil else { return }
-            guard let id = model.selectionID else {
+            guard let id = model.selectionID, !model.navigation.expanded else {
                 if navigation.viewControllers.count > 1 { navigation.popToRootViewController(animated: true) }
                 return
             }

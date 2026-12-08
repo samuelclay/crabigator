@@ -114,7 +114,7 @@ struct PromptPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                             .background(selected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Crab.orange.opacity(0.75) : .clear, lineWidth: 1))
-                        }
+                        }.contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(disabled).accessibilityIdentifier("Prompt option \(i + 1)")
                         .accessibilityValue(selected ? "Selected" : "")
                     if let preview = option["preview"] as? String {
@@ -128,10 +128,18 @@ struct PromptPanel: View {
                             .padding(.horizontal, 8).padding(.vertical, 7)
                             .background(customSelected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(customSelected ? Crab.orange.opacity(0.75) : .clear, lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 6))
+                            .onTapGesture { focused = true }
                         IconButton(icon: "arrow.up", label: "Send answer", enabled: !disabled && !text.isEmpty) { act(text: text) }
                     }
                 }
-                if multi && prompt["review"] == nil { Button("Continue") { act(submit: true) }.disabled(disabled) }
+                if multi && prompt["review"] == nil {
+                    Button { act(submit: true) } label: {
+                        Text("Continue").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 16).padding(.vertical, 8)
+                            .foregroundStyle(Crab.ink).background(Crab.orange, in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.45 : 1)
+                }
                 if let error { Text(error).font(.caption).foregroundStyle(Crab.red) }
             }.padding(12)
         }.frame(maxHeight: 280).background(Crab.orange.opacity(0.06))

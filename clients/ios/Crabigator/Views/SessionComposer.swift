@@ -28,7 +28,13 @@ struct SessionComposer: View {
                 HStack {
                     Text(error).font(.caption).foregroundStyle(Crab.red); Spacer()
                     // The recording is kept after a failure, so nothing has to be said twice.
-                    if voice.failed != nil { Button("Try again") { voice.retry { deliver($0, send: false) } }.font(.caption.weight(.semibold)).tint(Crab.orange).frame(minHeight: 44) }
+                    #if targetEnvironment(macCatalyst)
+                    if error == "Microphone access is off." {
+                        Link("Settings", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                            .font(.caption.weight(.semibold)).foregroundStyle(Crab.cyan)
+                    }
+                    #endif
+                    if voice.failed != nil { Button("Try again") { voice.retry { deliver($0, send: false) } }.font(.caption.weight(.semibold)).buttonStyle(.borderless).tint(Crab.orange).frame(minHeight: 44) }
                     IconButton(icon: "xmark", label: voice.failed != nil ? "Discard recording" : "Dismiss recording error") { voice.dismissError() }
                 }
                     .padding(.leading, 12).transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
@@ -72,6 +78,8 @@ struct SessionComposer: View {
                 }.frame(maxWidth: .infinity)
                     .background(RoundedRectangle(cornerRadius: 14).fill(Crab.orange.opacity(voiceVisible ? 0.07 : 0)))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(voiceVisible ? Crab.orange.opacity(0.4) : Color.white.opacity(0.2)))
+                    .contentShape(RoundedRectangle(cornerRadius: 14))
+                    .onTapGesture { if !voiceVisible { focused = true } }
                 if voiceVisible {
                     IconButton(icon: "pencil", label: "Edit recording", enabled: voice.recording) { finish(send: false) }.transition(controlTransition)
                 }
@@ -158,9 +166,9 @@ struct TerminalKeyboard: View {
                     keyRow(["Space", "⌫", "Enter"])
                 }
                 HStack {
-                    Button("Reset modifiers") { shift = false; control = false; alt = false }.font(.caption).frame(minHeight: 44)
+                    Button("Reset modifiers") { shift = false; control = false; alt = false }.font(.caption).buttonStyle(.borderless).frame(minHeight: 44)
                     Spacer()
-                    Button(letters ? "Navigation" : "QWERTY") { letters.toggle() }.font(.caption).frame(minHeight: 44)
+                    Button(letters ? "Navigation" : "QWERTY") { letters.toggle() }.font(.caption).buttonStyle(.borderless).frame(minHeight: 44)
                 }
             }.padding(12)
         }.background(Crab.ink)
@@ -169,8 +177,12 @@ struct TerminalKeyboard: View {
     func shortcut(_ label: String, hint: String? = nil, bytes: String) -> some View {
         Button { send(bytes) } label: {
             VStack(spacing: 3) { Text(label); if let hint { Text(hint).font(.system(size: 10)).foregroundStyle(Crab.muted) } }
+                .foregroundStyle(Crab.orange)
                 .frame(maxWidth: .infinity, minHeight: 44)
-        }.font(.system(size: 12)).buttonStyle(.bordered).disabled(!enabled).accessibilityLabel(label).accessibilityIdentifier(label)
+                .background(Crab.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Crab.orange.opacity(0.32)))
+                .contentShape(RoundedRectangle(cornerRadius: 6))
+        }.font(.system(size: 12, weight: .medium)).buttonStyle(.plain).disabled(!enabled).opacity(enabled ? 1 : 0.4).accessibilityLabel(label).accessibilityIdentifier(label)
     }
     func keyRow(_ keys: [String]) -> some View {
         HStack(spacing: 3) { ForEach(keys, id: \.self) { key in Button { send(terminalKey(key, shift: shift, control: control, alt: alt)) } label: { Text(shift && key.count == 1 ? key.uppercased() : key).font(.system(size: key.count > 1 ? 11 : 14, design: .monospaced)).frame(maxWidth: .infinity, minHeight: 40).background(Crab.panel, in: RoundedRectangle(cornerRadius: 5)) }.buttonStyle(.plain).disabled(!enabled) } }

@@ -49,7 +49,11 @@ final class NotificationViewController: UIViewController, UNNotificationContentE
         let width = view.bounds.width
         guard loaded, width > 0 else { return }
         let height = sizer.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        #if targetEnvironment(macCatalyst)
+        let limit = min((view.window?.windowScene?.screen.bounds.height ?? 640) * 0.6, 560)
+        #else
         let limit = (view.window?.windowScene?.screen.bounds.height ?? 640) * 0.8
+        #endif
         let size = CGSize(width: width, height: ceil(min(height, limit)))
         if preferredContentSize != size { preferredContentSize = size }
     }

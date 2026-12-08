@@ -4,22 +4,30 @@ extension View {
     func nativePopover() -> some View { self.frame(idealWidth: 330, maxWidth: 330, idealHeight: 480, maxHeight: 480).presentationCompactAdaptation(.popover).preferredColorScheme(.dark) }
     /// A View panel or Account: a popover beside its button on a tablet, and on a phone a
     /// sheet that can leave the screen it changes in view.
-    func panelPresentation(tall: Bool = false) -> some View { modifier(PanelPresentation(detent: tall ? .large : .fraction(0.8), detents: tall ? [.medium, .large] : [.medium, .fraction(0.8)], ground: tall ? Crab.ink : Crab.panel)) }
+    func panelPresentation(tall: Bool = false) -> some View { modifier(PanelPresentation(detent: tall ? .large : .fraction(0.8), detents: tall ? [.medium, .large] : [.medium, .fraction(0.8)], ground: tall ? Crab.ink : Crab.panel, tall: tall)) }
 }
 private struct PanelPresentation: ViewModifier {
     @State var detent: PresentationDetent
     var detents: Set<PresentationDetent>
     var ground: Color
+    var tall: Bool
     func body(content: Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        content.frame(idealWidth: 400, idealHeight: tall ? 580 : 620)
+            .presentationCompactAdaptation(.popover)
+            .presentationBackground(ground).preferredColorScheme(.dark)
+        #else
         content.frame(idealWidth: 400, idealHeight: 860)
             .presentationDetents(detents, selection: $detent).presentationDragIndicator(.visible).presentationContentInteraction(.scrolls)
             .presentationBackground(ground).presentationCornerRadius(22).preferredColorScheme(.dark)
+        #endif
     }
 }
 /// The account, its devices and its alerts. Nothing here changes how a screen looks.
 struct AccountScreen: View {
     @ObservedObject var model: SessionModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var identities: [JSON] = []
     @State private var accountLoaded = false
     @State private var notifications = ""
@@ -67,7 +75,7 @@ struct AccountScreen: View {
                     }
                     group("This device") {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(UIDevice.current.name)
+                            Text(DeviceIdentity.displayName)
                             Text("\(URL(string: model.origin)?.host ?? model.origin) · Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")").font(.system(size: 13)).foregroundStyle(Crab.dim)
                         }.padding(.vertical, 10)
                         divider
@@ -79,10 +87,15 @@ struct AccountScreen: View {
                     PanelNote("Nothing here changes how a screen looks. Search, New session and Watch PR stay on the board's own buttons.")
                 }.font(.system(size: 15)).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
             }.accessibilityIdentifier("Account screen")
-            // Runs again on the way back from the Notifications page, where the status can change.
-            }.task { notifications = await Notifications.shared.status() }.background(Crab.ink).foregroundStyle(Crab.text)
+            // Runs again on the way back from the Notifications page or System Settings.
+            }.task { notifications = await Notifications.shared.status() }
+                .onChange(of: scenePhase) { _, phase in if phase == .active { Task { notifications = await Notifications.shared.status() } } }
+                .background(Crab.ink).foregroundStyle(Crab.text)
                 .navigationTitle("Account").navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .navigationBar)
-                .confirmationDialog("Unpair this device?", isPresented: $confirm, titleVisibility: .visible) { Button("Unpair", role: .destructive) { Task { await model.unpair() } } }
+                .alert("Unpair this device?", isPresented: $confirm) {
+                    Button("Unpair", role: .destructive) { Task { await model.unpair() } }
+                    Button("Cancel", role: .cancel) {}
+                }
         }.tint(Crab.cyan).task {
             if sample { identities = [["name": "Sample account", "provider": "github"]] }
             else { do { identities = try await model.api.call("/api/account").array("identities") } catch { self.error = error.localizedDescription } }
@@ -103,7 +116,12 @@ struct AccountScreen: View {
     private var chevron: some View { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Crab.dim).accessibilityHidden(true) }
     private var divider: some View { Crab.line.frame(height: 1) }
     private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 8) { content() }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+        #if targetEnvironment(macCatalyst)
+        let height: CGFloat = 40
+        #else
+        let height: CGFloat = 52
+        #endif
+        return HStack(spacing: 8) { content() }.frame(maxWidth: .infinity, minHeight: height, alignment: .leading).contentShape(Rectangle())
     }
     private func link(_ title: String, _ address: String) -> some View {
         Link(destination: URL(string: address)!) { row { Text(title).foregroundStyle(Crab.cyan) } }
@@ -131,7 +149,7 @@ struct VoiceTranscripts: View {
     var body: some View {
         List {
             if sessionID != nil {
-                Picker("Show", selection: $everySession) { Text("This session").tag(false); Text("All sessions").tag(true) }.pickerStyle(.segmented)
+                Picker("Show", selection: $everySession) { Text("This session").tag(false); Text("All sessions").tag(true) }.pickerStyle(.segmented).labelsHidden()
             }
             if !error.isEmpty { Text(error).foregroundStyle(Crab.red) }
             if !loaded { ProgressView() }
@@ -150,8 +168,13 @@ struct VoiceTranscripts: View {
                 Text([Date(timeIntervalSince1970: TimeInterval(row.int("created_at"))).formatted(date: .abbreviated, time: .shortened), (audio ?? recorded).map(clock)].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(Crab.muted)
                 Spacer()
-                Button(copied == id ? "Copied" : "Copy") { copy(row.text("text"), id: id) }.font(.caption.weight(.semibold)).buttonStyle(.borderless).frame(minHeight: 44)
+                Button(copied == id ? "Copied" : "Copy") { copy(row.text("text"), id: id) }.font(.caption.weight(.semibold)).buttonStyle(.borderless).frame(minHeight: panelTouch)
                     .accessibilityIdentifier("Copy transcript")
+                #if targetEnvironment(macCatalyst)
+                Button(role: .destructive) { Task { await delete(id) } } label: {
+                    Image(systemName: "trash").font(.caption)
+                }.buttonStyle(.borderless).frame(minWidth: 28, minHeight: panelTouch).help("Delete transcript").accessibilityLabel("Delete transcript")
+                #endif
             }
             if scope == nil && !row.text("session_title").isEmpty { Text(row.text("session_title")).font(.caption).foregroundStyle(Crab.cyan).lineLimit(1) }
             // The app timed more speech than the server received: audio was lost before upload.
@@ -160,6 +183,10 @@ struct VoiceTranscripts: View {
             }
             Text(row.text("text")).font(.callout).textSelection(.enabled)
         }.swipeActions { Button("Delete", role: .destructive) { Task { await delete(id) } } }
+            .contextMenu {
+                Button("Copy") { copy(row.text("text"), id: id) }
+                Button("Delete", role: .destructive) { Task { await delete(id) } }
+            }
     }
     private func seconds(_ row: JSON, _ key: String) -> Double? { (row[key] as? NSNumber)?.doubleValue }
     private func clock(_ seconds: Double) -> String { "\(Int(seconds) / 60):\(String(format: "%02d", Int(seconds) % 60))" }
@@ -187,7 +214,7 @@ struct NewSessionButton: View {
             .popover(isPresented: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                 NavigationStack {
                     NewSessionForm(model: model)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { presented = false } } }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { presented = false } } }
                 }.nativePopover()
             }
     }
@@ -203,12 +230,17 @@ struct AddButton: View {
             Button("New session") { presented = .session }
             Button("Watch a pull request") { presented = .watch }
         } label: {
-            Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44).foregroundStyle(presented == nil ? Crab.muted : Crab.orange).background(presented == nil ? .clear : Crab.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-        }.accessibilityLabel("New session or watch a pull request").accessibilityIdentifier("Add")
+            Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 44, height: 44)
+                .foregroundStyle(presented == nil ? Crab.muted : Crab.orange)
+                .background(presented == nil ? .clear : Crab.orange.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .help("New session or watch a pull request")
+            .accessibilityLabel("New session or watch a pull request").accessibilityIdentifier("Add")
             .popover(item: $presented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { choice in
                 NavigationStack {
                     BoardActionForm(model: model, watch: choice == .watch)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { presented = nil } } }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { presented = nil } } }
                 }.nativePopover()
             }
     }
@@ -294,10 +326,17 @@ struct NewSessionForm: View {
                                 Text(names[folder] ?? "Other folder…").lineLimit(2)
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.down").font(.caption)
-                            }.foregroundStyle(Crab.orange).frame(minHeight: 32)
-                        }.accessibilityIdentifier("New session project")
+                            }.foregroundStyle(Crab.orange).frame(minHeight: 32).contentShape(Rectangle())
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityIdentifier("New session project")
                         if folder.isEmpty {
-                            TextField("/path/to/project", text: Binding(get: { customFolder }, set: { chosenFolder = ""; customFolder = $0 })).textInputAutocapitalization(.never).autocorrectionDisabled().font(.system(.caption, design: .monospaced)).accessibilityLabel("Folder")
+                            TextField("/path/to/project", text: Binding(get: { customFolder }, set: { chosenFolder = ""; customFolder = $0 }))
+                                .textFieldStyle(.roundedBorder)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .font(.system(.caption, design: .monospaced)).accessibilityLabel("Folder")
+                                .onSubmit {
+                                    guard !busy, let source, path.hasPrefix("/"), !path.contains("\0") else { return }
+                                    model.startSession(on: source, path: path, platform: platform)
+                                }
                         } else { Text(folder).font(.system(.caption, design: .monospaced)).foregroundStyle(Crab.muted).textSelection(.enabled) }
                         if historyFailed { Text("Couldn’t load past project folders.").font(.caption).foregroundStyle(Crab.muted) }
                         if desktops.count > 1 || (source == nil && !desktops.isEmpty) {
@@ -329,8 +368,9 @@ struct NewSessionForm: View {
                     Button {
                         guard let source else { return }
                         model.startSession(on: source, path: path, platform: platform)
-                    } label: { HStack { Spacer(); if busy { ProgressView() }; Text(busy ? "Starting…" : "Start session"); Spacer() }.frame(minHeight: 36) }
-                        .buttonStyle(.borderedProminent).tint(Crab.orange)
+                    } label: { HStack { Spacer(); if busy { ProgressView().controlSize(.small) }; Text(busy ? "Starting…" : "Start session"); Spacer() }.frame(minHeight: 28) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).tint(Crab.orange).foregroundStyle(Crab.ink)
+                        .keyboardShortcut(.defaultAction)
                         .disabled(busy || source == nil || !path.hasPrefix("/") || path.contains("\0"))
                     if !message.isEmpty { Text(message).font(.caption).foregroundStyle(failed ? Crab.red : Crab.mint) }
                 }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
@@ -374,27 +414,36 @@ struct BoardActionForm: View {
         if !watch { NewSessionForm(model: model) }
         else {
             Form {
-                Section { TextField("GitHub URL or owner/repo#123", text: $target).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("Watch PR target") }
                 Section {
-                    Button(busy ? "Sending…" : "Watch PR") {
-                        guard let body = BoardActions.watchTarget(target) else { return }
-                        busy = true; message = ""; failed = false
-                        Task {
-                            defer { busy = false }
-                            do {
-                                _ = try await model.api.call("/api/prs/watched", body: body)
-                                message = "Watching \(body.text("owner"))/\(body.text("repo"))#\(body.int("number"))."
-                                await model.refresh()
-                            } catch { failed = true; message = error.localizedDescription }
-                        }
-                    }.disabled(busy || BoardActions.watchTarget(target) == nil)
+                    TextField("GitHub URL or owner/repo#123", text: $target)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("Watch PR target")
+                        .onSubmit { submitWatch() }
+                }
+                Section {
+                    Button(busy ? "Sending…" : "Watch PR") { submitWatch() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy || BoardActions.watchTarget(target) == nil)
                     if !message.isEmpty { Text(message).foregroundStyle(failed ? Crab.red : Crab.mint) }
                 }
             }.navigationTitle("Watch PR").navigationBarTitleDisplayMode(.inline)
         }
     }
+    private func submitWatch() {
+        guard !busy, let body = BoardActions.watchTarget(target) else { return }
+        busy = true; message = ""; failed = false
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.api.call("/api/prs/watched", body: body)
+                message = "Watching \(body.text("owner"))/\(body.text("repo"))#\(body.int("number"))."
+                await model.refresh()
+            } catch { failed = true; message = error.localizedDescription }
+        }
+    }
 }
 struct NotificationSettings: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var status = ""
     @State private var questions = NotificationContent.questionSound
     @State private var sound = NotificationContent.permissionSound
@@ -402,23 +451,25 @@ struct NotificationSettings: View {
         Form {
             Section("Questions and permissions") {
                 Text(status).foregroundStyle(Crab.cyan)
-                Toggle("Question sound", isOn: $questions).onChange(of: questions) { _, value in
+                Toggle("Question sound", isOn: $questions).toggleStyle(.switch).onChange(of: questions) { _, value in
                     Credentials.defaults.set(value, forKey: "questionSound")
                     Task { await Notifications.shared.register() }
                 }
-                Toggle("Permission sound", isOn: $sound).onChange(of: sound) { _, value in
+                Toggle("Permission sound", isOn: $sound).toggleStyle(.switch).onChange(of: sound) { _, value in
                     Credentials.defaults.set(questions, forKey: "questionSound")
                     Credentials.defaults.set(value, forKey: "notificationSound")
                     Task { await Notifications.shared.register() }
                 }
                 Button("Enable notifications") { Task { await Notifications.shared.requestPermission(); await refresh() } }
                 #if targetEnvironment(macCatalyst)
-                Link("macOS notification settings", destination: URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                Link("macOS notification settings", destination: URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "com.newsblur.crabigator")")!)
                 #else
                 Link("iOS notification settings", destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
                 #endif
             }
-        }.navigationTitle("Notifications").task { await refresh() }
+        }.navigationTitle("Notifications")
+            .task { await refresh() }
+            .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refresh() } } }
     }
     func refresh() async { status = await Notifications.shared.status() }
 }
@@ -428,15 +479,19 @@ struct PairingFields: View {
     @State private var code = ""
     @State private var server = ""
     @State private var advanced = false
+    private func submit() {
+        guard !code.isEmpty, !model.loading else { return }
+        Task { await model.pair(code: code, origin: server.isEmpty ? model.origin : server) }
+    }
     var body: some View {
         VStack(spacing: 20) {
             Text("crabigator pair").font(.system(size: 18, design: .monospaced)).foregroundStyle(Crab.mint).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Crab.panel, in: RoundedRectangle(cornerRadius: 16)).textSelection(.enabled)
-            TextField("ABC-DEF-GHI", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder).accessibilityLabel("Pairing code").accessibilityIdentifier("Pairing code")
-            Button(model.loading ? "Connecting…" : "Pair") { Task { await model.pair(code: code, origin: server.isEmpty ? model.origin : server) } }.buttonStyle(.borderedProminent).tint(Crab.orange).foregroundStyle(Crab.ink).frame(minHeight: 44).disabled(code.isEmpty || model.loading)
-            Button("Try a demo") { demo = true }.sheet(isPresented: $demo) { DemoView() }
+            TextField("ABC-DEF-GHI", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder).onSubmit(submit).accessibilityLabel("Pairing code").accessibilityIdentifier("Pairing code")
+            Button(model.loading ? "Connecting…" : "Pair", action: submit).buttonStyle(.borderedProminent).controlSize(.large).tint(Crab.orange).foregroundStyle(Crab.ink).keyboardShortcut(.defaultAction).disabled(code.isEmpty || model.loading)
+            Button("Try a demo") { demo = true }.buttonStyle(.borderless).sheet(isPresented: $demo) { DemoView() }
             Link("Privacy policy", destination: URL(string: "https://drinkcrabigator.com/privacy")!)
-            Button("Server") { advanced.toggle() }.foregroundStyle(Crab.muted)
-            if advanced { TextField("HTTPS server address", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder) }
+            Button("Server") { advanced.toggle() }.buttonStyle(.borderless).foregroundStyle(Crab.muted)
+            if advanced { TextField("HTTPS server address", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).onSubmit(submit) }
         }.frame(maxWidth: 430)
     }
 }

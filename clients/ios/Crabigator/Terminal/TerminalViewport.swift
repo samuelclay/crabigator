@@ -51,9 +51,19 @@ struct TerminalViewport: UIViewRepresentable {
         view.text.keyboardDismissMode = .interactive
         if swipe != nil {
             let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
+            pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             pan.delegate = context.coordinator; view.text.addGestureRecognizer(pan)
             view.text.panGestureRecognizer.require(toFail: pan)
         }
+        #if targetEnvironment(macCatalyst)
+        // Passive listener for discrete mouse scroll wheels (which skip scrollViewWillBeginDragging).
+        let wheel = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.wheelScroll(_:)))
+        wheel.allowedTouchTypes = []
+        wheel.allowedScrollTypesMask = .all
+        wheel.delegate = context.coordinator
+        view.text.addGestureRecognizer(wheel)
+        context.coordinator.wheelGesture = wheel
+        #endif
         context.coordinator.view = view
         view.previous.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
         view.nextPrompt.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
@@ -75,6 +85,9 @@ struct TerminalViewport: UIViewRepresentable {
         private var prompts: [TerminalPrompt] = []
         private var selected: TerminalPrompt?
         private var applyingFrame = false
+        #if targetEnvironment(macCatalyst)
+        weak var wheelGesture: UIPanGestureRecognizer?
+        #endif
         var cachedWidth: CGFloat = 0
         var appliedHistory = "", appliedStyle: Preferences?
         var rendering = false
@@ -249,8 +262,42 @@ struct TerminalViewport: UIViewRepresentable {
             renderLatest()
         }
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if scrollView === view?.text { updatePills() }
+            guard let view, scrollView === view.text else { return }
+            #if targetEnvironment(macCatalyst)
+            if !applyingFrame && !view.isAnimatingScroll && !scrollView.isDragging {
+                let activeGesture = scrollView.gestureRecognizers?.contains { $0.state == .began || $0.state == .changed } == true
+                let recentKey = CACurrentMediaTime() - view.text.lastScrollKeyAt < 0.2
+                if activeGesture || recentKey {
+                    syncFollowFromUserScroll(scrollView, view: view)
+                }
+            }
+            #endif
+            updatePills()
         }
+        #if targetEnvironment(macCatalyst)
+        private func syncFollowFromUserScroll(_ scrollView: UIScrollView, view: TerminalScrollView) {
+            let gap = view.bottomOffset.y - scrollView.contentOffset.y
+            if view.follow && gap > 12 {
+                selected = nil
+                view.follow = false; view.animateNextFollow = false; view.cancelScrollAnimation()
+                wasPinned = false; parent.pinned = false
+            } else if !view.follow && gap <= 12 {
+                wasPinned = true; parent.pinned = true; view.follow = true
+            }
+        }
+        @objc func wheelScroll(_ recognizer: UIPanGestureRecognizer) {
+            guard let view else { return }
+            syncFollowFromUserScroll(view.text, view: view)
+            if recognizer.state == .ended || recognizer.state == .cancelled {
+                repin(view.text)
+                renderLatest()
+            }
+            updatePills()
+        }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === wheelGesture || otherGestureRecognizer === wheelGesture
+        }
+        #endif
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             if scrollView === view?.text {
                 selected = nil
@@ -288,6 +335,9 @@ struct TerminalViewport: UIViewRepresentable {
             }
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            #if targetEnvironment(macCatalyst)
+            if gestureRecognizer === wheelGesture { return true }
+            #endif
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view else { return false }
             let velocity = pan.velocity(in: view)
             return velocity.x > abs(velocity.y) * 1.5 && view.contentOffset.x <= 0 && view.text.selectedRange.length == 0
@@ -300,6 +350,16 @@ struct TerminalViewport: UIViewRepresentable {
 }
 final class TerminalTextView: UITextView {
     var onLayout: (() -> Void)?
+    #if targetEnvironment(macCatalyst)
+    private(set) var lastScrollKeyAt: CFTimeInterval = 0
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let scrollKeys: Set<UIKeyboardHIDUsage> = [.keyboardPageUp, .keyboardPageDown, .keyboardHome, .keyboardEnd, .keyboardUpArrow, .keyboardDownArrow, .keyboardSpacebar]
+        if presses.contains(where: { $0.key.map { scrollKeys.contains($0.keyCode) } == true }) {
+            lastScrollKeyAt = CACurrentMediaTime()
+        }
+        super.pressesBegan(presses, with: event)
+    }
+    #endif
     override func layoutSubviews() {
         super.layoutSubviews()
         onLayout?()
@@ -313,6 +373,9 @@ final class TerminalScrollView: UIScrollView {
         let button = promptButton()
         button.configuration?.image = UIImage(systemName: "arrow.down.to.line")
         button.accessibilityLabel = "Scroll to bottom"
+        #if targetEnvironment(macCatalyst)
+        button.addInteraction(UIToolTipInteraction(defaultToolTip: "Scroll to bottom"))
+        #endif
         return button
     }()
     private static func promptButton() -> UIButton {
@@ -339,6 +402,7 @@ final class TerminalScrollView: UIScrollView {
             return outgoing
         }
         let button = UIButton(configuration: config)
+        button.preferredBehavioralStyle = .pad
         button.isHidden = true
         return button
     }
@@ -371,11 +435,16 @@ final class TerminalScrollView: UIScrollView {
             text.layoutIfNeeded()
             keepFollowingBottom()
         }
-        bottomButton.frame = CGRect(x: bounds.maxX - 50, y: bounds.maxY - 50, width: 44, height: 44)
+        #if targetEnvironment(macCatalyst)
+        let edgeInset: CGFloat = 20
+        #else
+        let edgeInset: CGFloat = 6
+        #endif
+        bottomButton.frame = CGRect(x: bounds.maxX - 44 - edgeInset, y: bounds.maxY - 50, width: 44, height: 44)
         for button in [previous, nextPrompt] where !button.isHidden {
             let size = button.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 48))
             let width = min(size.width, min(260, bounds.width * 0.54)), height = max(44, size.height)
-            let trailing = button === nextPrompt && !bottomButton.isHidden ? bottomButton.frame.minX - 6 : bounds.maxX - 6
+            let trailing = button === nextPrompt && !bottomButton.isHidden ? bottomButton.frame.minX - 6 : bounds.maxX - edgeInset
             button.frame = CGRect(x: trailing - width,
                                   y: button === previous ? bounds.minY + 6 : bounds.maxY - height - 6,
                                   width: width, height: height)

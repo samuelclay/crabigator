@@ -48,6 +48,12 @@ struct BoardFilterBar: View {
     var chipsWidth: CGFloat?
     @State private var content: CGFloat = 0
     @State private var room: CGFloat = 0
+    #if targetEnvironment(macCatalyst)
+    @State private var projectsOpen = false
+    private let showScrollIndicators = true
+    #else
+    private let showScrollIndicators = false
+    #endif
     var body: some View {
         let hours = model.preferences.boardAgeHours, computer = model.preferences.boardComputer
         let projects = model.filterProjects(list: list), projectActive = !model.preferences.boardProjects.isEmpty
@@ -55,50 +61,68 @@ struct BoardFilterBar: View {
         let projectName = BoardProjects.chipLabel(selected: model.preferences.boardProjects, options: projects)
         let computerName = computer.isEmpty ? "All computers" : computer
         HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: showScrollIndicators) {
                 HStack(spacing: 6) {
                     Menu {
-                        Picker("Activity", selection: $model.preferences.boardAgeHours) { ForEach(Preferences.ageChoices, id: \.self) { Text(Preferences.ageMenuLabel($0)).tag($0) } }
+                        ForEach(Preferences.ageChoices, id: \.self) { choice in
+                            menuChoice(Preferences.ageMenuLabel(choice), selected: hours == choice) { model.preferences.boardAgeHours = choice }
+                        }
                     } label: { FilterChip(text: age, dot: Crab.color(Preferences.agePalette(hours))) }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .accessibilityLabel(age).accessibilityIdentifier("Time filter")
+                    #if targetEnvironment(macCatalyst)
+                    // NSMenu ignores menuActionDismissBehavior(.disabled) on Mac Catalyst,
+                    // so use a compact popover to allow toggling multiple projects at once.
+                    Button { projectsOpen.toggle() } label: {
+                        FilterChip(text: projectName, color: projectActive ? Crab.yellow : Crab.text)
+                    }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(projectName).accessibilityIdentifier("Project filter")
+                        .popover(isPresented: $projectsOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+                            ProjectFilterPopover(model: model, projects: projects, projectActive: projectActive) { projectsOpen = false }
+                        }
+                    #else
                     Menu {
                         let byProject = model.preferences.grouping == "project"
-                        Button { model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project" } label: {
-                            if byProject { Label("Group by project", systemImage: "checkmark") } else { Text("Group by project") }
+                        menuChoice("Group by project", selected: byProject) {
+                            model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project"
                         }.menuActionDismissBehavior(.enabled)
                         Divider()
-                        Button { model.preferences.clearProjects() } label: {
-                            if !projectActive { Label("All projects", systemImage: "checkmark") } else { Text("All projects") }
+                        menuChoice("All projects", selected: !projectActive) {
+                            model.preferences.clearProjects()
                         }.menuActionDismissBehavior(.enabled)
                         if !projects.isEmpty {
                             Divider()
                             ForEach(projects) { project in
                                 let on = model.preferences.isProjectSelected(project.key)
-                                Button { model.preferences.toggleProject(project.key) } label: {
-                                    if on { Label(project.label, systemImage: "checkmark") } else { Text(project.label) }
+                                menuChoice(project.label, selected: on) {
+                                    model.preferences.toggleProject(project.key)
                                 }.menuActionDismissBehavior(.disabled)
                             }
                         }
                     } label: { FilterChip(text: projectName, color: projectActive ? Crab.yellow : Crab.text) }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .accessibilityLabel(projectName).accessibilityIdentifier("Project filter")
+                    #endif
                     Menu {
                         let byComputer = model.preferences.groupByComputer
-                        Button { model.preferences.groupByComputer.toggle() } label: {
-                            if byComputer { Label("Group by computer", systemImage: "checkmark") } else { Text("Group by computer") }
+                        menuChoice("Group by computer", selected: byComputer) {
+                            model.preferences.groupByComputer.toggle()
                         }
                         Divider()
-                        Button { model.preferences.boardComputer = "" } label: {
-                            if computer.isEmpty { Label("All computers", systemImage: "checkmark") } else { Text("All computers") }
+                        menuChoice("All computers", selected: computer.isEmpty) {
+                            model.preferences.boardComputer = ""
                         }
                         if !model.filterComputers.isEmpty {
                             Divider()
                             ForEach(model.filterComputers, id: \.self) { name in
-                                Button { model.preferences.boardComputer = name } label: {
-                                    if computer == name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                                menuChoice(name, selected: computer == name) {
+                                    model.preferences.boardComputer = name
                                 }
                             }
                         }
                     } label: { FilterChip(text: computerName, color: computer.isEmpty ? Crab.text : Crab.computer(computer)) }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .accessibilityLabel(computerName).accessibilityIdentifier("Computer filter")
                 }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { content = $0 }
             }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).frame(maxWidth: chipsWidth ?? .infinity, alignment: .leading)
@@ -110,7 +134,67 @@ struct BoardFilterBar: View {
                 .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { BoardViewPanel(model: model, list: list, wide: wide).panelPresentation() }
         }.padding(.horizontal, 12).padding(.bottom, chipsWidth == nil ? 12 : 0)
     }
+    /// Uses `Toggle` so both iOS menus and Mac Catalyst `NSMenu` draw native checked states.
+    private func menuChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { selected }, set: { _ in action() }))
+    }
 }
+
+#if targetEnvironment(macCatalyst)
+private struct ProjectFilterPopover: View {
+    @ObservedObject var model: SessionModel
+    var projects: [ProjectFilterOption]
+    var projectActive: Bool
+    var close: () -> Void
+    var body: some View {
+        let byProject = model.preferences.grouping == "project"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                item("Group by project", checked: byProject) {
+                    model.preferences.grouping = byProject ? "all" : "project"
+                    close()
+                }
+                Divider().overlay(Crab.line).padding(.vertical, 4)
+                item("All projects", checked: !projectActive) {
+                    model.preferences.clearProjects()
+                    close()
+                }
+                if !projects.isEmpty {
+                    Divider().overlay(Crab.line).padding(.vertical, 4)
+                    ForEach(projects) { project in
+                        let on = model.preferences.isProjectSelected(project.key)
+                        item(project.label, checked: on) {
+                            model.preferences.toggleProject(project.key)
+                        }
+                    }
+                }
+            }.padding(6)
+        }
+        .frame(minWidth: 210, maxWidth: 280, maxHeight: 380)
+        .fixedSize(horizontal: false, vertical: projects.count <= 10)
+        .background(Crab.panel)
+        .presentationCompactAdaptation(.popover)
+        .preferredColorScheme(.dark)
+    }
+    private func item(_ title: String, checked: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Crab.text)
+                    .frame(width: 14)
+                    .opacity(checked ? 1 : 0)
+                Text(title).font(.system(size: 13)).foregroundStyle(Crab.text).lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(checked ? Crab.orange.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }.buttonStyle(.plain).accessibilityAddTraits(checked ? [.isButton, .isSelected] : .isButton)
+    }
+}
+#endif
 
 /// View for the List or the PR board: which sessions, how they are grouped, what a row
 /// shows, and its size. Every choice is drawn, and a sample row follows each change.
@@ -139,7 +223,11 @@ struct BoardViewPanel: View {
                         }
                     }
                     Segments(name: "Computer", options: [("", "All computers")] + model.filterComputers.map { ($0, $0) }, selection: $model.preferences.boardComputer, size: 13, color: { $0.isEmpty ? nil : Crab.computer($0) }, scrolls: true)
-                    Toggle("Ended sessions", isOn: $model.preferences.showEnded).font(.system(size: 15)).tint(Crab.cyan).frame(minHeight: panelTouch)
+                    HStack {
+                        Text("Ended sessions").font(.system(size: 15)).foregroundStyle(Crab.text)
+                        Spacer()
+                        Toggle("Ended sessions", isOn: $model.preferences.showEnded).labelsHidden().toggleStyle(.switch).tint(Crab.cyan)
+                    }.frame(minHeight: panelTouch)
                     PanelNote("Time, projects and computer match the chips above. Change them in either place.")
                 }
                 PanelSection(title: "Group by") {
@@ -296,7 +384,12 @@ struct SessionViewPanel: View {
                         }
                     }
                     PanelSection(title: "The stats strip shows") {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        #if targetEnvironment(macCatalyst)
+                        let showStripIndicators = true
+                        #else
+                        let showStripIndicators = false
+                        #endif
+                        ScrollView(.horizontal, showsIndicators: showStripIndicators) {
                             HStack(spacing: 10) {
                                 Text("✓").foregroundStyle(Crab.purple)
                                 ForEach(Self.stats.filter { model.preferences.shows($0.key, in: .sessionStats) }, id: \.key) { Text($0.text).foregroundStyle($0.color) }

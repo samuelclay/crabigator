@@ -312,12 +312,19 @@ struct PromptCardContent: View {
                     .padding(10)
                     .background(customSelected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(customSelected ? Crab.orange.opacity(0.75) : .clear))
-                Button("Send answer") { model.reply(reply) }
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                    .onTapGesture { focused = true }
+                Button { model.reply(reply) } label: {
+                    Text("Send answer").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).padding(.vertical, 8)
+                        .foregroundStyle(Crab.ink).background(Crab.orange, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain)
                     .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .opacity(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
             }
             footer
         }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading).tint(Crab.orange)
         .onAppear { reply = model.prompt.text("custom_text") }
         .onChange(of: replyIdentity) { _, _ in reply = model.prompt.text("custom_text"); focused = false }
     }
@@ -404,6 +411,6 @@ struct PromptCardContent: View {
         case .resolved:
             Text("This request was answered or has ended.").font(.system(size: 13)).foregroundStyle(Crab.muted)
         }
-        Button("Open session") { model.openSession() }.font(.system(size: 13, weight: .medium)).foregroundStyle(Crab.orange)
+        Button("Open session") { model.openSession() }.buttonStyle(.borderless).font(.system(size: 13, weight: .medium)).foregroundStyle(Crab.orange)
     }
 }

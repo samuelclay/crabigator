@@ -9,6 +9,7 @@ import SwiftUI
     @Published var error: String?
     private var recorder: AVAudioRecorder?, timer: Task<Void, Never>?, transcription: Task<Void, Never>?
     private var audioSessionActive = false
+    private var sleepAssertion: NSObjectProtocol?
     private var file: URL?, generation = 0, started = Date()
     /// A recording whose transcription failed. It is kept so the user can try again.
     @Published private(set) var failed: Upload?
@@ -45,7 +46,12 @@ import SwiftUI
         guard granted else { error = "Microphone access is off."; return }
         do {
             let session = AVAudioSession.sharedInstance()
+            #if targetEnvironment(macCatalyst)
+            guard session.isInputAvailable else { throw APIError(status: 0, message: "No microphone found.") }
+            try session.setCategory(.record, mode: .default); try session.setActive(true)
+            #else
             try session.setCategory(.record, mode: .measurement); try session.setActive(true)
+            #endif
             audioSessionActive = true
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("crabigator-\(UUID().uuidString).m4a"); file = url
             recorder = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000])
@@ -55,6 +61,9 @@ import SwiftUI
             discardFailed(); started = Date()
             // Nobody touches the screen while dictating, and locking would end the recording.
             UIApplication.shared.isIdleTimerDisabled = true
+            #if targetEnvironment(macCatalyst)
+            sleepAssertion = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "Recording voice message")
+            #endif
             timer = Task {
                 let start = started
                 while !Task.isCancelled && recording {
@@ -65,7 +74,7 @@ import SwiftUI
                     try? await Task.sleep(for: .milliseconds(50))
                 }
             }
-        } catch { self.error = error.localizedDescription; cancel() }
+        } catch { self.error = error.localizedDescription; stopRecorder(discardPreviousFailure: false) }
     }
     func finish(sessionID: String, title: String, _ completion: @escaping (String) -> Void) {
         #if DEBUG
@@ -84,8 +93,12 @@ import SwiftUI
         let seconds = Date().timeIntervalSince(started)
         recorder?.stop(); recorder = nil; recording = false; timer?.cancel(); file = nil
         UIApplication.shared.isIdleTimerDisabled = false
+        endSleepAssertion()
         releaseAudioSession()
         transcribe(Upload(url: url, seconds: seconds, sessionID: sessionID, title: title), completion)
+    }
+    private func endSleepAssertion() {
+        if let sleepAssertion { ProcessInfo.processInfo.endActivity(sleepAssertion); self.sleepAssertion = nil }
     }
     private func releaseAudioSession() {
         guard audioSessionActive else { return }
@@ -124,11 +137,29 @@ import SwiftUI
     }
     /// The user moved away. Drop a live recording, but let a transcript that is on its way arrive.
     func leave() { if processing { quiet = true } else { cancel() } }
-    func cancel() {
+    func cancel() { stopRecorder(discardPreviousFailure: true) }
+    private func stopRecorder(discardPreviousFailure: Bool) {
         generation += 1; timer?.cancel(); transcription?.cancel(); recorder?.stop(); recorder = nil
         if let file { try? FileManager.default.removeItem(at: file) }; file = nil; recording = false; processing = false
-        discardFailed()
+        if discardPreviousFailure { discardFailed() }
         UIApplication.shared.isIdleTimerDisabled = false
+        endSleepAssertion()
         releaseAudioSession()
+    }
+    nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        guard !flag else { return }
+        Task { @MainActor in
+            guard self.recorder === recorder, self.recording else { return }
+            self.error = "Recording stopped because the microphone disconnected."
+            self.stopRecorder(discardPreviousFailure: false)
+        }
+    }
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        let message = error?.localizedDescription ?? "The microphone stopped recording."
+        Task { @MainActor in
+            guard self.recorder === recorder, self.recording else { return }
+            self.error = message
+            self.stopRecorder(discardPreviousFailure: false)
+        }
     }
 }

@@ -54,6 +54,7 @@ struct BrowserModeControl: View {
             }.padding(.horizontal, wide ? 9 : 7).frame(minHeight: 40)
                 .background(selected == mode ? Crab.orange.opacity(0.18) : .clear, in: Capsule())
                 .foregroundStyle(selected == mode ? Crab.orange : Crab.muted)
+                .contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityIdentifier(label)
             .accessibilityValue(selected == mode ? (wide && mode != 3 ? (model.navigation.expanded ? "Selected, full width" : "Selected, sidebar") : "Selected") : "")
     }
@@ -121,7 +122,7 @@ struct ConductorView: View {
     @Environment(\.scenePhase) private var phase
     @State private var showHistory = false
     @State private var recentOutcome = "all"
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
     private var tracks: [JSON] { conductor.snapshot.array("tracks") }
     private var messages: [JSON] { conductor.snapshot.array("messages") }
     private var exchanges: [[JSON]] {
@@ -145,7 +146,7 @@ struct ConductorView: View {
                 ForEach(["Conversation", "Sessions", "Archive"], id: \.self) { Text($0).tag($0) }
             }.pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 12)
             if let error = conductor.error {
-                HStack { Text(error).font(.caption); Spacer(); Button("Retry") { Task { await conductor.refresh() } } }
+                HStack { Text(error).font(.caption); Spacer(); Button("Retry") { Task { await conductor.refresh() } }.buttonStyle(.borderless) }
                     .padding(12).background(Crab.red.opacity(0.18))
             }
             if conductor.pane == "Conversation" { conversation }
@@ -156,7 +157,11 @@ struct ConductorView: View {
             .onChange(of: model.navigation.conductor) { _, active in if !active { composerFocused = false } }
             .onChange(of: conductor.pane) { _, _ in composerFocused = false }
             .task(id: phase) {
+                #if targetEnvironment(macCatalyst)
+                guard phase != .background else { return }
+                #else
                 guard phase == .active else { return }
+                #endif
                 while !Task.isCancelled { await conductor.refresh(); try? await Task.sleep(for: .seconds(3)) }
             }
             .task(id: conductor.pane + "|" + conductor.query + "|" + conductor.outcome) {
@@ -203,25 +208,33 @@ struct ConductorView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 ConductorIdentity(entry: track)
                                 Text(conductorStatus(track) + " · " + conductorDate(track.int("updated_at"))).font(.caption).foregroundStyle(conductorColor(track))
-                                Button("View requests") { conductor.pane = "Sessions" }
+                                Button("View requests") { conductor.pane = "Sessions" }.buttonStyle(.borderless)
                             }.padding(16).background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     }
                     if messages.filter({ $0.text("role") == "user" }).count > 1 {
-                        Button(showHistory ? "Show latest exchange" : "Earlier conversation") { showHistory.toggle() }
+                        Button(showHistory ? "Show latest exchange" : "Earlier conversation") { showHistory.toggle() }.buttonStyle(.borderless)
                     }
                     if !conductor.snapshot.bool("host_online") { Text("Start on your computer: crabigator conductor").font(.caption).foregroundStyle(Crab.muted) }
                 }.frame(maxWidth: 760, alignment: .leading).padding(20).frame(maxWidth: .infinity)
             }.contentShape(Rectangle()).clipped()
+            let canSend = !conductor.sending && !conductor.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Ask your sessions…", text: Binding(get: { conductor.draft }, set: { conductor.draft = String($0.prefix(16000)) }), axis: .vertical)
-                    .lineLimit(2...5).focused($composerFocused).textFieldStyle(.plain).padding(12)
-                    .background(Crab.panel, in: RoundedRectangle(cornerRadius: 6)).accessibilityIdentifier("Conductor message")
-                Button { Task { showHistory = false; await conductor.send() } } label: {
-                    Image(systemName: "arrow.up").font(.headline).frame(width: 40, height: 40)
-                }.buttonStyle(.borderedProminent).disabled(conductor.sending || conductor.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send to Conductor")
+                MessageField(
+                    placeholder: "Ask your sessions…",
+                    accessibilityName: "Conductor message",
+                    text: Binding(get: { conductor.draft }, set: { conductor.draft = String($0.prefix(16000)) }),
+                    focused: $composerFocused,
+                    maxLines: 5
+                ) { if canSend { Task { showHistory = false; await conductor.send() } } }
+                    .padding(12).frame(minHeight: 44)
+                    .background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(RoundedRectangle(cornerRadius: 6))
+                    .onTapGesture { composerFocused = true }
+                IconButton(icon: "arrow.up", label: "Send to Conductor", selected: true, enabled: canSend) {
+                    Task { showHistory = false; await conductor.send() }
+                }
             }.padding(12).background(Crab.ink)
         }
     }
@@ -287,7 +300,7 @@ struct ConductorView: View {
                         }
                     }
                     if entries.isEmpty && !conductor.searching { Text("No matches. Try another word or outcome.").foregroundStyle(Crab.muted) }
-                    if conductor.archive["next_offset"] is NSNumber { Button("Load more") { Task { await conductor.search(more: true) } }.disabled(conductor.searching) }
+                    if conductor.archive["next_offset"] is NSNumber { Button("Load more") { Task { await conductor.search(more: true) } }.buttonStyle(.borderless).disabled(conductor.searching) }
                 }.frame(maxWidth: 900, alignment: .leading).padding(16).frame(maxWidth: .infinity)
             }
         }
@@ -296,7 +309,7 @@ struct ConductorView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), alignment: .top)], spacing: 16) {
             ForEach(message.array("highlights"), id: \.sessionID) { entry in
                 VStack(alignment: .leading, spacing: 14) {
-                    Button { Task { await model.open(entry.text("session_id")) } } label: { ConductorIdentity(entry: entry) }.buttonStyle(.plain)
+                    Button { Task { await model.open(entry.text("session_id")) } } label: { ConductorIdentity(entry: entry).contentShape(Rectangle()) }.buttonStyle(.plain)
                     Text(conductorStatus(entry) + " · " + conductorDate(entry.int("updated_at"))).font(.caption2).foregroundStyle(conductorColor(entry))
                     ConductorRichText(blocks: entry.array("blocks"), fallback: entry.text("text"))
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
@@ -313,8 +326,8 @@ struct ConductorView: View {
                 ConductorRichText(blocks: entry.array("blocks"), fallback: entry.text("result", entry.text("text", entry.array("events").last?.text("text") ?? "Waiting for a report.")))
                 highlights(entry)
                 HStack {
-                    if !entry.text("result", entry.text("text")).isEmpty { Button("Copy answer") { UIPasteboard.general.string = ([entry.text("result", entry.text("text"))] + entry.array("highlights").map { conductorSessionName($0) + "\n" + $0.text("text") }).joined(separator: "\n\n") } }
-                    if !entry.text("session_id").isEmpty { Button("Open actual session") { Task { await model.open(entry.text("session_id")) } } }
+                    if !entry.text("result", entry.text("text")).isEmpty { Button("Copy answer") { UIPasteboard.general.string = ([entry.text("result", entry.text("text"))] + entry.array("highlights").map { conductorSessionName($0) + "\n" + $0.text("text") }).joined(separator: "\n\n") }.buttonStyle(.borderless) }
+                    if !entry.text("session_id").isEmpty { Button("Open actual session") { Task { await model.open(entry.text("session_id")) } }.buttonStyle(.borderless) }
                 }.font(.caption)
                 let events = entry.array("events").filter { $0.text("text") != entry.text("result") }
                 if !events.isEmpty {
