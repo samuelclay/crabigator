@@ -30,9 +30,6 @@ import UserNotifications
                     if url.scheme == "crabigator", url.host == "pair", let token = API.pairingToken(from: url) { Task { await model.pair(code: token, origin: model.origin) } }
                 }
         }
-        #if targetEnvironment(macCatalyst)
-        .defaultSize(width: 960, height: 820)
-        #endif
     }
     private var rootView: some View {
         let connection = Credentials.shared.connection()
