@@ -1,4 +1,4 @@
-.PHONY: announce-release run build check test test-update clean resume continue lint update release codex codex-yolo claude claude-yolo opencode antigravity grok grok-yolo pr prs reinstall-hooks deploy typecheck cf-usage dev reset-usage sync-usage e2e-codex-tmux portability-check flow-reference
+.PHONY: announce-release run mac build check test test-update clean resume continue lint update release codex codex-yolo claude claude-yolo opencode antigravity grok grok-yolo pr prs reinstall-hooks deploy typecheck cf-usage dev reset-usage sync-usage e2e-codex-tmux portability-check flow-reference
 
 PROVIDER_FILE := .crabigator-provider
 DEFAULT_PROVIDER := claude
@@ -14,6 +14,12 @@ run:
 	extra=""; \
 	if [ "$$provider" = "claude" ]; then extra="--dangerously-skip-permissions"; fi; \
 	RUST_BACKTRACE=1 cargo run -- $$provider $$extra
+
+mac:
+	xcodebuild -project clients/ios/Crabigator.xcodeproj -scheme Crabigator -configuration Debug \
+		-destination 'platform=macOS,variant=Mac Catalyst' \
+		-derivedDataPath clients/ios/build -allowProvisioningUpdates build
+	open clients/ios/build/Build/Products/Debug-maccatalyst/Crabigator.app
 
 resume:
 	@provider=$$(cat $(PROVIDER_FILE) 2>/dev/null | head -n 1 | tr -d ' \t\r\n'); \

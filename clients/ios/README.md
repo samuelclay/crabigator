@@ -22,12 +22,10 @@ xcodebuild -project clients/ios/Crabigator.xcodeproj -scheme Crabigator \
 
 If several runtimes have an iPhone 17e, use its simulator ID instead of its name. Install with `xcrun simctl install DEVICE clients/ios/build/Build/Products/Debug-iphonesimulator/Crabigator.app`. Launch with `xcrun simctl launch DEVICE com.newsblur.crabigator`.
 
-To build the Mac Catalyst app (first add the Rust targets with `~/.cargo/bin/rustup target add aarch64-apple-ios-macabi x86_64-apple-ios-macabi` — `x86_64` is needed for universal Release archives — and sign into the NewsBlur developer account in Xcode → Settings → Accounts so automatic signing can create Mac Catalyst profiles):
+Run `make mac` from the repository root to build and open the Mac app. For the first build, sign in to the NewsBlur developer account in Xcode → Settings → Accounts and register your Mac for development. This command installs the Rust targets for Apple silicon and Intel Macs.
 
 ```sh
-xcodebuild -project clients/ios/Crabigator.xcodeproj -scheme Crabigator \
-  -destination 'platform=macOS,variant=Mac Catalyst' \
-  -derivedDataPath clients/ios/build -allowProvisioningUpdates build
+~/.cargo/bin/rustup target add aarch64-apple-ios-macabi x86_64-apple-ios-macabi
 ```
 
 All three targets keep their shared bundle IDs (`com.newsblur.crabigator`, `.NotificationService`, `.NotificationContentExtension`) and reuse the existing APNs topic. Mac builds use sandboxed `*.mac.entitlements` files (`com.apple.developer.aps-environment`, outbound network, microphone input, `group.com.newsblur.crabigator`, and the Data Protection Keychain).
