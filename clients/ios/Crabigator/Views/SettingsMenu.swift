@@ -473,25 +473,3 @@ struct NotificationSettings: View {
     }
     func refresh() async { status = await Notifications.shared.status() }
 }
-struct PairingFields: View {
-    @State private var demo = false
-    @ObservedObject var model: SessionModel
-    @State private var code = ""
-    @State private var server = ""
-    @State private var advanced = false
-    private func submit() {
-        guard !code.isEmpty, !model.loading else { return }
-        Task { await model.pair(code: code, origin: server.isEmpty ? model.origin : server) }
-    }
-    var body: some View {
-        VStack(spacing: 20) {
-            Text("crabigator pair").font(.system(size: 18, design: .monospaced)).foregroundStyle(Crab.mint).padding(20).frame(maxWidth: .infinity, alignment: .leading).background(Crab.panel, in: RoundedRectangle(cornerRadius: 16)).textSelection(.enabled)
-            TextField("ABC-DEF-GHI", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled().textFieldStyle(.roundedBorder).onSubmit(submit).accessibilityLabel("Pairing code").accessibilityIdentifier("Pairing code")
-            Button(model.loading ? "Connecting…" : "Pair", action: submit).buttonStyle(.borderedProminent).controlSize(.large).tint(Crab.orange).foregroundStyle(Crab.ink).keyboardShortcut(.defaultAction).disabled(code.isEmpty || model.loading)
-            Button("Try a demo") { demo = true }.buttonStyle(.borderless).sheet(isPresented: $demo) { DemoView() }
-            Link("Privacy policy", destination: URL(string: "https://drinkcrabigator.com/privacy")!)
-            Button("Server") { advanced.toggle() }.buttonStyle(.borderless).foregroundStyle(Crab.muted)
-            if advanced { TextField("HTTPS server address", text: $server).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder).onSubmit(submit) }
-        }.frame(maxWidth: 430)
-    }
-}

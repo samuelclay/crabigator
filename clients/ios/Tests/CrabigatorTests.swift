@@ -1088,6 +1088,36 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(try API.origin(" https://example.com/ "), "https://example.com")
         for origin in ["http://example.com", "https://user:secret@example.com", "https://example.com/path", "https://example.com?secret=1", "https://example.com#fragment"] { XCTAssertThrowsError(try API.origin(origin)) }
         XCTAssertEqual(API.pairingCode("abcdefghi"), "ABC-DEF-GHI")
+        XCTAssertEqual(API.pairingCode("https://drinkcrabigator.com/dashboard?setup=k7mq2p9wx"), "K7M-Q2P-9WX")
+        XCTAssertEqual(API.pairingCode("crabigator://pair?code=abc-def-ghi"), "ABC-DEF-GHI")
+        XCTAssertEqual(API.pairingCode("crabigator://pair?t=rawToken12345&d=desk-1"), "rawToken12345")
+        XCTAssertEqual(API.pairingToken(from: URL(string: "crabigator://pair?t=tok_abc123&d=d1")!), "tok_abc123")
+        XCTAssertEqual(API.pairingToken(from: URL(string: "crabigator://pair?code=ab1cd2ef3")!), "AB1-CD2-EF3")
+        let pasted = API.formatPairingInput("https://drinkcrabigator.com/dashboard?setup=k7m-q2p-9wx")
+        XCTAssertEqual(pasted.text, "K7M-Q2P-9WX")
+        XCTAssertTrue(pasted.extractedFromURL)
+        let typed = API.formatPairingInput("ab12")
+        XCTAssertEqual(typed.text, "AB1-2")
+        XCTAssertFalse(typed.extractedFromURL)
+    }
+    @MainActor func testSampleWorkspaceAnswersPromptAndResetsOffline() {
+        let workspace = SampleWorkspace()
+        XCTAssertEqual(workspace.needsYouCount(), 2)
+        XCTAssertEqual(workspace.sessions.first { $0.id == "sample-retry" }?.flow?.waiting, true)
+        workspace.answer(sessionID: "sample-retry", optionIndex: 0)
+        XCTAssertEqual(workspace.needsYouCount(), 1)
+        XCTAssertNil(workspace.prompts["sample-retry"])
+        let updated = workspace.sessions.first { $0.id == "sample-retry" }
+        XCTAssertEqual(updated?.state, "thinking")
+        XCTAssertEqual(updated?.flow?.waiting, false)
+        XCTAssertTrue(workspace.screens["sample-retry", default: ""].contains("Exponential backoff"))
+        XCTAssertTrue(workspace.hasChanges)
+        workspace.sendMessage(sessionID: "sample-retry", text: "Show the tests")
+        XCTAssertTrue(workspace.screens["sample-retry", default: ""].contains("your message stayed on this device"))
+        workspace.reset()
+        XCTAssertEqual(workspace.needsYouCount(), 2)
+        XCTAssertNotNil(workspace.prompts["sample-retry"])
+        XCTAssertFalse(workspace.hasChanges)
     }
     func testTerminalStylesSpacingAndTrim() {
         let text = TerminalText.parse("\u{1b}[2mDim\u{1b}[1mBold\u{1b}[22mPlain\u{1b}[38;5;208mOrange\u{1b}[0m\tX   \nY\u{1b}[4CZ", size: 13, spacing: 1.45, wrap: true)

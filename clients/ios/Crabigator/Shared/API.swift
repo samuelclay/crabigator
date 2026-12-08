@@ -44,7 +44,17 @@ final class Credentials {
         }
         guard status == errSecSuccess else { throw APIError(status: Int(status), message: "Could not save the pairing credential.") }
     }
-    func clear() { lock.lock(); defer { lock.unlock() }; SecItemDelete(query as CFDictionary) }
+    var desktopName: String {
+        lock.lock(); defer { lock.unlock() }
+        return Self.defaults.string(forKey: "pairedDesktopName") ?? ""
+    }
+    func saveDesktopName(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { Self.defaults.removeObject(forKey: "pairedDesktopName") }
+        else { Self.defaults.set(clean, forKey: "pairedDesktopName") }
+    }
+    func clear() { lock.lock(); defer { lock.unlock() }; SecItemDelete(query as CFDictionary); Self.defaults.removeObject(forKey: "pairedDesktopName") }
 }
 
 final class API: NSObject, URLSessionTaskDelegate {
@@ -64,10 +74,52 @@ final class API: NSObject, URLSessionTaskDelegate {
         guard let u = URLComponents(string: value), u.scheme == "https", u.host != nil, u.user == nil, u.password == nil, u.query == nil, u.fragment == nil, ["", "/"].contains(u.path) else { throw APIError(status: 400, message: "Use an HTTPS server address.") }
         return value.hasSuffix("/") ? String(value.dropLast()) : value
     }
-    static func pairingCode(_ text: String) -> String {
+    static func pairingToken(from url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems else { return nil }
+        for name in ["code", "setup", "t"] {
+            if let value = items.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                return name == "t" ? value : formatShortCode(value) ?? value
+            }
+        }
+        return nil
+    }
+    private static func formatShortCode(_ text: String) -> String? {
         let code = text.filter { $0.isLetter || $0.isNumber }.uppercased()
-        guard code.count == 9 else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let a = Array(code); return stride(from: 0, to: 9, by: 3).map { String(a[$0..<$0 + 3]) }.joined(separator: "-")
+        guard code.count == 9 else { return nil }
+        let chars = Array(code)
+        return stride(from: 0, to: 9, by: 3).map { String(chars[$0..<$0 + 3]) }.joined(separator: "-")
+    }
+    /// Formats typed characters into `ABC-DEF-GHI` and extracts `code`, `setup`, or `t` from pasted URLs.
+    static func formatPairingInput(_ text: String) -> (text: String, extractedFromURL: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let extracted = extractURLToken(from: trimmed) {
+            return (extracted, true)
+        }
+        if let formatted = formatShortCode(trimmed) {
+            return (formatted, false)
+        }
+        let clean = trimmed.filter { $0.isLetter || $0.isNumber }
+        // Preserve longer raw pairing tokens (`?t=...`) verbatim.
+        if clean.count > 9 { return (trimmed, false) }
+        let upper = Array(clean.uppercased())
+        let dashed = stride(from: 0, to: upper.count, by: 3).map { String(upper[$0..<min($0 + 3, upper.count)]) }.joined(separator: "-")
+        return (dashed, false)
+    }
+    private static func extractURLToken(from text: String) -> String? {
+        guard text.contains("://") || text.contains("?setup=") || text.contains("?code=") || text.contains("&setup=") || text.contains("&code=") || text.contains("?t=") || text.contains("&t=") else {
+            return nil
+        }
+        let candidate = text.contains("://") ? text : "https://example.invalid/" + text.drop(while: { $0 == "/" })
+        guard let url = URL(string: candidate) else { return nil }
+        return pairingToken(from: url)
+    }
+    static func pairingCode(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let extracted = extractURLToken(from: trimmed) { return extracted }
+        return formatShortCode(trimmed) ?? trimmed
     }
     func request(_ path: String, body: JSON? = nil) throws -> URLRequest {
         let connection = credentials.connection()
@@ -95,6 +147,7 @@ final class API: NSObject, URLSessionTaskDelegate {
         let result = try await execute(request), token = result.text("mobile_token")
         guard !token.isEmpty else { throw APIError(status: 400, message: "The server did not return a pairing credential.") }
         try credentials.save(origin: origin, token: token)
+        credentials.saveDesktopName(result.text("desktop_name"))
     }
     func snapshot(_ id: String) async throws -> JSON { try await call("/api/mobile/sessions/\(id)") }
     func terminalSnapshot(_ id: String) async throws -> JSON {

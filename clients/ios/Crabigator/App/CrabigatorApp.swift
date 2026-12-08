@@ -27,9 +27,12 @@ import UserNotifications
                 }
                 .onOpenURL { url in
                     if url.scheme == "crabigator", url.host == "session", let id = url.pathComponents.dropFirst().first { Task { await model.open(id) } }
-                    if url.scheme == "crabigator", url.host == "pair", let code = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "code" })?.value { Task { await model.pair(code: code, origin: model.origin) } }
+                    if url.scheme == "crabigator", url.host == "pair", let token = API.pairingToken(from: url) { Task { await model.pair(code: token, origin: model.origin) } }
                 }
         }
+        #if targetEnvironment(macCatalyst)
+        .defaultSize(width: 960, height: 820)
+        #endif
     }
     private var rootView: some View {
         let connection = Credentials.shared.connection()
@@ -153,7 +156,7 @@ struct RootView: View {
         VStack(spacing: 0) {
             if let error = model.error { HStack { Text(error).font(.caption); Spacer(); Button("Dismiss") { model.error = nil } }.padding(10).background(Crab.red.opacity(0.25)) }
             if !model.paired {
-                ScrollView { VStack(alignment: .leading, spacing: 24) { BrandHeader(); PairingFields(model: model) }.frame(maxWidth: 430).padding(28).frame(maxWidth: .infinity) }.defaultScrollAnchor(.center)
+                OnboardingView(model: model)
             } else {
                 GeometryReader { geometry in
                     let columns = columns(in: geometry)

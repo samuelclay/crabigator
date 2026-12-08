@@ -53,10 +53,10 @@ struct BoardView: View {
                     case .failed: Button("Retry") { Task { await model.refresh() } }.buttonStyle(.bordered)
                     case .ready:
                         ScrollView {
-                            VStack(spacing: 16) {
-                                Text("No sessions").foregroundStyle(Crab.muted)
-                                PairingFields(model: model)
-                            }.padding(24).padding(.bottom, tabletop ? 148 : 88).frame(maxWidth: .infinity)
+                            EmptySessionsView(model: model)
+                                .padding(20)
+                                .padding(.bottom, tabletop ? 148 : 88)
+                                .frame(maxWidth: .infinity)
                         }
                     }
                     Spacer()
