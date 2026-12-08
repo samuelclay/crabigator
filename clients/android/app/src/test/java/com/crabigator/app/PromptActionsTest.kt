@@ -108,6 +108,33 @@ class PromptActionsTest {
         val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
         assertEquals("ABC-DEF-GHI", JSONObject(body).getString("pairing_token"))
     }
+    @Test fun pairingExtractsCodesAndTokensFromPastedUrls() {
+        assertEquals("K7M-Q2P-9WX", normalizePairingCode("https://drinkcrabigator.com/dashboard?setup=k7mq2p9wx"))
+        assertEquals("ABC-DEF-GHI", normalizePairingCode("crabigator://pair?code=abc-def-ghi"))
+        assertEquals("rawToken12345", normalizePairingCode("crabigator://pair?t=rawToken12345&d=desk-1"))
+        val pasted = formatPairingInput("https://drinkcrabigator.com/dashboard?setup=k7m-q2p-9wx")
+        assertEquals("K7M-Q2P-9WX", pasted.text)
+        assertTrue(pasted.extractedFromUrl)
+        val typed = formatPairingInput("ab12")
+        assertEquals("AB1-2", typed.text)
+        assertFalse(typed.extractedFromUrl)
+    }
+    @Test fun sampleWorkspaceAnswersPromptAndWakesFlowOffline() {
+        val prefs = SampleWorkspaceState.defaultPreferences()
+        val initial = SampleWorkspaceState.create(now = 1_800_000_000L)
+        assertEquals(2, initial.needsYouCount(prefs, 1_800_000_000L))
+        assertEquals(true, initial.sessions.first { it.id == "sample-retry" }.flow?.waiting)
+        val answered = initial.answer("sample-retry", 0, now = 1_800_000_010L)
+        assertEquals(1, answered.needsYouCount(prefs, 1_800_000_010L))
+        assertNull(answered.prompts["sample-retry"])
+        val retry = answered.sessions.first { it.id == "sample-retry" }
+        assertEquals("thinking", retry.state)
+        assertEquals(false, retry.flow?.waiting)
+        assertTrue(answered.screens["sample-retry"].orEmpty().contains("Exponential backoff"))
+        assertTrue(answered.hasChanges)
+        val messaged = answered.sendMessage("sample-retry", "Show the tests")
+        assertTrue(messaged.screens["sample-retry"].orEmpty().contains("your message stayed on this device"))
+    }
     @Test fun pairingRejectsInsecureOrEmbeddedCredentialOrigins() {
         for (origin in listOf("http://example.com", "https://user:password@example.com", "https://example.com/other", "https://example.com?token=secret")) {
             assertThrows(IllegalArgumentException::class.java) { pairingRequest(origin, "ABC-DEF-GHI", "id", "Phone") }

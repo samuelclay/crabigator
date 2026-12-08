@@ -94,7 +94,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() { super.onStart(); model.start() }
     override fun onStop() { model.stop(); super.onStop() }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); handleIntent(intent) }
-    private fun handleIntent(intent: Intent) { intent.getStringExtra("session_id")?.let(model::open) }
+    private fun handleIntent(intent: Intent) {
+        val data = intent.data
+        if (data?.scheme == "crabigator" && data.host == "pair") {
+            extractPairingTokenFromUrl(data.toString())?.let { token ->
+                model.pair(token, model.credentials.origin)
+                return
+            }
+        }
+        intent.getStringExtra("session_id")?.let(model::open)
+    }
 }
 
 @Composable internal fun App(model: SessionModel, notifications: () -> Unit) {
@@ -227,27 +236,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable private fun Pairing(s: AppState, model: SessionModel) {
-    var demo by rememberSaveable { mutableStateOf(false) }
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    if (demo) { DemoView { demo = false }; return }
-    var code by rememberSaveable { mutableStateOf("") }; var server by rememberSaveable { mutableStateOf(model.credentials.origin) }; var advanced by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(28.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 430.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            // The crab is drawn at twice the wordmark's cell size, as in the brand lockup.
-            Column(Modifier.semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Image(painterResource(R.drawable.ic_crabigator), contentDescription = "Crabigator", modifier = Modifier.size(64.dp))
-                Image(painterResource(R.drawable.ic_wordmark), contentDescription = null, modifier = Modifier.size(width = 293.dp, height = 30.67.dp))
-            }
-            Surface(shape = RoundedCornerShape(16.dp), color = Panel) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("crabigator pair", fontFamily = FontFamily.Monospace, color = Mint, fontSize = 18.sp) } }
-            OutlinedTextField(code, { code = it.uppercase().take(11) }, label = { Text("Pairing code") }, placeholder = { Text("ABC-DEF-GHI") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
-            if (s.error != null) Text(s.error, color = MaterialTheme.colorScheme.error)
-            Button(onClick = { model.pair(code, server) }, enabled = code.isNotBlank() && !s.loading, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text(if (s.loading) "Connecting…" else "Pair") }
-            TextButton(onClick = { demo = true }) { Text("Try a demo") }
-            TextButton(onClick = { uriHandler.openUri("https://drinkcrabigator.com/privacy") }) { Text("Privacy policy") }
-            TextButton(onClick = { advanced = !advanced }) { Text("Server", color = Muted) }
-            if (advanced) OutlinedTextField(server, { server = it }, label = { Text("HTTPS server address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        }
-    }
+    OnboardingView(s, model)
 }
 
 @Composable private fun Board(roster: List<Session>, pullRequests: List<PullRequest>, selectedId: String?, rosterStatus: RosterStatus, model: SessionModel,

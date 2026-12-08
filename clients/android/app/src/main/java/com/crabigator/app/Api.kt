@@ -46,16 +46,69 @@ class Credentials(context: Context) {
         val encrypted = Base64.encodeToString(cipher.iv + cipher.doFinal(token.toByteArray()), Base64.NO_WRAP)
         prefs.edit().putString("origin", origin.trimEnd('/')).putString("token", encrypted).apply()
     }
+    val desktopName: String get() = prefs.getString("desktop_name", "") ?: ""
+    fun saveDesktopName(name: String) = synchronized(lock) {
+        val clean = name.trim()
+        prefs.edit().apply {
+            if (clean.isEmpty()) remove("desktop_name") else putString("desktop_name", clean)
+        }.apply()
+    }
     fun connection(): Pair<String, String> = synchronized(lock) { origin to token }
-    fun clear() { prefs.edit().remove("token").apply() }
+    fun clear() { prefs.edit().remove("token").remove("desktop_name").apply() }
+}
+
+internal data class FormattedPairingInput(val text: String, val extractedFromUrl: Boolean)
+
+private fun formatShortPairingCode(text: String): String? {
+    val clean = text.filter { it.isLetterOrDigit() }.uppercase()
+    return if (clean.length == 9) clean.chunked(3).joinToString("-") else null
+}
+
+internal fun extractPairingTokenFromUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    val hasQueryMarker = "://" in trimmed ||
+        listOf("?setup=", "&setup=", "?code=", "&code=", "?t=", "&t=").any { trimmed.contains(it, ignoreCase = true) }
+    if (!hasQueryMarker) return null
+    val candidate = if ("://" in trimmed) trimmed else "https://example.invalid/" + trimmed.trimStart('/')
+    val query = runCatching { java.net.URI(candidate).rawQuery }.getOrNull().orEmpty()
+    if (query.isEmpty()) return null
+    val params = query.split('&').mapNotNull { part ->
+        val eq = part.indexOf('=')
+        if (eq <= 0) null
+        else {
+            val key = part.substring(0, eq).lowercase(java.util.Locale.US)
+            val value = runCatching { java.net.URLDecoder.decode(part.substring(eq + 1), "UTF-8") }
+                .getOrDefault(part.substring(eq + 1)).trim()
+            key to value
+        }
+    }
+    for (name in listOf("code", "setup", "t")) {
+        val value = params.firstOrNull { it.first == name }?.second?.takeIf { it.isNotEmpty() } ?: continue
+        return if (name == "t") value else formatShortPairingCode(value) ?: value
+    }
+    return null
+}
+
+internal fun formatPairingInput(raw: String): FormattedPairingInput {
+    val trimmed = raw.trim()
+    extractPairingTokenFromUrl(trimmed)?.let { return FormattedPairingInput(it, extractedFromUrl = true) }
+    formatShortPairingCode(trimmed)?.let { return FormattedPairingInput(it, extractedFromUrl = false) }
+    val clean = trimmed.filter { it.isLetterOrDigit() }
+    if (clean.length > 9) return FormattedPairingInput(trimmed, extractedFromUrl = false)
+    return FormattedPairingInput(clean.uppercase(java.util.Locale.US).chunked(3).joinToString("-"), extractedFromUrl = false)
+}
+
+internal fun normalizePairingCode(raw: String): String {
+    val trimmed = raw.trim()
+    extractPairingTokenFromUrl(trimmed)?.let { return it }
+    return formatShortPairingCode(trimmed) ?: trimmed
 }
 
 internal fun pairingRequest(origin: String, code: String, mobileId: String, deviceName: String): Request {
     val uri = java.net.URI(origin)
     require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.rawQuery == null
         && uri.rawFragment == null && uri.path.orEmpty() in listOf("", "/")) { "Use an HTTPS server address." }
-    val normalized = code.trim().filter { it.isLetterOrDigit() }
-        .let { if (it.length == 9) it.uppercase().chunked(3).joinToString("-") else code.trim() }
+    val normalized = normalizePairingCode(code)
     val body = JSONObject().put("pairing_token", normalized).put("mobile_id", mobileId).put("mobile_name", deviceName)
     // Pairing must never send an existing server's bearer token to the new host.
     return Request.Builder().url(origin.trimEnd('/') + "/api/pairing/claim")
@@ -97,6 +150,7 @@ class Api(val credentials: Credentials) {
         val token = result.getString("mobile_token")
         require(token.isNotBlank()) { "The server did not return a pairing credential." }
         credentials.saveConnection(origin.trim(), token)
+        credentials.saveDesktopName(result.text("desktop_name"))
     }
     /** The server saves the transcript to the account's history before it answers. */
     suspend fun transcribe(file: java.io.File, sessionId: String, title: String, seconds: Double): String = execute(request("/api/transcribe").post(
