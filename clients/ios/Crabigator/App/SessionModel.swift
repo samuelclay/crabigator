@@ -173,21 +173,25 @@ import OSLog
             revision = snap["prompt_revision"] as? Int; connected = snap.bool("desktop_connected"); desktopStatusKnown = true
         } catch { /* Screen streaming still works with servers without the mobile snapshot route. */ }
     }
-    func send(_ action: TerminalAction, guarded: Bool = false, expectedRevision: Int? = nil, onSent: @escaping () -> Void = {}) {
-        guard let id = selected?.id, connected, !sending else { return }
-        if guarded && (expectedRevision == nil || expectedRevision != revision) { error = "This question changed. Please review it again."; Task { await refreshPrompt() }; return }
+    @discardableResult
+    func send(_ action: TerminalAction, guarded: Bool = false, expectedRevision: Int? = nil, completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
+        guard let id = selected?.id, connected, !sending else { return false }
+        if guarded && (expectedRevision == nil || expectedRevision != revision) { error = "This question changed. Please review it again."; Task { await refreshPrompt() }; return false }
         snapshotRequest += 1
         let epoch = generation; sending = true; error = nil
         Task {
             defer { if epoch == generation { sending = false } }
             do {
                 try await api.action(id, action, revision: guarded ? expectedRevision : nil)
+                completion(true)
                 if guarded { await Notifications.shared.reconcile(id: id) }
-                if epoch == generation { onSent(); await refreshPrompt() }
+                if epoch == generation { await refreshPrompt() }
             } catch {
+                completion(false)
                 if epoch == generation { self.error = error.localizedDescription; if (error as? APIError)?.status == 409 { await refreshPrompt() } }
             }
         }
+        return true
     }
 }
 
@@ -238,7 +242,13 @@ import OSLog
     private var restoreSelection = true
     /// A session a notification opened, selected once the roster has loaded.
     private var pendingOpen: String?
-    var drafts: [String: String] = [:]
+    private var drafts: [String: SessionDraft] = [:]
+    func draft(for sessionID: String) -> SessionDraft {
+        if let existing = drafts[sessionID] { return existing }
+        let draft = SessionDraft()
+        drafts[sessionID] = draft
+        return draft
+    }
     var origin: String { api.credentials.connection().origin }
     func start() {
         #if DEBUG

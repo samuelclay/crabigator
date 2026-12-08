@@ -1,10 +1,14 @@
 import SwiftUI
 
+final class SessionDraft: ObservableObject {
+    @Published var text = ""
+}
+
 struct SessionComposer: View {
     @ObservedObject var stream: SessionStream
     @ObservedObject var model: SessionModel
     var sessionID: String, active: Bool
-    @State private var draft = ""
+    @ObservedObject private var draft: SessionDraft
     @State private var keys = false
     @StateObject private var voice = VoiceRecorder()
     @State private var focused = false
@@ -15,7 +19,14 @@ struct SessionComposer: View {
     private var controlTransition: AnyTransition { reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)).combined(with: .move(edge: .trailing)) }
     private var contentTransition: AnyTransition { reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)) }
     var enabled: Bool { active && stream.connected && !stream.sending && !voice.processing }
-    var blank: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    init(stream: SessionStream, model: SessionModel, sessionID: String, active: Bool) {
+        self.stream = stream
+        self.model = model
+        self.sessionID = sessionID
+        self.active = active
+        self.draft = model.draft(for: sessionID)
+    }
+    var blank: Bool { draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var suggestion: String {
         guard active else { return "" }
         return (stream.suggestion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,12 +75,12 @@ struct SessionComposer: View {
                         MessageField(
                             placeholder: suggestion.isEmpty ? "Message" : suggestion,
                             accessibilityName: "Message",
-                            text: $draft,
+                            text: $draft.text,
                             focused: $focused,
                             allowEmptyReturn: !suggestion.isEmpty,
                             onTab: {
                                 guard blank, !suggestion.isEmpty else { return false }
-                                draft = suggestion
+                                draft.text = suggestion
                                 return true
                             }
                         ) { if enabled && hasSendable { send() } }
@@ -94,8 +105,7 @@ struct SessionComposer: View {
             .animation(composerAnimation, value: voice.processing)
             .animation(composerAnimation, value: voice.error)
             .animation(composerAnimation, value: hasSendable)
-            .onAppear { draft = model.drafts[sessionID] ?? ""; voice.timedOut = { finish(send: false) } }
-            .onChange(of: draft) { _, value in model.drafts[sessionID] = value }
+            .onAppear { voice.timedOut = { finish(send: false) } }
             .onChange(of: active) { _, value in if !value { voice.leave(); focused = false; keys = false } }
             .onChange(of: model.navigation.conductor) { _, value in if value { voice.leave(); focused = false; keys = false } }
             // Leaving the app ends the recording, so transcribe what was said instead of dropping it.
@@ -106,25 +116,24 @@ struct SessionComposer: View {
         voice.finish(sessionID: sessionID, title: stream.selected?.title ?? "") { deliver($0, send: immediately) }
     }
     /// The transcript always lands in this session's draft, even after the user has moved on.
-    /// It reads the model's draft because this view may be gone by the time the transcript arrives.
     func deliver(_ text: String, send immediately: Bool) {
-        draft = [(model.drafts[sessionID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines), text].filter { !$0.isEmpty }.joined(separator: "\n")
-        model.drafts[sessionID] = draft
+        draft.text = [draft.text.trimmingCharacters(in: .whitespacesAndNewlines), text].filter { !$0.isEmpty }.joined(separator: "\n")
         guard !voice.quiet, model.selectionID == sessionID else { return }
         if immediately { send() } else { focused = true }
     }
     func send() {
         guard active, model.selectionID == sessionID else { return }
         let sentSuggestion = blank && !suggestion.isEmpty
-        let text = sentSuggestion ? suggestion : draft
+        let text = sentSuggestion ? suggestion : draft.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        stream.send(TerminalAction(route: "answer", body: ["text": text])) {
-            if sentSuggestion {
+        let accepted = stream.send(TerminalAction(route: "answer", body: ["text": text])) { success in
+            if success && sentSuggestion && stream.selected?.id == sessionID {
                 if stream.suggestion == text { stream.suggestion = nil }
-            } else if draft == text {
-                draft = ""
+            } else if !success && !sentSuggestion && draft.text.isEmpty {
+                draft.text = text
             }
         }
+        if accepted && !sentSuggestion { draft.text = "" }
     }
 }
 /// Real microphone energy, with enough height and contrast to read at a glance.
