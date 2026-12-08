@@ -96,14 +96,15 @@ struct ModuleContentHeight: PreferenceKey {
 /// A compact footer. Only the opened sections consume more than a single row.
 struct SessionModules: View {
     var session: Session, data: SessionModuleData, prefs: Preferences, prs: [PullRequest]
+    // Measuring the drawer itself feeds the Flow column's width back into layout during a resize.
+    var availableWidth: CGFloat
     var revealed = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Set<String> = []
-    @State private var width: CGFloat = 0
     private let line = Color.white.opacity(0.07)
     /// The session's flow scene sits at the right of the modules, as in the terminal.
     private var flow: JSON? { prefs.visible("flow") ? data.flow : nil }
-    private var flowWidth: CGFloat { min(220, width * 0.20) }
+    private var flowWidth: CGFloat { min(220, availableWidth * 0.20) }
     var body: some View {
         HStack(spacing: 0) {
         ScrollView {
@@ -146,7 +147,6 @@ struct SessionModules: View {
                 .overlay(alignment: .leading) { Rectangle().fill(line).frame(width: 0.5) }
         }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(Crab.panel).accessibilityIdentifier("Session modules")
     }
     private var recap: some View {

@@ -64,7 +64,8 @@ struct SessionDetail: View {
                                 }
                             }.frame(height: terminalHeight(area.size.height)).frame(maxWidth: .infinity).background(Color(uiColor: TerminalText.rgb(0x0B0F14)))
                             if model.preferences.terminalHeight > 0 { Spacer(minLength: 0) }
-                            SessionModules(session: session, data: modules, prefs: model.preferences, prs: prs, revealed: showsWidgets)
+                            SessionModules(session: session, data: modules, prefs: model.preferences, prs: prs,
+                                           availableWidth: area.size.width, revealed: showsWidgets)
                                 .id(session.id).frame(height: expandedDrawerHeight(area.size.height))
                                 .frame(height: drawerHeight(area.size.height), alignment: .bottom)
                                 .clipped().allowsHitTesting(showsWidgets).accessibilityHidden(!showsWidgets)
