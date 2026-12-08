@@ -42,3 +42,11 @@ pub mod sailboat;
 pub mod tesla;
 pub mod vinyl;
 pub mod volcano;
+
+// Batch 4
+pub mod aquarium;
+pub mod clockwork;
+pub mod hourglass;
+pub mod invaders;
+pub mod metro;
+pub mod waterfall;
