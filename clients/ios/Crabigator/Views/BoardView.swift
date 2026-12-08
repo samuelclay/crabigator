@@ -6,10 +6,9 @@ struct BoardView: View {
     @Binding var listMode: Bool
     @Binding var expanded: Bool
     var wide: Bool
+    @Binding var searching: Bool
     var select: (Session, [Session]) -> Void
-    @State private var searching = false
     @State private var query = ""
-    @State private var account = false
     @State private var viewPanel = false
     @State private var visitedList = false
     @State private var visitedBoard = false
@@ -32,12 +31,17 @@ struct BoardView: View {
     var body: some View {
         GeometryReader { geometry in
             let controlWidth = controlRegionWidth(in: geometry)
-            let avoidsFold = controlWidth < geometry.size.width
             let tabletop = hasHorizontalFold(in: geometry)
             // Full width, the filters sit either side of the floating toolbar, on its row.
-            let sharedRow = floatingToolbar && !tabletop && !avoidsFold
+            #if targetEnvironment(macCatalyst)
+            let sharedRow = false
+            #else
+            let sharedRow = floatingToolbar && !tabletop && controlWidth == geometry.size.width
+            #endif
             VStack(spacing: 0) {
+                #if !targetEnvironment(macCatalyst)
                 Color.clear.frame(height: tabletop || sharedRow ? 0 : 60).animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
+                #endif
                 if searching && !sharedRow { searchField(width: controlWidth) }
                 BoardFilterBar(model: model, list: !toplineMode && listMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
                     .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
@@ -91,6 +95,13 @@ struct BoardView: View {
                     }.environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
                 }
             }.background(Crab.ink)
+                .onChange(of: searching) { _, showing in
+                    if !showing { query = ""; searchFocused = false }
+                }
+                #if DEBUG
+                .task { if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"] == "view" { try? await Task.sleep(for: .seconds(1)); viewPanel = true } }
+                #endif
+                #if !targetEnvironment(macCatalyst)
                 .overlay(alignment: tabletop ? .bottom : .top) {
                     header(mark: controlWidth >= 264 || !canExpand).frame(maxWidth: floatingToolbar ? toolbarWidth : .infinity)
                         .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded {})
@@ -102,6 +113,7 @@ struct BoardView: View {
                         .background { if tabletop && !floatingToolbar { Crab.ink } }
                         .padding(.bottom, tabletop ? 76 : 0)
                 }
+                #endif
                 .overlay(alignment: .bottom) {
                     footer.frame(width: controlWidth)
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -132,6 +144,7 @@ struct BoardView: View {
             TextField("Search", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
+                .onAppear { searchFocused = true }
                 .onKeyPress(.escape) {
                     query = ""; searching = false; searchFocused = false
                     return .handled
@@ -149,30 +162,8 @@ struct BoardView: View {
         HStack(spacing: 4) {
             if mark { Image("Crabigator").resizable().scaledToFit().frame(width: 28, height: 28).padding(8).accessibilityLabel("Crabigator") }
             Spacer(minLength: 0)
-            if canExpand {
-                IconButton(icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: expanded ? "Return to session" : "Expand List / PR board") { withAnimation(.easeInOut(duration: 0.36)) { expanded.toggle() } }
-            }
-            AddButton(model: model)
-            IconButton(icon: "magnifyingglass", label: "Search", selected: searching) {
-                withAnimation {
-                    searching.toggle()
-                    if searching { searchFocused = true } else { query = ""; searchFocused = false }
-                }
-            }.keyboardShortcut("f", modifiers: .command)
-            IconButton(icon: "person", label: "Account", selected: account) { account = true }
-                .popover(isPresented: $account, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { AccountScreen(model: model).panelPresentation(tall: true) }
+            BoardToolbarActions(model: model, expanded: $expanded, searching: $searching, canExpand: canExpand)
         }.padding(.horizontal, 8).padding(.vertical, floatingToolbar ? 2 : 6)
-            #if targetEnvironment(macCatalyst)
-            .background {
-                Button("") { Task { await model.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
-            }
-            #endif
-            #if DEBUG
-            // Opens a panel at launch, so a screenshot needs no taps.
-            .task { let open = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"]; try? await Task.sleep(for: .seconds(1)); if open == "account" { account = true } else if open == "view" { viewPanel = true } }
-            #endif
     }
     var footer: some View { BrowserModeControl(model: model, wide: wide) }
     func sections(_ list: Bool, includeAge: Bool = true, includeProject: Bool = true, now: Int = Int(Date().timeIntervalSince1970)) -> [RosterSection] {
@@ -904,5 +895,36 @@ private struct ToplinePRLine: View {
         if pr.review == "CHANGES_REQUESTED" { return ("✗", Crab.red) }
         if pr.reviewDismissed { return ("⊘", Crab.orange) }
         return ("◌", Crab.muted)
+    }
+}
+
+struct BoardToolbarActions: View {
+    @ObservedObject var model: SessionModel
+    @Binding var expanded: Bool
+    @Binding var searching: Bool
+    var canExpand: Bool
+    @State private var account = false
+    var body: some View {
+        HStack(spacing: 4) {
+            if canExpand {
+                IconButton(icon: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: expanded ? "Return to session" : "Expand List / PR board") { withAnimation(.easeInOut(duration: 0.36)) { expanded.toggle() } }
+            }
+            AddButton(model: model)
+            IconButton(icon: "magnifyingglass", label: "Search", selected: searching) {
+                withAnimation { searching.toggle() }
+            }.keyboardShortcut("f", modifiers: .command)
+            IconButton(icon: "person", label: "Account", selected: account) { account = true }
+                .popover(isPresented: $account, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { AccountScreen(model: model).panelPresentation(tall: true) }
+        }
+        #if targetEnvironment(macCatalyst)
+        .background {
+            Button("") { Task { await model.refresh() } }
+                .keyboardShortcut("r", modifiers: .command)
+                .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        #endif
+        #if DEBUG
+        .task { if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"] == "account" { try? await Task.sleep(for: .seconds(1)); account = true } }
+        #endif
     }
 }

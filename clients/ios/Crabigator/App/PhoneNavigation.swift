@@ -5,6 +5,7 @@ struct PhoneNavigation: UIViewControllerRepresentable {
     @ObservedObject var model: SessionModel
     @Binding var listMode: Bool
     @Binding var expanded: Bool
+    @Binding var searching: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
     func makeUIViewController(context: Context) -> UINavigationController {
@@ -33,7 +34,7 @@ struct PhoneNavigation: UIViewControllerRepresentable {
         navigation.view.accessibilityElementsHidden = model.navigation.conductor
     }
     private var boardView: AnyView {
-        AnyView(BoardView(model: model, listMode: $listMode, expanded: $expanded, wide: false) { session, order in
+        AnyView(BoardView(model: model, listMode: $listMode, expanded: $expanded, wide: false, searching: $searching) { session, order in
             model.select(session, order: order)
         }.foregroundStyle(Color(uiColor: TerminalText.rgb(0xE9EEF4))).tint(Crab.orange))
     }

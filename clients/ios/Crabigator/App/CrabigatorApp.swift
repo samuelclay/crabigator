@@ -127,11 +127,29 @@ struct RootView: View {
     @State private var pageOffset: CGFloat = 0
     @State private var outgoingOffset: CGFloat = 0
     @State private var navigation = 0
+    @State private var searching = false
     init(model: SessionModel, conductor: ConductorModel? = nil) {
         self.model = model
         _conductor = StateObject(wrappedValue: conductor ?? ConductorModel())
     }
     var body: some View {
+        mainContent
+            #if targetEnvironment(macCatalyst)
+            .background {
+                MacWindowToolbar {
+                    HStack(spacing: 0) {
+                        if model.paired && !model.navigation.conductor {
+                            BoardToolbarActions(model: model, expanded: $model.navigation.expanded, searching: $searching,
+                                               canExpand: horizontalSizeClass == .regular && model.selectionID != nil)
+                        }
+                    }
+                    // Catalyst sizes the native toolbar item before the saved session finishes loading.
+                    .frame(width: 4 * 44 + 3 * 4, alignment: .trailing)
+                }
+            }
+            #endif
+    }
+    private var mainContent: some View {
         VStack(spacing: 0) {
             if let error = model.error { HStack { Text(error).font(.caption); Spacer(); Button("Dismiss") { model.error = nil } }.padding(10).background(Crab.red.opacity(0.25)) }
             if !model.paired {
@@ -140,7 +158,7 @@ struct RootView: View {
                 GeometryReader { geometry in
                     let columns = columns(in: geometry)
                     if horizontalSizeClass != .regular {
-                        PhoneNavigation(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded)
+                        PhoneNavigation(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, searching: $searching)
                     } else {
                         ZStack(alignment: model.preferences.sidebarRight ? .trailing : .leading) {
                             HStack(spacing: 0) {
@@ -148,7 +166,7 @@ struct RootView: View {
                                 detail(wide: true, width: columns.detail).frame(maxWidth: .infinity)
                                 if model.preferences.sidebarRight { Spacer().frame(width: columns.sidebar + columns.gap) }
                             }
-                            BoardView(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, wide: true) { session, order in select(session, order: order, width: columns.detail) }
+                            BoardView(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, wide: true, searching: $searching) { session, order in select(session, order: order, width: columns.detail) }
                                 .frame(width: model.navigation.expanded ? geometry.size.width : columns.sidebar)
                                 .animation(.easeInOut(duration: 0.36), value: model.navigation.expanded)
                         }.clipped()
@@ -224,3 +242,58 @@ struct SessionColumns {
         detail = max(0, width - sidebar - gap)
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// Keeps the traffic lights, app mark and board controls in the window's native drag region.
+private struct MacWindowToolbar<Controls: View>: UIViewControllerRepresentable {
+    @ViewBuilder var controls: Controls
+    private var configuration: some UIContentConfiguration {
+        UIHostingConfiguration { controls.fixedSize().tint(Crab.orange) }.margins(.all, 0)
+    }
+    func makeUIViewController(context: Context) -> Controller { Controller(configuration.makeContentView()) }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.controlsView.configuration = configuration }
+
+    final class Controller: UIViewController, NSToolbarDelegate {
+        let controlsView: UIView & UIContentView
+        private let toolbar = NSToolbar(identifier: "CrabigatorBoard")
+        private let logoID = NSToolbarItem.Identifier("CrabigatorLogo")
+        private let controlsID = NSToolbarItem.Identifier("BoardControls")
+
+        init(_ controlsView: UIView & UIContentView) {
+            self.controlsView = controlsView
+            super.init(nibName: nil, bundle: nil)
+            toolbar.displayMode = .iconOnly
+            toolbar.delegate = self
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            guard let titlebar = view.window?.windowScene?.titlebar else { return }
+            titlebar.titleVisibility = .hidden
+            titlebar.toolbarStyle = .unified
+            titlebar.toolbar = toolbar
+        }
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            [logoID, .flexibleSpace, controlsID]
+        }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            toolbarDefaultItemIdentifiers(toolbar)
+        }
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            if id == logoID {
+                let item = NSToolbarItem(itemIdentifier: id)
+                item.label = "Crabigator"
+                item.image = UIImage(named: "Crabigator")?.withRenderingMode(.alwaysOriginal)
+                item.isBordered = false
+                return item
+            }
+            guard id == controlsID else { return nil }
+            let item = NSUIViewToolbarItem(itemIdentifier: id, uiView: controlsView)
+            item.isBordered = false
+            return item
+        }
+    }
+}
+#endif
