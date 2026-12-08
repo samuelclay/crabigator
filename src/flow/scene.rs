@@ -86,7 +86,7 @@ pub fn scenes() -> &'static [SceneDef] {
     &SCENES
 }
 
-static SCENES: [SceneDef; 15] = [
+static SCENES: [SceneDef; 21] = [
     super::scenes::fire::DEF,
     super::scenes::warp::DEF,
     super::scenes::avalon::DEF,
@@ -102,6 +102,13 @@ static SCENES: [SceneDef; 15] = [
     super::scenes::doom::DEF,
     super::scenes::doom::DOOM3D,
     super::scenes::roadster::DEF,
+    // Original Crabigator scenes — Batch 1
+    super::scenes::lighthouse::DEF,
+    super::scenes::aurora::DEF,
+    super::scenes::submarine::DEF,
+    super::scenes::lab::DEF,
+    super::scenes::tetris::DEF,
+    super::scenes::rain::DEF,
 ];
 
 /// A scene by name.
@@ -142,6 +149,123 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_scenes_honor_accents_night_tints_idle_and_sizes() {
+        use super::super::agents::{AgentDial, AgentState};
+        use super::super::cells::DEFAULT_COLOR;
+
+        let names = ["lighthouse", "aurora", "submarine", "lab", "tetris", "rain"];
+        for name in names {
+            let def = scene_def(name).expect(name);
+            assert!(
+                def.figure,
+                "{name} should use curated per-scene accent washes"
+            );
+
+            // Strength 0 blanks cleanly.
+            let mut blank = (def.make)(7.0);
+            blank.ensure(15, 4);
+            blank.dials().strength = 0.0;
+            blank.step();
+            assert!(
+                blank
+                    .grid()
+                    .words
+                    .chunks_exact(3)
+                    .all(|c| c[0] == 0x20 && c[1] == DEFAULT_COLOR && c[2] == DEFAULT_COLOR),
+                "{name} should blank at strength 0"
+            );
+
+            // Visible curated accent wash across sidebar sizes; Blue tint bypasses accent hue.
+            for (cols, rows) in [(15, 4), (24, 8), (40, 12)] {
+                let run = |accent: Option<f64>, night: bool, tint: Tint, strength: f64| {
+                    let mut s = (def.make)(13.0);
+                    s.ensure(cols, rows);
+                    *s.dials() = Dials {
+                        strength,
+                        night,
+                        tint,
+                        accent,
+                        ..Dials::default()
+                    };
+                    for _ in 0..90 {
+                        s.step();
+                    }
+                    s.grid().words.clone()
+                };
+                let natural = run(None, false, Tint::Normal, 6.0);
+                let violet = run(Some(305.0), false, Tint::Normal, 6.0);
+                let gold = run(Some(85.0), false, Tint::Normal, 6.0);
+                assert_ne!(
+                    natural, violet,
+                    "{name} {cols}x{rows}: accent should recolor"
+                );
+                assert_ne!(
+                    violet, gold,
+                    "{name} {cols}x{rows}: distinct hues should differ"
+                );
+
+                let blue_nat = run(None, false, Tint::Blue, 6.0);
+                let blue_violet = run(Some(305.0), false, Tint::Blue, 6.0);
+                assert_eq!(
+                    blue_nat, blue_violet,
+                    "{name} {cols}x{rows}: Blue tint suppresses accent"
+                );
+
+                let night = run(None, true, Tint::Normal, 6.0);
+                assert_ne!(
+                    natural, night,
+                    "{name} {cols}x{rows}: night should transform frame"
+                );
+
+                let idle = run(None, false, Tint::Normal, 1.0);
+                let peak = run(None, false, Tint::Normal, 10.0);
+                assert_ne!(
+                    idle, peak,
+                    "{name} {cols}x{rows}: peak should differ from idle"
+                );
+            }
+
+            // Tiny dashboard size, wide band, tall spine + companion lifecycle + Smoke + waiting.
+            for (cols, rows) in [(6, 3), (15, 4), (120, 5), (22, 50)] {
+                let mut s = (def.make)(42.0);
+                s.ensure(cols, rows);
+                s.dials().strength = 8.0;
+                s.dials().accent = Some(195.0);
+                s.dials().agents = (0..4)
+                    .map(|i| AgentDial {
+                        id: format!("a-{i}"),
+                        state: match i {
+                            1 => AgentState::Idle,
+                            2 => AgentState::Waiting,
+                            _ => AgentState::Working,
+                        },
+                        ok: i != 3,
+                        task: String::new(),
+                        kind: "worker".into(),
+                        ms: 1000.0,
+                    })
+                    .collect();
+                for _ in 0..45 {
+                    s.step();
+                }
+                s.dials().tint = Tint::Smoke;
+                s.dials().agents[3].state = AgentState::Done;
+                for _ in 0..20 {
+                    s.step();
+                }
+                let _ = s.grid();
+                s.dials().tint = Tint::Normal;
+                s.dials().waiting = true;
+                s.dials().strength = 2.0;
+                for _ in 0..20 {
+                    s.step();
+                }
+                assert_eq!(s.grid().words.len(), cols * rows * 3);
             }
         }
     }

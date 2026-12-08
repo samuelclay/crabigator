@@ -15,3 +15,13 @@ pub mod earthrise;
 pub mod train;
 
 pub mod roadster;
+
+// Original Crabigator Flow scenes (not from upstream robdmac/flow).
+pub mod common;
+
+pub mod aurora;
+pub mod lab;
+pub mod lighthouse;
+pub mod rain;
+pub mod submarine;
+pub mod tetris;

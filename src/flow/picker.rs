@@ -155,11 +155,18 @@ impl Picker {
         ]);
         let visible = height.saturating_sub(1).max(1);
         let top = self.row.saturating_sub(visible - 1);
+        let compact = labels.iter().any(|l| l.chars().count() + 2 > width);
         let mut rows: Vec<String> = (0..visible)
             .map(|i| {
                 let index = top + i;
                 labels.get(index).map_or(String::new(), |label| {
-                    format!("{}{}", if index == self.row { "› " } else { "  " }, label)
+                    let cursor = match (index == self.row, compact) {
+                        (true, true) => "›",
+                        (false, true) => " ",
+                        (true, false) => "› ",
+                        (false, false) => "  ",
+                    };
+                    format!("{cursor}{label}")
                 })
             })
             .collect();
