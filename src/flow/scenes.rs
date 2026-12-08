@@ -34,3 +34,11 @@ pub mod koi;
 pub mod orrery;
 pub mod pinball;
 pub mod storm;
+
+// Batch 3
+pub mod breakout;
+pub mod espresso;
+pub mod sailboat;
+pub mod tesla;
+pub mod vinyl;
+pub mod volcano;
