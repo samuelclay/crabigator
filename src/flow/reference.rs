@@ -80,6 +80,7 @@ pub fn check(json: &str, max_mismatch: f64) {
             dials.tint = tint;
             dials.night = night;
             dials.coverage_boost = coverage;
+            dials.still_at_rest = false;
             scene.ensure(case.columns, case.rows);
             scene.step();
             if !case.snaps.contains(&n) {

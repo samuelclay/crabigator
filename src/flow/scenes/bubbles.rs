@@ -195,6 +195,8 @@ pub struct Bubbles {
     /// Night, eased; -1 until the first step, which starts it as asked.
     k_night: f64,
     k_wait: f64,
+    /// Surface fizz/swell scale: 1 active, eases to 0 as an idle glass drains flat.
+    fizz_k: f64,
 
     bubbles: Vec<Bubble>,
     streams: Vec<Stream>,
@@ -222,6 +224,7 @@ impl Bubbles {
             k_cold: 0.0,
             k_night: -1.0,
             k_wait: 0.0,
+            fizz_k: 1.0,
             bubbles: Vec::new(),
             streams: Vec::new(),
             drops: Vec::new(),
@@ -314,57 +317,61 @@ impl Bubbles {
         let rise = self.rise();
         self.t += 1.0;
         let t = self.t;
+        let at_rest = self.dials.at_rest();
 
-        // Streams: as many as the level and the subagents ask for, opened and
-        // closed one at a time so a change of level fades in.
-        let tall = if h > w { 1.8 } else { 1.0 };
-        let want =
-            round(w / 100.0 * tall * self.at(&STREAMS) * (1.0 + self.dials.coverage_boost / 30.0))
-                .max(if s < 1.5 { 2.0 } else { 3.0 });
-        let turn = i32_of(t) & 3 == 0;
-        if (self.streams.len() as f64) < want && turn {
-            let st = self.new_stream();
-            self.streams.push(st);
-        }
-        if (self.streams.len() as f64) > want && turn {
-            self.streams.pop();
-        }
-        let rate = self.at(&RATE);
-        for i in 0..self.streams.len() {
-            self.streams[i].life -= 1.0;
-            if self.streams[i].life <= 0.0 {
+        if !at_rest {
+            // Streams: as many as the level and the subagents ask for, opened and
+            // closed one at a time so a change of level fades in.
+            let tall = if h > w { 1.8 } else { 1.0 };
+            let want = round(
+                w / 100.0 * tall * self.at(&STREAMS) * (1.0 + self.dials.coverage_boost / 30.0),
+            )
+            .max(if s < 1.5 { 2.0 } else { 3.0 });
+            let turn = i32_of(t) & 3 == 0;
+            if (self.streams.len() as f64) < want && turn {
                 let st = self.new_stream();
-                self.streams[i] = st;
-                continue;
+                self.streams.push(st);
             }
-            self.streams[i].wait -= 1.0;
-            if self.streams[i].wait <= 0.0 && self.rng.f() < rate * self.streams[i].rate {
-                // The next one waits until this one's clear (at the size it will
-                // swell to), so a stream is a string of bubbles, not a solid column.
-                let x = self.streams[i].x + (self.rng.f() - 0.5) * 1.2;
-                if let Some(b) = self.emit(x, h + 1.0, false) {
-                    self.streams[i].wait = (b.r0 * (1.6 + s * 0.06) * 2.0 + 1.5) / b.vy;
+            if (self.streams.len() as f64) > want && turn {
+                self.streams.pop();
+            }
+            let rate = self.at(&RATE);
+            for i in 0..self.streams.len() {
+                self.streams[i].life -= 1.0;
+                if self.streams[i].life <= 0.0 {
+                    let st = self.new_stream();
+                    self.streams[i] = st;
+                    continue;
+                }
+                self.streams[i].wait -= 1.0;
+                if self.streams[i].wait <= 0.0 && self.rng.f() < rate * self.streams[i].rate {
+                    // The next one waits until this one's clear (at the size it will
+                    // swell to), so a stream is a string of bubbles, not a solid column.
+                    let x = self.streams[i].x + (self.rng.f() - 0.5) * 1.2;
+                    if let Some(b) = self.emit(x, h + 1.0, false) {
+                        self.streams[i].wait = (b.r0 * (1.6 + s * 0.06) * 2.0 + 1.5) / b.vy;
+                    }
                 }
             }
-        }
-        // From 5 up, fizz rises from everywhere along the bottom, thickening fast
-        // from 7; from 7 a boil throws up fat bubbles too.
-        let mut n = w / 100.0 * ((s - 4.5).max(0.0) * 0.35 + (s - 7.0).max(0.0) * 0.5);
-        while n > 0.0 {
-            if self.rng.f() < n {
-                let x = self.rng.f() * w;
-                self.emit(x, h + 1.0, true);
-            }
-            n -= 1.0;
-        }
-        if s > 7.0 {
-            let mut n = w / 100.0 * (s - 7.0) * 0.8;
+            // From 5 up, fizz rises from everywhere along the bottom, thickening fast
+            // from 7; from 7 a boil throws up fat bubbles too.
+            let mut n = w / 100.0 * ((s - 4.5).max(0.0) * 0.35 + (s - 7.0).max(0.0) * 0.5);
             while n > 0.0 {
                 if self.rng.f() < n {
                     let x = self.rng.f() * w;
-                    self.emit(x, h + 2.0, false);
+                    self.emit(x, h + 1.0, true);
                 }
                 n -= 1.0;
+            }
+            if s > 7.0 {
+                let mut n = w / 100.0 * (s - 7.0) * 0.8;
+                while n > 0.0 {
+                    if self.rng.f() < n {
+                        let x = self.rng.f() * w;
+                        self.emit(x, h + 2.0, false);
+                    }
+                    n -= 1.0;
+                }
             }
         }
 
@@ -409,7 +416,7 @@ impl Bubbles {
 
         // Smoke: sediment billows up off the bottom in a few puffs (each moving
         // on every ~6 s) and hangs low, swirling, settling.
-        if self.k_murk > 0.05 {
+        if !at_rest && self.k_murk > 0.05 {
             let puffs = round(w / 70.0).max(1.0);
             let mut k = w / 100.0 * 1.6 * self.k_murk;
             while k > 0.0 {
@@ -439,6 +446,18 @@ impl Bubbles {
             p.life -= fade;
             p.life > 0.0 && p.y > SURFACE + 1.0
         });
+        if self.dials.still_at_rest {
+            let want_fizz = if !at_rest {
+                1.0
+            } else if self.bubbles.is_empty() {
+                0.0
+            } else {
+                0.35
+            };
+            self.fizz_k = clamp01(self.fizz_k + clamp(want_fizz - self.fizz_k, -0.04, 0.06));
+        } else {
+            self.fizz_k = 1.0;
+        }
     }
 
     /// A bubble bursts at the surface: a ripple, and a splash for the bigger ones.
@@ -477,8 +496,12 @@ impl Bubbles {
     /// The surface's height at dot x: a slow swell plus every ripple's ring.
     fn surface_at(&self, x: f64) -> f64 {
         let t = self.t;
-        let mut y =
-            SURFACE + (x * 0.11 + t * 0.07).sin() * (x * 0.037 - t * 0.03).sin() * self.s * 0.06;
+        let mut y = SURFACE
+            + (x * 0.11 + t * 0.07).sin()
+                * (x * 0.037 - t * 0.03).sin()
+                * self.s
+                * 0.06
+                * self.fizz_k;
         for rp in &self.ripples {
             let d = (x - rp.x).abs();
             let front = rp.age * 0.7;
@@ -522,6 +545,7 @@ impl Scene for Bubbles {
             // Off is off: the glass empties at once. Back on, it fizzes up from
             // the bottom as the level eases in.
             self.s = 0.0;
+            self.fizz_k = if self.dials.still_at_rest { 0.0 } else { 1.0 };
             self.bubbles.clear();
             self.drops.clear();
             self.silt.clear();
@@ -544,8 +568,14 @@ impl Scene for Bubbles {
         self.k_wait = ease_wait(self.k_wait, self.dials.waiting);
         self.k_night = ease_night(self.k_night, self.dials.night);
         if self.fresh {
-            // Begin mid-fizz, not with an empty glass: run the column full once.
+            // Begin mid-fizz when active, or calm and flat when opening at rest.
             self.fresh = false;
+            if self.dials.at_rest() {
+                self.fizz_k = 0.0;
+                self.t += 1.0;
+                return;
+            }
+            self.fizz_k = 1.0;
             let n = (h / self.rise().max(0.1)).ceil().min(600.0);
             for _ in 0..n as usize {
                 self.advance();
@@ -569,13 +599,14 @@ impl Scene for Bubbles {
         let t = self.t;
         let s = self.s;
 
+        let fk = self.fizz_k;
         // The surface: a faint dotted line, brighter where it's been disturbed.
         let creep = i64::from(i32_of(t) >> 3);
         for x in 0..w {
             let y = self.surface_at(x as f64 + 0.5);
             let lift = (y - SURFACE).abs();
-            // Two dots in three when still (the gaps creep along), solid where it heaves.
-            if lift < 0.35 && (x as i64 + creep) % 3 == 0 {
+            // Two dots in three when active (gaps creep along); solid flat line when still.
+            if fk > 0.0 && lift < 0.35 && (x as i64 + creep) % 3 == 0 {
                 continue;
             }
             self.dots.dot(
@@ -587,23 +618,26 @@ impl Scene for Bubbles {
         }
         // The head: foam fizzing along the surface, densest at the top and
         // thinning out below, a few dots frothing above; thicker as it gets busier.
-        let head = 1.5 + s * 0.35;
-        let fizz = f64::from(i32_of(t) >> 2);
-        let seed_n = f64::from(self.seed_n);
-        for x in 0..w {
-            let x = x as f64;
-            let y0 = self.surface_at(x + 0.5);
-            if hash1(x * 7919.0 + fizz * 104_729.0 + seed_n) < 0.3 {
-                self.dots.dot(x, y0 - 0.5, 0.6, LIT_SURFACE);
-            }
-            let mut d = 0.0;
-            while d < head {
-                let p = 0.85 * (1.0 - d / head).powf(1.3) + 0.08;
-                if hash1(x * 7919.0 + (d + 1.0) * 15_485_863.0 + fizz * 104_729.0 + seed_n) < p {
-                    self.dots
-                        .dot(x, y0 + 0.5 + d, 0.82 - (d / head) * 0.3, LIT_SURFACE);
+        if fk > 0.0 {
+            let head = (1.5 + s * 0.35) * fk;
+            let fizz = f64::from(i32_of(t) >> 2);
+            let seed_n = f64::from(self.seed_n);
+            for x in 0..w {
+                let x = x as f64;
+                let y0 = self.surface_at(x + 0.5);
+                if hash1(x * 7919.0 + fizz * 104_729.0 + seed_n) < 0.3 * fk {
+                    self.dots.dot(x, y0 - 0.5, 0.6, LIT_SURFACE);
                 }
-                d += 1.0;
+                let mut d = 0.0;
+                while d < head {
+                    let p = (0.85 * (1.0 - d / head).powf(1.3) + 0.08) * fk;
+                    if hash1(x * 7919.0 + (d + 1.0) * 15_485_863.0 + fizz * 104_729.0 + seed_n) < p
+                    {
+                        self.dots
+                            .dot(x, y0 + 0.5 + d, 0.82 - (d / head) * 0.3, LIT_SURFACE);
+                    }
+                    d += 1.0;
+                }
             }
         }
         for d in &self.drops {
@@ -682,7 +716,7 @@ impl Scene for Bubbles {
         for i in 0..n {
             let row = i / self.columns;
             let col = (i - row * self.columns) as f64;
-            let swell = (col * 0.11 + t * 0.03).sin() * (col * 0.047 - t * 0.019).sin();
+            let swell = (col * 0.11 + t * 0.03).sin() * (col * 0.047 - t * 0.019).sin() * fk;
             let depth = clamp01(row as f64 / deepest + swell * 0.08);
             let bg = mix(top, bottom, round(depth * 12.0) / 12.0);
             let bits = self.dots.bits[i];
@@ -715,8 +749,78 @@ impl Scene for Bubbles {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/bubbles.json"), 0.0);
+    }
+
+    #[test]
+    fn idle_and_waiting_drain_to_flat_still_water() {
+        // Opening directly at rest produces flat, still, non-blank water right away.
+        let mut fresh = Bubbles::new(19.0);
+        fresh.ensure(24, 6);
+        fresh.dials.strength = 1.0;
+        fresh.step();
+        assert!(fresh.bubbles.is_empty());
+        assert_eq!(fresh.fizz_k, 0.0);
+        let first = fresh.grid().words.clone();
+        for _ in 0..40 {
+            fresh.step();
+            assert_eq!(fresh.grid().words, first);
+        }
+
+        // Running busy then cooling to 1 drains bubbles and settles to identical frames.
+        let mut s = Bubbles::new(19.0);
+        s.ensure(24, 6);
+        s.dials.strength = 8.0;
+        for _ in 0..60 {
+            s.step();
+        }
+        assert!(!s.bubbles.is_empty());
+        s.dials.strength = 1.0;
+        for _ in 0..300 {
+            s.step();
+        }
+        assert!(s.bubbles.is_empty(), "bubbles should drain out at idle");
+        assert!(s.drops.is_empty());
+        assert!(s.ripples.is_empty());
+        assert_eq!(s.fizz_k, 0.0);
+        let calm = s.grid().words.clone();
+        for _ in 0..50 {
+            s.step();
+            assert_eq!(
+                s.grid().words,
+                calm,
+                "settled water must stay completely still"
+            );
+        }
+
+        // Waiting also keeps bubbles drained while pulsing sepia.
+        s.dials.strength = 2.0;
+        s.dials.waiting = true;
+        for _ in 0..20 {
+            s.step();
+        }
+        assert!(s.bubbles.is_empty());
+        let wait_words = s.grid().words.clone();
+        let mut pulsed = false;
+        for _ in 0..40 {
+            s.step();
+            assert!(s.bubbles.is_empty());
+            if s.grid().words != wait_words {
+                pulsed = true;
+            }
+        }
+        assert!(pulsed, "waiting should keep pulsing sepia tone");
+
+        // Resuming spawns bubbles again.
+        s.dials.waiting = false;
+        s.dials.strength = 6.0;
+        for _ in 0..60 {
+            s.step();
+        }
+        assert!(!s.bubbles.is_empty(), "resumed bubbles should fizz again");
     }
 }

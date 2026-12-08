@@ -175,6 +175,8 @@ pub struct Doom {
     laid: f64,
     k_smk: f64,
     k_blu: f64,
+    scene_t: f64,
+    scene_level: f64,
     hold: bool,
     w: usize,
     h: usize,
@@ -238,6 +240,8 @@ impl Doom {
             laid: f64::NAN,
             k_smk: 0.0,
             k_blu: 0.0,
+            scene_t: 0.0,
+            scene_level: f64::NAN,
             hold: false,
             w: 0,
             h: 0,
@@ -946,14 +950,46 @@ impl Scene for Doom {
         }
     }
     fn step(&mut self) {
-        let d = self.base.step();
+        let mut d = self.base.step();
+        if self.base.dials.at_rest() {
+            self.k_smk = approach(
+                self.k_smk,
+                if d.tint == Tint::Smoke { 1.0 } else { 0.0 },
+                0.1,
+            );
+            self.k_blu = approach(
+                self.k_blu,
+                if d.tint == Tint::Blue { 1.0 } else { 0.0 },
+                0.1,
+            );
+            if self.laid.is_nan() {
+                self.lay();
+            }
+            if self.scene_level.is_nan() {
+                self.scene_level = d.level;
+            }
+            return;
+        }
+        if self.base.dials.still_at_rest {
+            self.scene_t += 1.0;
+            d.t = self.scene_t;
+        } else {
+            self.scene_t = d.t;
+        }
+        self.scene_level = d.level;
         self.update(d);
     }
     fn grid(&mut self) -> &Cells {
         if self.base.dials.strength <= 0.0 {
             return self.base.blank();
         }
-        let d = self.base.frame_dials();
+        let mut d = self.base.frame_dials();
+        if self.base.dials.still_at_rest {
+            d.t = self.scene_t;
+            if !self.scene_level.is_nan() {
+                d.level = self.scene_level;
+            }
+        }
         let mut px = self.base.begin_paint();
         self.paint(&mut px, d);
         self.base.finish_grid(px)
@@ -962,6 +998,8 @@ impl Scene for Doom {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn doom_frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/doom.json"), 0.0);
@@ -969,5 +1007,81 @@ mod tests {
     #[test]
     fn doom3d_frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/doom3d.json"), 0.0);
+    }
+
+    #[test]
+    fn doom_and_doom3d_freeze_at_idle_and_breathe_sepia_while_waiting() {
+        for first_person in [false, true] {
+            let mut s = Doom::new(11.0, first_person);
+            s.ensure(24, 8);
+            s.dials().strength = 1.0;
+            s.step();
+            let initial = s.grid().words.clone();
+            assert!(
+                initial
+                    .chunks_exact(3)
+                    .any(|c| c[0] != 0x20 || c[2] != 0x0100_0000),
+                "fresh idle doom should draw its corridor (first_person={first_person})"
+            );
+            for _ in 0..80 {
+                s.step();
+                assert_eq!(s.grid().words, initial, "fresh idle frame must stay frozen");
+            }
+
+            // Run active combat, then return to idle: everything freezes including blinking lights.
+            s.dials().strength = 8.0;
+            for _ in 0..120 {
+                s.step();
+            }
+            assert!(s.pos > 0.0, "active doom should move forward");
+            s.dials().strength = 1.0;
+            s.step();
+            let paused = s.grid().words.clone();
+            let paused_pos = s.pos;
+            let paused_t = s.scene_t;
+            for _ in 0..120 {
+                s.step();
+                assert_eq!(s.pos, paused_pos);
+                assert_eq!(s.scene_t, paused_t);
+                assert_eq!(
+                    s.grid().words,
+                    paused,
+                    "paused doom must not blink lights or move (first_person={first_person})"
+                );
+            }
+
+            // Waiting keeps geometry/glyphs frozen while pulsing sepia colors.
+            s.dials().strength = 2.0;
+            s.dials().waiting = true;
+            for _ in 0..20 {
+                s.step();
+            }
+            let wait_glyphs: Vec<u32> = s.grid().words.chunks_exact(3).map(|c| c[0]).collect();
+            let wait_words = s.grid().words.clone();
+            let mut pulsed = false;
+            for _ in 0..40 {
+                s.step();
+                assert_eq!(s.pos, paused_pos);
+                assert_eq!(s.scene_t, paused_t);
+                let g: Vec<u32> = s.grid().words.chunks_exact(3).map(|c| c[0]).collect();
+                assert_eq!(g, wait_glyphs, "waiting must keep doom glyphs frozen");
+                if s.grid().words != wait_words {
+                    pulsed = true;
+                }
+            }
+            assert!(pulsed, "waiting should keep pulsing sepia tone");
+
+            // Resuming advances again.
+            s.dials().waiting = false;
+            s.dials().strength = 7.0;
+            for _ in 0..20 {
+                s.step();
+            }
+            assert!(s.pos > paused_pos, "resumed doom should walk again");
+            assert!(
+                s.scene_t > paused_t,
+                "resumed doom should advance scene clock"
+            );
+        }
     }
 }

@@ -31,6 +31,17 @@ pub struct Dials {
     /// balloon, skier, surfer, rocket): crabigator's, not flow's. `None`: the
     /// figure's own colours, as flow draws them.
     pub accent: Option<f64>,
+    /// Suppress idle/waiting travel or motion that reads like active work
+    /// (crabigator's rule, not flow's). `false` matches upstream flow's frames.
+    pub still_at_rest: bool,
+}
+
+impl Dials {
+    /// Whether crabigator's rest stillness applies: at the idle floor
+    /// (`strength <= 1`) or waiting on user input.
+    pub fn at_rest(&self) -> bool {
+        self.still_at_rest && (self.strength <= 1.0 || self.waiting)
+    }
 }
 
 impl Default for Dials {
@@ -43,6 +54,7 @@ impl Default for Dials {
             tint: Tint::Normal,
             night: false,
             accent: None,
+            still_at_rest: true,
         }
     }
 }

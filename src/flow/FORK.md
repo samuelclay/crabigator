@@ -94,6 +94,12 @@ Not in flow, so keep them when porting upstream changes:
 - **Roadster in short columns**: use the compact horizontal scene below 20 rows, even when the column has a portrait shape. The large scene needs 30 pixels for its road and parking area plus space for the skyline and jumps. Taller panels keep the detailed scene. Existing reference sizes retain their layouts; a separate regression covers narrow columns and car visibility through jumps.
 - Enabled scenes are claimed per session (`claim.rs`), and the colour comes from the session mark.
 - **Figures wear the session's hue** (`Dials.accent`, `SceneDef.figure`): the balloon's stripes, the hero skier's hat and jacket, the hero surfer's board, the rockets' white and stainless bodies (a wash), Dragon's trunk and parachute gores. Those scenes keep their frame's own colours (no palette turn), so their skies stay blue. With no accent, every scene draws exactly flow's frames. When porting an upstream change to balloon, ski, surf or rocket, keep the `accent` lines.
+- **Stillness at rest** (`Dials.still_at_rest`, default `true`; set `false` in `reference::check`): once activity cools to level `1` (or while `waiting` is `true`, keeping the pulsing sepia tone), six scenes drop travel or ambient motion that reads like active work while upstream reference checks stay exact:
+  - `doom` and `doom3d` pause completely (no walking, combat, door motion, face glances, flickering ceiling lights, or blinking computer LEDs), keeping `lay()` on first draw/resize and easing tints normally.
+  - `warp` stops star depth travel (`speed = 0`) and streaks while keeping star twinkle.
+  - `avalon` stops star travel, sun/nebula voyage progress, and asteroid spawning/drift while keeping habitat rotation, engine plume flicker, and star twinkle.
+  - `bubbles` stops spawning bubbles/fizz/silt so existing bubbles drain and pop, easing foam and water swell out to a flat still surface (opening straight to still water when fresh at rest).
+  - `earthrise` stops Earth rotation, cloud drift, star drift, and new meteors/comets (and freezes altitude immediately on `waiting`) while keeping star twinkle.
 
 ## How the port stays exact
 

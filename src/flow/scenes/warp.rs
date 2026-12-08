@@ -203,7 +203,11 @@ impl Scene for Starfield {
             self.stars
                 .truncate((want as usize).max(self.stars.len().saturating_sub(2)));
         }
-        let speed = SPEED[self.level()] * (1.0 - self.k_wait);
+        let speed = if self.dials.at_rest() {
+            0.0
+        } else {
+            SPEED[self.level()] * (1.0 - self.k_wait)
+        };
         for i in 0..self.stars.len() {
             self.stars[i].z -= speed;
             let s = self.stars[i];
@@ -217,9 +221,10 @@ impl Scene for Starfield {
         self.bits.fill(0);
         self.bright.fill(0.0);
         let level = self.level();
-        let speed = SPEED[level];
+        let at_rest = self.dials.at_rest();
+        let speed = if at_rest { 0.0 } else { SPEED[level] };
         let lf = level as f64;
-        let trail = if lf >= STREAK_FROM {
+        let trail = if !at_rest && lf >= STREAK_FROM {
             (lf - STREAK_FROM + 1.0) * 1.4
         } else {
             0.0
@@ -230,7 +235,7 @@ impl Scene for Starfield {
                 continue;
             };
             // Nearer is brighter; at rest the field twinkles.
-            let twinkle = if level <= 2 {
+            let twinkle = if level <= 2 || at_rest {
                 0.75 + 0.25 * (self.t * 0.35 + s.tw).sin()
             } else {
                 1.0
@@ -272,8 +277,72 @@ impl Scene for Starfield {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/warp.json"), 0.0);
+    }
+
+    #[test]
+    fn idle_and_waiting_stop_star_travel_while_twinkling() {
+        let mut s = Starfield::new(42.0);
+        s.ensure(24, 8);
+        s.dials.strength = 1.0;
+        for _ in 0..5 {
+            s.step();
+        }
+        let glyphs = |s: &mut Starfield| -> Vec<u32> {
+            s.grid().words.chunks_exact(3).map(|c| c[0]).collect()
+        };
+        let colors = |s: &mut Starfield| -> Vec<u32> {
+            s.grid().words.chunks_exact(3).map(|c| c[1]).collect()
+        };
+        let start_z: Vec<f64> = s.stars.iter().map(|star| star.z).collect();
+        let start_glyphs = glyphs(&mut s);
+        let start_colors = colors(&mut s);
+        let mut twinkled = false;
+        for _ in 0..40 {
+            s.step();
+            assert_eq!(
+                s.stars.iter().map(|star| star.z).collect::<Vec<_>>(),
+                start_z
+            );
+            assert_eq!(glyphs(&mut s), start_glyphs);
+            if colors(&mut s) != start_colors {
+                twinkled = true;
+            }
+        }
+        assert!(twinkled, "stars should still twinkle at rest");
+
+        // Waiting at level 2 also stops travel while keeping pulsing sepia.
+        s.dials.strength = 2.0;
+        s.dials.waiting = true;
+        for _ in 0..25 {
+            s.step();
+        }
+        let wait_z: Vec<f64> = s.stars.iter().map(|star| star.z).collect();
+        let wait_frame = s.grid().words.clone();
+        let mut breathed = false;
+        for _ in 0..40 {
+            s.step();
+            assert_eq!(
+                s.stars.iter().map(|star| star.z).collect::<Vec<_>>(),
+                wait_z
+            );
+            if s.grid().words != wait_frame {
+                breathed = true;
+            }
+        }
+        assert!(breathed, "waiting should keep breathing sepia/twinkle");
+
+        // Resuming above 1 moves stars again.
+        s.dials.waiting = false;
+        s.dials.strength = 6.0;
+        s.step();
+        assert_ne!(
+            s.stars.iter().map(|star| star.z).collect::<Vec<_>>(),
+            wait_z
+        );
     }
 }

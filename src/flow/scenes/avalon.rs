@@ -368,6 +368,9 @@ impl Colony {
 
     /// The stars' speed (cells per frame) at the eased level, between table steps.
     fn speed(&self) -> f64 {
+        if self.dials.at_rest() {
+            return 0.0;
+        }
         let l = clamp(self.level, 0.0, 10.0);
         let i = l.floor().min(9.0) as usize;
         (SPEED[i] + (SPEED[i + 1] - SPEED[i]) * (l - i as f64)) * (1.0 - self.k_wait)
@@ -380,6 +383,9 @@ impl Colony {
 
     /// Rocks: spawn at the leading edge (rarely at 1, every second or so at 10), drift in, burn up on the shield.
     fn step_rocks(&mut self) {
+        if self.dials.at_rest() {
+            return;
+        }
         let geo = self.geo;
         // Rocks come at the shield, whole, never clipped by an edge.
         let lo = (geo.c0 - geo.sw).max(0.0);
@@ -1044,7 +1050,7 @@ impl Colony {
         for (layer, depth) in LAYERS.iter().enumerate() {
             for s in self.stars.iter().filter(|s| s.layer == layer) {
                 let trail = max_trail.min(speed * depth * 9.0);
-                let twinkle = if level <= 2.0 {
+                let twinkle = if level <= 2.0 || self.dials.at_rest() {
                     0.7 + 0.3 * (self.t * 0.3 + s.tw).sin()
                 } else {
                     1.0
@@ -1235,9 +1241,66 @@ impl Scene for Colony {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/avalon.json"), 0.0);
+    }
+
+    #[test]
+    fn idle_and_waiting_stop_travel_and_rocks_while_habitat_spins() {
+        let mut s = Colony::new(7.0);
+        s.ensure(24, 8);
+        s.dials.strength = 1.0;
+        s.step();
+        let star_u: Vec<f64> = s.stars.iter().map(|star| star.u).collect();
+        let start_gap = s.gap_left;
+        let start_drift = s.drift;
+        let start_spin = s.spin;
+        for _ in 0..400 {
+            s.step();
+        }
+        assert_eq!(
+            s.stars.iter().map(|star| star.u).collect::<Vec<_>>(),
+            star_u
+        );
+        assert_eq!(s.gap_left, start_gap);
+        assert_eq!(s.drift, start_drift);
+        assert!(s.rocks.is_empty(), "no asteroids should spawn at idle");
+        assert_ne!(s.spin, start_spin, "habitat blades should keep spinning");
+
+        // Waiting mid-flight freezes existing stars, voyage, and rocks.
+        s.dials.strength = 9.0;
+        for _ in 0..200 {
+            s.step();
+            if !s.rocks.is_empty() {
+                break;
+            }
+        }
+        assert!(
+            !s.rocks.is_empty(),
+            "expected an active asteroid to test waiting"
+        );
+        s.dials.strength = 2.0;
+        s.dials.waiting = true;
+        let wait_u: Vec<f64> = s.stars.iter().map(|star| star.u).collect();
+        let wait_rocks: Vec<f64> = s.rocks.iter().map(|r| r.a).collect();
+        let wait_gap = s.gap_left;
+        let wait_spin = s.spin;
+        for _ in 0..40 {
+            s.step();
+        }
+        assert_eq!(
+            s.stars.iter().map(|star| star.u).collect::<Vec<_>>(),
+            wait_u
+        );
+        assert_eq!(s.rocks.iter().map(|r| r.a).collect::<Vec<_>>(), wait_rocks);
+        assert_eq!(s.gap_left, wait_gap);
+        assert_ne!(
+            s.spin, wait_spin,
+            "habitat blades should spin while waiting"
+        );
     }
 }
 
@@ -1262,7 +1325,7 @@ const PROBE_DRIVE: [u32; 4] = [0xffd27a, 0x8cf2ff, 0xf0b4ff, 0xe6ff8c];
 impl Colony {
     fn step_voyage(&mut self, speed: f64) {
         let l = self.level.clamp(0.0, 10.0);
-        let pace = if l < 0.5 {
+        let pace = if l < 0.5 || self.dials.at_rest() {
             0.0
         } else {
             (0.35 + 0.65 * (l / 6.0).clamp(0.0, 1.0)) * (1.0 - self.k_wait)

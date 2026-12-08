@@ -106,12 +106,13 @@ impl Earthrise {
     }
     fn update(&mut self, d: PixelDials) {
         let busy = clamp01((d.level - 1.) / 9.);
+        let at_rest = self.base.dials.at_rest();
         if self.alt.is_nan() {
             self.alt = busy;
-        } else if d.wait < 0.5 {
+        } else if d.wait < 0.5 && !(self.base.dials.still_at_rest && self.base.dials.waiting) {
             self.alt += clamp(busy - self.alt, -0.007, 0.007);
         }
-        let still = 1. - d.wait;
+        let still = if at_rest { 0. } else { 1. - d.wait };
         let rate = 0.05 * (1.6_f64 / 0.05).powf(busy) * still;
         let dt = 0.07;
         self.spin += rate * dt;
@@ -542,8 +543,50 @@ impl Scene for Earthrise {
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn frames_match_flow() {
         crate::flow::reference::check(include_str!("../testdata/earthrise.json"), 0.0);
+    }
+
+    #[test]
+    fn idle_and_waiting_stop_rotation_drift_and_meteors_while_stars_twinkle() {
+        let mut s = Earthrise::new(23.0);
+        s.ensure(24, 8);
+        s.dials().strength = 1.0;
+        s.step();
+        let (spin, drift, sky_off) = (s.spin, s.drift, s.sky_off);
+        let first = s.grid().words.clone();
+        let mut twinkled = false;
+        for _ in 0..120 {
+            s.step();
+            assert_eq!(s.spin, spin);
+            assert_eq!(s.drift, drift);
+            assert_eq!(s.sky_off, sky_off);
+            assert!(s.meteors.is_empty());
+            assert!(s.comets.is_empty());
+            if s.grid().words != first {
+                twinkled = true;
+            }
+        }
+        assert!(twinkled, "stars should still twinkle at rest");
+
+        // Waiting mid-turn immediately freezes altitude, spin, drift, and sky.
+        s.dials().strength = 9.0;
+        for _ in 0..60 {
+            s.step();
+        }
+        assert_ne!(s.spin, spin);
+        s.dials().strength = 2.0;
+        s.dials().waiting = true;
+        let (w_alt, w_spin, w_drift, w_sky) = (s.alt, s.spin, s.drift, s.sky_off);
+        for _ in 0..40 {
+            s.step();
+            assert_eq!(s.alt, w_alt);
+            assert_eq!(s.spin, w_spin);
+            assert_eq!(s.drift, w_drift);
+            assert_eq!(s.sky_off, w_sky);
+        }
     }
 }
