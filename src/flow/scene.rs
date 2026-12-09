@@ -86,7 +86,7 @@ pub fn scenes() -> &'static [SceneDef] {
     &SCENES
 }
 
-static SCENES: [SceneDef; 45] = [
+static SCENES: [SceneDef; 36] = [
     super::scenes::fire::DEF,
     super::scenes::warp::DEF,
     super::scenes::avalon::DEF,
@@ -102,36 +102,23 @@ static SCENES: [SceneDef; 45] = [
     super::scenes::doom::DEF,
     super::scenes::doom::DOOM3D,
     super::scenes::roadster::DEF,
-    // Original Crabigator scenes — Batch 1
+    // Original Crabigator scenes
     super::scenes::lighthouse::DEF,
     super::scenes::aurora::DEF,
     super::scenes::submarine::DEF,
     super::scenes::lab::DEF,
     super::scenes::tetris::DEF,
     super::scenes::rain::DEF,
-    // Batch 2
     super::scenes::bonsai::DEF,
-    super::scenes::storm::DEF,
-    super::scenes::cablecar::DEF,
-    super::scenes::orrery::DEF,
     super::scenes::pinball::DEF,
     super::scenes::koi::DEF,
-    // Batch 3
-    super::scenes::espresso::DEF,
     super::scenes::volcano::DEF,
-    super::scenes::sailboat::DEF,
     super::scenes::tesla::DEF,
     super::scenes::breakout::DEF,
     super::scenes::vinyl::DEF,
-    // Batch 4
     super::scenes::aquarium::DEF,
     super::scenes::waterfall::DEF,
-    super::scenes::metro::DEF,
-    super::scenes::clockwork::DEF,
     super::scenes::invaders::DEF,
-    super::scenes::hourglass::DEF,
-    // Batch 5
-    super::scenes::hearth::DEF,
     super::scenes::tidepool::DEF,
     super::scenes::biplane::DEF,
     super::scenes::printing::DEF,
@@ -187,36 +174,22 @@ mod tests {
         use super::super::cells::DEFAULT_COLOR;
 
         let names = [
-            // Batch 1
             "lighthouse",
             "aurora",
             "submarine",
             "lab",
             "tetris",
             "rain",
-            // Batch 2
             "bonsai",
-            "storm",
-            "cablecar",
-            "orrery",
             "pinball",
             "koi",
-            // Batch 3
-            "espresso",
             "volcano",
-            "sailboat",
             "tesla",
             "breakout",
             "vinyl",
-            // Batch 4
             "aquarium",
             "waterfall",
-            "metro",
-            "clockwork",
             "invaders",
-            "hourglass",
-            // Batch 5
-            "hearth",
             "tidepool",
             "biplane",
             "printing",
