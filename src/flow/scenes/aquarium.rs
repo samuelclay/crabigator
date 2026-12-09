@@ -1,17 +1,22 @@
-//! Aquarium: a rimless planted freshwater aquascape with arched driftwood,
-//! swaying sword plants, slanted surface caustic rays, a flowing hero betta,
-//! schooling cardinal tetras, CO2 pearling bubbles, and bioluminescent night LED mode.
+//! Aquarium: serene, slow, full-frame living planted freshwater aquascape.
+//! Features a rimless glass tank, glistening continuous rippled water meniscus,
+//! sweeping volumetric sunlight god-rays with floor caustics, sculpted multi-tone
+//! river sand and Iwagumi Seiryu stones, arched bogwood driftwood with moss tufts,
+//! layered swaying Vallisneria / sword / red Rotala plants, a bold sculptural
+//! halfmoon betta fish, a cohesive shimmering cardinal-tetra school, grazing
+//! cherry shrimp and corydoras catfish, crisp hollow ringed braille bubbles,
+//! companion tank-mates, and a dreamy bioluminescent night LED mode.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, SQRT_2, TAU};
 
 use crate::flow::cells::{Cells, Rng};
 use crate::flow::crew::{beckon, failed, finished, resting, Crew};
 use crate::flow::pixel_scene::{Painter, PixelDials, PixelScene};
-use crate::flow::pixels::{approach, clamp01, hash1, mix, noise1, smoothstep};
+use crate::flow::pixels::{approach, clamp01, hash1, mix, smoothstep};
 use crate::flow::scene::{Dials, Scene, SceneDef, Tint};
 use crate::flow::scenes::common::{
-    active_hue, add_px, apply_tints, blend_px, companion_color, custom_def, dot_ring, ease_tint,
-    hero_tint, lerp, shift_hue, soft_orb, wash_tint, work_factor,
+    active_hue, add_px, apply_tints, blend_px, companion_color, custom_def, ease_tint, hero_tint,
+    lerp, shift_hue, soft_orb, wash_tint, work_factor,
 };
 
 pub const DEF: SceneDef = custom_def("aquarium", 192.0, |seed| Box::new(Aquarium::new(seed)));
@@ -20,10 +25,21 @@ pub const DEF: SceneDef = custom_def("aquarium", 192.0, |seed| Box::new(Aquarium
 struct Bubble {
     x: f64,
     y: f64,
+    y_start: f64,
+    r0: f64,
     vy: f64,
     wobble: f64,
+    freq: f64,
+    spiral: bool,
     life: f64,
     bright: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Pop {
+    x: f64,
+    age: f64,
+    big: bool,
 }
 
 #[derive(Debug)]
@@ -32,22 +48,25 @@ struct Aquarium {
     seed: f64,
     rng: Rng,
     crew: Crew,
-    /// Ambient phase for subtle fin breath, ripples, and plant sway.
+    /// Slow ambient phase for fin silk waves, surface swells, god-rays, and plant sway.
     phase: f64,
-    /// Figure-eight swim clock (paused cleanly while resting).
+    /// Slow figure-eight betta swim clock (paused while resting).
     swim_t: f64,
-    /// Active school orbit clock.
+    /// Slow synchronized cardinal-tetra school clock.
     school_t: f64,
+    /// Leisurely grazing clock for bottom-dwelling shrimp & corydoras.
+    critter_t: f64,
     /// Smoothed betta position (normalized 0..1 inside open tank bounds).
     betta_nx: f64,
     betta_ny: f64,
-    /// Smoothed horizontal facing (-1.0 left, +1.0 right).
+    /// Smoothed horizontal facing (-1.0 left .. +1.0 right).
     betta_dir: f64,
-    /// Filter current bend factor (0..1).
+    /// Eased filter current bend factor (0..1).
     current: f64,
     k_smoke: f64,
     k_blue: f64,
     bubbles: Vec<Bubble>,
+    pops: Vec<Pop>,
 }
 
 struct Pal {
@@ -56,26 +75,133 @@ struct Pal {
     water_mid: u32,
     water_bot: u32,
     surface: u32,
+    surface_sub: u32,
     glass_rim: u32,
     caustic: u32,
-    gravel_hi: u32,
-    gravel_lo: u32,
+    sand_hi: u32,
+    sand_mid: u32,
+    sand_lo: u32,
+    pebble: u32,
+    rock_dark: u32,
     rock: u32,
     rock_hi: u32,
+    wood_dark: u32,
     wood: u32,
     wood_hi: u32,
     amphora: u32,
+    amphora_hi: u32,
+    plant_back: u32,
     plant_dark: u32,
+    plant_mid: u32,
     plant_hi: u32,
+    rotala_dark: u32,
+    rotala_hi: u32,
     moss_glow: u32,
+    betta_deep: u32,
     betta: u32,
     betta_hi: u32,
     betta_fin: u32,
+    betta_rim: u32,
     tetra_stripe: u32,
+    tetra_trail: u32,
     tetra_belly: u32,
+    shrimp: u32,
+    cory: u32,
+    cory_hi: u32,
     led_rim: u32,
+    bubble_hi: u32,
     bubble: u32,
+    bubble_dim: u32,
     silt: u32,
+    silt_dot: u32,
+}
+
+#[inline]
+fn cell_has_keep(p: &Painter, col: usize, row: usize) -> bool {
+    let cols = p.w >> 1;
+    let rows = p.h >> 1;
+    if col >= cols || row >= rows {
+        return true;
+    }
+    let k0 = 2 * row * p.w + 2 * col;
+    (p.keep[k0] | p.keep[k0 + 1] | p.keep[k0 + p.w] | p.keep[k0 + p.w + 1]) != 0
+}
+
+/// Place a braille dot only on cells clear of crisp `keep` quadrant silhouettes.
+#[inline]
+fn safe_dot(p: &mut Painter, dx: f64, dy: f64, color: u32) {
+    if !dx.is_finite() || !dy.is_finite() || dx < 0.0 || dy < 0.0 {
+        return;
+    }
+    let xi = dx as usize;
+    let yi = dy as usize;
+    if xi >= p.dw || yi >= p.dh {
+        return;
+    }
+    if !cell_has_keep(p, xi >> 1, yi >> 2) {
+        p.dot(dx, dy, color);
+    }
+}
+
+/// Hollow ringed braille bubble with up-left specular glint (matching `bubbles.rs`).
+#[allow(clippy::too_many_arguments)]
+fn draw_bubble_ring(
+    p: &mut Painter,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    min_y: f64,
+    hi: u32,
+    mid: u32,
+    dim: u32,
+) {
+    if cy < min_y {
+        return;
+    }
+    if r < 0.78 {
+        safe_dot(p, cx, cy, mid);
+        return;
+    }
+    if r < 1.24 {
+        // Hollow 4-dot diamond with top-left highlight
+        if cy - 1.0 >= min_y {
+            safe_dot(p, cx, cy - 1.0, hi);
+        }
+        safe_dot(p, cx - 1.0, cy, hi);
+        safe_dot(p, cx + 1.0, cy, mid);
+        safe_dot(p, cx, cy + 1.0, dim);
+        return;
+    }
+    let reach = (r + 0.8).ceil() as i32;
+    let bx = cx.floor();
+    let by = cy.floor();
+    for dy in -reach..=reach {
+        let py = by + dy as f64;
+        if py < min_y {
+            continue;
+        }
+        for dx in -reach..=reach {
+            let px = bx + dx as f64;
+            let ox = px + 0.5 - cx;
+            let oy = py + 0.5 - cy;
+            let dist = (ox * ox + oy * oy).sqrt();
+            if (dist - r).abs() <= 0.48 {
+                let facing = if dist > 0.0 {
+                    -(ox + oy) / (dist * SQRT_2)
+                } else {
+                    0.0
+                };
+                let col = if facing > 0.42 {
+                    hi
+                } else if facing > -0.25 {
+                    mid
+                } else {
+                    dim
+                };
+                safe_dot(p, px, py, col);
+            }
+        }
+    }
 }
 
 impl Aquarium {
@@ -88,126 +214,204 @@ impl Aquarium {
             phase: seed * 1.7,
             swim_t: seed * 0.9,
             school_t: seed * 2.3,
+            critter_t: seed * 3.7,
             betta_nx: 0.46,
             betta_ny: 0.44,
             betta_dir: 1.0,
-            current: 0.0,
+            current: 0.02,
             k_smoke: 0.0,
             k_blue: 0.0,
             bubbles: Vec::new(),
+            pops: Vec::new(),
         }
     }
 
-    fn palette(&self, d: &PixelDials) -> Pal {
+    fn palette(&self, d: &PixelDials, work: f64) -> Pal {
         let hue = active_hue(&self.ps.dials);
-        let water_hue = hue.map(|h| shift_hue(h, 20.0));
+        let water_hue = hue.map(|h| shift_hue(h, 18.0));
         let plant_hue = hue.map(|h| shift_hue(h, -42.0));
-        let glow_hue = hue.map(|h| shift_hue(h, 38.0));
+        let glow_hue = hue.map(|h| shift_hue(h, 36.0));
+        let rotala_hue = hue.map(|h| shift_hue(h, -16.0));
         let n = d.night;
         let s = self.k_smoke;
         let b = self.k_blue;
+        let mood = smoothstep(0.0, 0.85, work);
 
-        // Sunlit freshwater aqua -> deep velvet night LED twilight
-        let wt_day = wash_tint(0x2caac0, water_hue, 0.68, 0.11);
-        let wm_day = wash_tint(0x167892, water_hue, 0.66, 0.10);
-        let wb_day = wash_tint(0x0c455c, water_hue, 0.62, 0.09);
+        // Warm morning turquoise-gold idle -> lush vibrant crystal emerald-aqua peak.
+        let wt_day = wash_tint(mix(0x3caeb0, 0x2ec2d2, mood), water_hue, 0.58, 0.11);
+        let wm_day = wash_tint(mix(0x1f7f8c, 0x1386a2, mood), water_hue, 0.56, 0.10);
+        let wb_day = wash_tint(mix(0x104c5c, 0x08425e, mood), water_hue, 0.52, 0.09);
 
-        let wt_night = wash_tint(0x0a1c3a, water_hue, 0.56, 0.08);
-        let wm_night = wash_tint(0x061229, water_hue, 0.54, 0.07);
-        let wb_night = wash_tint(0x030816, water_hue, 0.50, 0.06);
+        let wt_night = wash_tint(0x0b2144, water_hue, 0.50, 0.08);
+        let wm_night = wash_tint(0x06132c, water_hue, 0.48, 0.07);
+        let wb_night = wash_tint(0x020816, water_hue, 0.46, 0.06);
 
         let water_top = mix(wt_day, wt_night, n);
         let water_mid = mix(wm_day, wm_night, n);
         let water_bot = mix(wb_day, wb_night, n);
 
-        let above_day = wash_tint(0x1c323c, water_hue, 0.55, 0.06);
-        let above = mix(above_day, 0x050914, n);
+        let above_day = wash_tint(mix(0x283c42, 0x18303c, mood), water_hue, 0.48, 0.06);
+        let above = mix(above_day, 0x040814, n);
 
         let surface = mix(
-            wash_tint(0xd8f8ff, water_hue, 0.45, 0.08),
-            wash_tint(0x4f9ee8, glow_hue, 0.55, 0.14),
+            wash_tint(mix(0xfff4d8, 0xe2fcff, mood), water_hue, 0.46, 0.08),
+            wash_tint(0x5eb4ff, glow_hue, 0.52, 0.14),
+            n,
+        );
+        let surface_sub = mix(
+            wash_tint(0x88ecf2, water_hue, 0.50, 0.10),
+            wash_tint(0x275b9e, glow_hue, 0.50, 0.12),
             n,
         );
         let glass_rim = mix(
-            wash_tint(0x8ed6e4, water_hue, 0.52, 0.08),
-            wash_tint(0x2d5894, water_hue, 0.58, 0.10),
+            wash_tint(0x9ce2ee, water_hue, 0.48, 0.08),
+            wash_tint(0x3568a8, water_hue, 0.54, 0.10),
             n,
         );
         let caustic = mix(
-            wash_tint(0xe8fff7, glow_hue, 0.50, 0.09),
-            wash_tint(0x4aa8ff, glow_hue, 0.62, 0.14),
+            wash_tint(mix(0xfff0c4, 0xe6fff8, mood), glow_hue, 0.46, 0.09),
+            wash_tint(0x52b4ff, glow_hue, 0.58, 0.14),
             n,
         );
 
+        let plant_back = mix(
+            wash_tint(0x0e4632, plant_hue, 0.48, 0.08),
+            wash_tint(0x05181a, plant_hue, 0.46, 0.05),
+            n,
+        );
         let plant_dark = mix(
-            wash_tint(0x155d38, plant_hue, 0.46, 0.10),
-            wash_tint(0x08221d, plant_hue, 0.48, 0.06),
+            wash_tint(0x16643a, plant_hue, 0.48, 0.10),
+            wash_tint(0x082622, plant_hue, 0.48, 0.06),
+            n,
+        );
+        let plant_mid = mix(
+            wash_tint(0x2b9c54, plant_hue, 0.48, 0.12),
+            wash_tint(0x0e3b36, plant_hue, 0.48, 0.07),
             n,
         );
         let plant_hi = mix(
-            wash_tint(0x3ab668, plant_hue, 0.48, 0.13),
-            wash_tint(0x13423a, plant_hue, 0.48, 0.08),
+            wash_tint(0x64d468, plant_hue, 0.48, 0.14),
+            wash_tint(0x1b5c4d, plant_hue, 0.48, 0.09),
             n,
         );
-        let moss_glow = hero_tint(0x4ef7c8, hue, 0.20);
-
-        let betta_base = hero_tint(0xf04868, hue, 0.20);
-        let betta = mix(betta_base, mix(betta_base, 0x161d34, 0.22), n);
-        let betta_hi = mix(betta_base, 0xfff5e8, lerp(0.42, 0.58, n));
-        let betta_fin = mix(
-            hero_tint(0xff7fa0, glow_hue, 0.18),
-            hero_tint(0x9ffcff, hue, 0.20),
-            n * 0.45,
+        let rotala_dark = mix(
+            wash_tint(0x8f2e42, rotala_hue, 0.52, 0.13),
+            wash_tint(0x2b1224, rotala_hue, 0.48, 0.07),
+            n,
         );
-
-        let led_rim = if b > 0.15 {
-            mix(0x90d4ff, 0x56a8ff, b)
+        let rotala_hi = mix(
+            wash_tint(0xe05868, rotala_hue, 0.54, 0.17),
+            wash_tint(0x54223d, rotala_hue, 0.50, 0.10),
+            n,
+        );
+        let moss_glow = if b > 0.25 {
+            mix(0x5ef8ff, 0x90a8ff, b * 0.45)
         } else {
-            mix(0xfff6dc, wash_tint(0x6ec6ff, glow_hue, 0.52, 0.14), n)
+            hero_tint(0x4ef7c8, hue, 0.20)
         };
 
-        // Actinic UV reef tank push when Blue tint is active
-        let at = |c: u32, sa: f64, ba: f64| apply_tints(c, s, b, 0x5b513e, sa, ba);
+        // Bold shimmering Halfmoon Betta hero accent (`hero_tint` 0.21!)
+        let betta_base = hero_tint(0xf24b6a, hue, 0.21);
+        let betta_deep = mix(betta_base, 0x160c1f, lerp(0.34, 0.44, n));
+        let betta = mix(betta_base, mix(betta_base, 0x1c2640, 0.16), n);
+        let betta_hi = mix(betta_base, 0xfff7ec, lerp(0.42, 0.58, n));
+        let betta_fin = mix(
+            hero_tint(0xff84a4, glow_hue, 0.20),
+            hero_tint(0x98fbff, hue, 0.21),
+            n * 0.42,
+        );
+        let betta_rim = mix(betta_fin, 0xffffff, lerp(0.45, 0.62, n));
+
+        let led_rim = if b > 0.15 {
+            mix(0x82ccff, 0x5c8eff, b)
+        } else {
+            mix(0xfff6dc, wash_tint(0x74ccff, glow_hue, 0.50, 0.14), n)
+        };
+
+        // Golden river sand & multi-tone river pebbles
+        let sand_hi_d = mix(0xcfa978, 0xc4a274, mood);
+        let sand_mid_d = mix(0xa48258, 0x947650, mood);
+        let sand_lo_d = 0x624d36;
+
+        let at = |c: u32, sa: f64, ba: f64| apply_tints(c, s, b, 0x635640, sa, ba);
         Pal {
-            above: at(above, 0.72, 0.75),
-            water_top: at(water_top, 0.76, 0.85),
-            water_mid: at(water_mid, 0.78, 0.86),
-            water_bot: at(water_bot, 0.76, 0.88),
+            above: at(above, 0.72, 0.78),
+            water_top: at(water_top, 0.74, 0.86),
+            water_mid: at(water_mid, 0.76, 0.88),
+            water_bot: at(water_bot, 0.76, 0.90),
             surface: at(surface, 0.62, 0.65),
-            glass_rim: at(glass_rim, 0.65, 0.72),
-            caustic: at(caustic, 0.70, 0.78),
-            gravel_hi: at(mix(0x8a7961, 0x262f42, n * 0.76), 0.72, 0.72),
-            gravel_lo: at(mix(0x524536, 0x151b29, n * 0.80), 0.72, 0.74),
-            rock: at(mix(0x4b5860, 0x182130, n * 0.76), 0.65, 0.72),
-            rock_hi: at(mix(0x70808a, 0x2a3b54, n * 0.74), 0.65, 0.70),
-            wood: at(mix(0x4d3423, 0x1d1720, n * 0.75), 0.62, 0.65),
-            wood_hi: at(mix(0x755238, 0x332b3b, n * 0.72), 0.62, 0.65),
-            amphora: at(mix(0xa8603c, 0x3b2832, n * 0.72), 0.68, 0.68),
-            plant_dark: at(plant_dark, 0.72, 0.74),
-            plant_hi: at(plant_hi, 0.70, 0.72),
-            moss_glow: at(moss_glow, 0.58, 0.55),
-            betta: at(betta, 0.52, 0.52),
-            betta_hi: at(betta_hi, 0.50, 0.48),
-            betta_fin: at(betta_fin, 0.52, 0.52),
-            tetra_stripe: if b > 0.15 {
-                0x64f4ff
+            surface_sub: at(surface_sub, 0.66, 0.72),
+            glass_rim: at(glass_rim, 0.65, 0.70),
+            caustic: if b > 0.30 {
+                mix(at(caustic, 0.68, 0.76), 0x5cb6ff, b * 0.65)
             } else {
-                at(mix(0x3ee8ff, 0x66ffff, n), 0.55, 0.40)
+                at(caustic, 0.68, 0.76)
             },
-            tetra_belly: at(mix(0xf04a42, 0xff5a66, n), 0.58, 0.65),
+            sand_hi: at(mix(sand_hi_d, 0x2c3850, n * 0.76), 0.70, 0.74),
+            sand_mid: at(mix(sand_mid_d, 0x1e283b, n * 0.78), 0.70, 0.76),
+            sand_lo: at(mix(sand_lo_d, 0x111826, n * 0.82), 0.72, 0.78),
+            pebble: at(mix(0x7f7568, 0x273248, n * 0.76), 0.66, 0.74),
+            rock_dark: at(mix(0x323d46, 0x111928, n * 0.78), 0.64, 0.74),
+            rock: at(mix(0x52616b, 0x1c283d, n * 0.76), 0.64, 0.72),
+            rock_hi: at(mix(0x8295a2, 0x354b6e, n * 0.72), 0.62, 0.68),
+            wood_dark: at(mix(0x362216, 0x14101a, n * 0.78), 0.62, 0.66),
+            wood: at(mix(0x593b27, 0x221b28, n * 0.74), 0.62, 0.64),
+            wood_hi: at(mix(0x886042, 0x3c3348, n * 0.70), 0.62, 0.64),
+            amphora: at(mix(0xb0623b, 0x3c2934, n * 0.72), 0.66, 0.68),
+            amphora_hi: at(mix(0xd8885c, 0x5c4252, n * 0.70), 0.64, 0.66),
+            plant_back: at(plant_back, 0.72, 0.76),
+            plant_dark: at(plant_dark, 0.70, 0.74),
+            plant_mid: at(plant_mid, 0.70, 0.72),
+            plant_hi: at(plant_hi, 0.68, 0.70),
+            rotala_dark: at(rotala_dark, 0.70, 0.68),
+            rotala_hi: at(rotala_hi, 0.68, 0.64),
+            moss_glow: at(moss_glow, 0.56, 0.30),
+            betta_deep: at(betta_deep, 0.52, 0.54),
+            betta: at(betta, 0.50, 0.50),
+            betta_hi: at(betta_hi, 0.48, 0.46),
+            betta_fin: at(betta_fin, 0.50, 0.48),
+            betta_rim: at(betta_rim, 0.48, 0.42),
+            tetra_stripe: if b > 0.18 {
+                0x6ef6ff
+            } else {
+                at(mix(0x3ef0ff, 0x72ffff, n), 0.54, 0.35)
+            },
+            tetra_trail: if b > 0.18 {
+                0x2d78c8
+            } else {
+                at(mix(0x2890c4, 0x2d86dc, n), 0.58, 0.45)
+            },
+            tetra_belly: at(mix(0xf44d44, 0xff6270, n), 0.56, 0.62),
+            shrimp: at(mix(0xef4e3c, 0x8c3544, n * 0.68), 0.60, 0.64),
+            cory: at(mix(0x8c775e, 0x2c3648, n * 0.70), 0.60, 0.68),
+            cory_hi: at(mix(0xd6c2a2, 0x566882, n * 0.66), 0.58, 0.62),
             led_rim,
-            bubble: at(mix(0xe4fbff, 0x9cd8ff, n * 0.6), 0.62, 0.50),
-            silt: mix(0x635741, 0x2f2d28, n * 0.55),
+            bubble_hi: at(mix(0xffffff, 0xd8f2ff, n * 0.45), 0.58, 0.40),
+            bubble: at(mix(0xd0f6ff, 0x8cc8f5, n * 0.55), 0.62, 0.48),
+            bubble_dim: at(mix(0x7cc8de, 0x4574a8, n * 0.60), 0.66, 0.56),
+            silt: mix(0x706146, 0x333029, n * 0.55),
+            silt_dot: mix(0x9c8864, 0x524b3d, n * 0.58),
         }
     }
 
     fn surface_y(&self, x: f64, base_y: f64, work: f64) -> f64 {
-        let amp = lerp(0.08, 0.68, work);
-        let w1 = (x * 0.24 - self.phase * (0.45 + work * 1.15)).sin();
-        let w2 = (x * 0.49 + self.phase * (0.3 + work * 0.75) + self.seed).sin() * 0.45;
+        let amp = lerp(0.05, 0.42, work);
+        let w1 = (x * 0.19 - self.phase * (0.42 + work * 0.55)).sin();
+        let w2 = (x * 0.38 + self.phase * (0.28 + work * 0.38) + self.seed).sin() * 0.42;
         base_y + (w1 + w2) * amp
     }
 
+    fn ground_y(&self, fx: f64, w: f64, sub_top: f64, h: f64, wide: bool) -> f64 {
+        let nx = fx / w.max(1.0);
+        let mound = if wide {
+            (nx * TAU * 1.2 + self.seed * 0.4).sin() * 0.75 + (nx * 7.5 + self.seed).cos() * 0.42
+        } else {
+            ((nx - 0.30) * 4.2).cos() * 0.72 + ((nx - 0.78) * 5.0).cos() * 0.45
+        };
+        (sub_top - mound.max(-0.25)).clamp(1.0, (h - 0.8).max(1.0))
+    }
+
+    /// Bold sculptural Halfmoon Betta in pure crisp `QUAD` pixels (`keep: true`).
     #[allow(clippy::too_many_arguments)]
     fn draw_betta(
         &self,
@@ -215,115 +419,291 @@ impl Aquarium {
         pal: &Pal,
         cx: f64,
         cy: f64,
-        dir: f64,
+        facing: f64,
         work: f64,
         d: &PixelDials,
-        compact: bool,
+        col_h: f64,
+        surf_y: f64,
+        sub_top: f64,
     ) {
-        let breath = (self.phase * (0.65 + work * 1.1)).sin();
-        let body_len = if compact {
-            2.0
-        } else if d.tall {
-            3.5
+        let dir = if facing >= 0.0 { 1.0 } else { -1.0 };
+        let turn_s = facing.abs().clamp(0.45, 1.0);
+        let tiny = p.w <= 16 || p.h <= 6;
+        let small = !tiny && (p.w <= 52 || p.h <= 16);
+
+        // Fixed bold proportions readable at 15x4, 24x8, 40x12 with a clear
+        // fish silhouette (sleek tapered torso -> pinched waist -> flared fan tail).
+        let (body_len, tail_len, raw_fan_ry): (f64, f64, f64) = if tiny {
+            (3.4, 2.8, 1.2)
+        } else if small {
+            if p.w <= 34 {
+                (5.4, 4.4, 1.8)
+            } else {
+                (6.8, 5.4, 2.25)
+            }
         } else {
-            3.2
+            (8.2, 6.8, 2.75)
         };
-        let fin_len = if compact { 2 } else { 4 };
+        let fan_ry = raw_fan_ry.min((col_h * 0.34).max(1.1));
+        let body_rx = (body_len * 0.5) * turn_s;
+        let body_ry = (fan_ry * 0.42).clamp(0.6, 1.25);
+        let tail_span = tail_len * turn_s;
 
-        // Night bioluminescent aura softly hugging the hero betta
-        if d.night > 0.15 || self.k_blue > 0.18 {
-            let aura = (d.night * 0.26).max(self.k_blue * 0.28);
-            soft_orb(p, cx, cy, body_len + 2.8, pal.betta_fin, aura, true);
+        // Luminous soft bioluminescent aura hugging the veil fins at night or actinic Blue
+        if d.night > 0.12 || self.k_blue > 0.16 {
+            let aura = (d.night * 0.28).max(self.k_blue * 0.30);
+            soft_orb(
+                p,
+                cx - dir * tail_span * 0.25,
+                cy,
+                body_rx + tail_span * 0.72 + 2.2,
+                pal.betta_fin,
+                aura,
+                true,
+            );
         }
 
-        // Flowing veil tail lagging behind heading
-        for i in 1..=fin_len {
-            let fi = i as f64;
-            let lag = (self.phase * (0.7 + work * 1.6) - fi * 0.85).sin();
-            let sway = lag * (0.28 + work * 0.45) * (fi / fin_len as f64);
-            let tx = cx - dir * (body_len * 0.45 + fi * 0.92);
-            let ty = cy + sway;
-            let spread = if compact {
-                0.55 + fi * 0.28
-            } else {
-                0.55 + fi * 0.42
-            };
-            let fc = if i == fin_len {
-                pal.betta_hi
-            } else {
-                pal.betta_fin
-            };
-            p.set(tx, ty, fc, true);
-            if spread >= 0.95 {
-                p.set(tx, ty - spread * 0.65, pal.betta_fin, true);
-                p.set(tx, ty + spread * 0.65, pal.betta, true);
+        let min_y = surf_y + 0.55;
+        let max_y = (sub_top - 0.55).max(min_y);
+        let set_clamped = |p: &mut Painter, x: f64, y: f64, col: u32| {
+            if y >= min_y && y <= max_y {
+                p.set(x, y, col, true);
             }
-            // Delicate braille veil edge for larger tanks
-            if !compact && i >= fin_len - 1 {
-                p.dot(tx - dir * 0.5, (ty - spread * 0.7) * 2.0, pal.betta_hi);
-                p.dot(tx - dir * 0.5, (ty + spread * 0.7) * 2.0, pal.betta_fin);
+        };
+
+        let silk_t = self.phase * (1.05 + work * 0.65);
+
+        // 1. Flowing halfmoon fan tail flaring outward from a slender pinched waist
+        let tail_root_x = cx - dir * (body_rx * 0.96);
+        let t_steps = (tail_span * 2.2).ceil().max(4.0) as usize;
+        for i in 1..=t_steps {
+            let u = i as f64 / t_steps as f64;
+            let tx = tail_root_x - dir * (u * tail_span);
+            let wave = (silk_t - u * 2.5).sin() * lerp(0.24, 0.68, work) * u;
+            // Distinct pinched caudal peduncle at u=0 flaring wide toward u=0.82
+            let flare = if u < 0.80 {
+                (u / 0.80).powf(0.88)
+            } else {
+                let back = (u - 0.80) / 0.20;
+                (1.0 - back * back * 0.30).max(0.55)
+            };
+            let spread = lerp(body_ry * 0.24, fan_ry, flare);
+            let y_steps = (spread * 1.9).ceil().max(1.0) as i32;
+            for sy in -y_steps..=y_steps {
+                let ny = sy as f64 / y_steps.max(1) as f64;
+                let fy = cy + wave + ny * spread;
+                // Gentle forked/scalloped silk notch along trailing edge
+                let fork = 0.14 * (1.0 - ny.abs()).powi(2);
+                let scallop = 0.06 * (ny * 8.0 + silk_t * 0.3).sin();
+                if u + fork + scallop > 1.02 {
+                    continue;
+                }
+                let ray = (ny * 6.5 - u * 1.4).cos();
+                let col = if u > 0.76 || ny.abs() > 0.84 {
+                    pal.betta_rim
+                } else if u < 0.22 {
+                    pal.betta_deep
+                } else if ray > 0.25 {
+                    pal.betta_fin
+                } else {
+                    pal.betta
+                };
+                set_clamped(p, tx, fy, col);
             }
         }
 
-        // Dorsal crown fin & ventral flowing ribbon
-        let dorsal_y = cy - 1.0 + breath * 0.12;
-        p.set(cx - dir * 0.6, dorsal_y, pal.betta_fin, true);
-        if !compact {
-            p.set(cx - dir * 1.6, dorsal_y - 0.3, pal.betta_hi, true);
-            p.set(cx - dir * 0.4, cy + 1.1, pal.betta_fin, true);
+        // 2. Swept-back dorsal veil crest arching over the rear half of the torso
+        let dorsal_steps = (body_rx * 2.4).ceil().max(3.0) as usize;
+        for i in 0..=dorsal_steps {
+            let u = i as f64 / dorsal_steps as f64;
+            let dx = lerp(
+                cx + dir * body_rx * 0.05,
+                tail_root_x - dir * tail_span * 0.06,
+                u,
+            );
+            let arch = (u * PI).sin().powf(0.85) * (fan_ry * 0.46);
+            let sway = (silk_t - u * 1.8).sin() * 0.20 * u;
+            let top_y = cy - body_ry * 0.62 - arch + sway;
+            let bot_y = cy - body_ry * 0.35;
+            let mut yy = top_y;
+            while yy <= bot_y {
+                let is_rim = yy < top_y + 0.65;
+                set_clamped(
+                    p,
+                    dx,
+                    yy,
+                    if is_rim { pal.betta_rim } else { pal.betta_fin },
+                );
+                yy += 0.75;
+            }
         }
 
-        // Sleek tapered iridescent body
-        let head_x = cx + dir * (body_len * 0.45);
-        p.set(cx - dir * 0.8, cy, pal.betta, true);
-        p.set(cx, cy, pal.betta_hi, true);
-        p.set(head_x, cy, pal.betta, true);
-        if !compact {
-            p.set(cx + dir * 0.5, cy - 0.5, pal.betta_hi, true);
+        // 3. Swept-back anal / ventral ribbon beneath the rear belly
+        for i in 0..=dorsal_steps {
+            let u = i as f64 / dorsal_steps as f64;
+            let dx = lerp(
+                cx - dir * body_rx * 0.05,
+                tail_root_x - dir * tail_span * 0.10,
+                u,
+            );
+            let drop = (u * PI * 0.92).sin().powf(0.85) * (fan_ry * 0.42);
+            let sway = (silk_t - u * 2.0 + 0.8).sin() * 0.24 * u;
+            let top_y = cy + body_ry * 0.35;
+            let bot_y = cy + body_ry * 0.60 + drop + sway;
+            let mut yy = top_y;
+            while yy <= bot_y {
+                let is_rim = yy > bot_y - 0.65;
+                set_clamped(p, dx, yy, if is_rim { pal.betta_fin } else { pal.betta });
+                yy += 0.75;
+            }
         }
 
-        // Bright head glint / luminous fin edge at night (exempt from sepia waiting)
-        if d.night > 0.35 {
-            p.lamp(cx, cy, pal.betta_hi);
+        // 4. Sleek tapered iridescent torso (`hero_tint` 0.21)
+        let bx0 = (cx - body_rx - 0.6).floor().max(0.0) as usize;
+        let bx1 = ((cx + body_rx + 0.6).ceil() as usize).min(p.w);
+        let by0 = (cy - body_ry - 0.5).floor().max(0.0) as usize;
+        let by1 = ((cy + body_ry + 0.5).ceil() as usize).min(p.h);
+        for y in by0..by1 {
+            let ny = (y as f64 + 0.25 - cy) / body_ry.max(0.45);
+            for x in bx0..bx1 {
+                let nx = ((x as f64 + 0.25 - cx) / body_rx.max(0.6)) * dir;
+                // Slightly fuller chest near head (nx > 0), sleek taper toward tail (nx < 0)
+                let taper = if nx < 0.0 {
+                    1.0 + nx * 0.32
+                } else {
+                    1.0 - nx * 0.16
+                };
+                let adj_y = ny / taper.max(0.35);
+                if nx * nx + adj_y * adj_y <= 1.05 {
+                    let col = if ny < -0.25 && nx > -0.35 {
+                        pal.betta_hi
+                    } else if ny > 0.42 {
+                        pal.betta_deep
+                    } else {
+                        pal.betta
+                    };
+                    set_clamped(p, x as f64, y as f64, col);
+                }
+            }
+        }
+
+        // Shimmering head / dorsal glint (lamp at night so betta glows serenely!)
+        let snout_x = cx + dir * (body_rx * 0.78);
+        if d.night > 0.30 {
+            let ly = cy.clamp(min_y, max_y);
+            p.lamp(cx + dir * body_rx * 0.15, ly, pal.betta_hi);
         } else {
-            p.set(head_x, cy, pal.betta_hi, true);
+            set_clamped(p, snout_x, cy, pal.betta_hi);
         }
-        // Tiny crisp eye dot on non-compact tanks (keeps tiny quadrant silhouette crisp)
-        if !compact {
-            p.dot(head_x + dir * 0.25, cy * 2.0 - 0.3, 0x0b111a);
+
+        // Tiny crisp dark eye pixel inside solid head QUAD (NO `p.dot()`!)
+        if p.h >= 12 && body_rx >= 2.1 {
+            let eye_x = cx + dir * (body_rx * 0.56);
+            let eye_y = cy - body_ry * 0.22;
+            set_clamped(p, eye_x, eye_y, 0x091019);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_plant_blade(
+        &self,
+        p: &mut Painter,
+        base_x: f64,
+        base_y: f64,
+        blade_h: f64,
+        min_y: f64,
+        work: f64,
+        salt: f64,
+        dark: u32,
+        mid: u32,
+        hi: u32,
+        broad: bool,
+        rotala: bool,
+        glow_tip: Option<u32>,
+    ) {
+        let steps = blade_h.ceil().max(2.0) as usize;
+        let p_phase = hash1(salt * 71.9 + self.seed) * TAU;
+        for s_i in 0..steps {
+            let frac = s_i as f64 / steps.max(1) as f64;
+            let lean = self.current * frac * frac * 3.0;
+            let sway = (self.phase * (0.34 + work * 0.36) + p_phase - frac * 2.2).sin()
+                * lerp(0.18, 0.88, work)
+                * frac
+                + (self.phase * 0.19 + p_phase * 1.7 - frac * 1.1).cos() * 0.16 * frac;
+            let px = base_x + lean + sway;
+            let py = base_y - s_i as f64;
+            if py <= min_y {
+                break;
+            }
+            let is_tip = s_i + 1 == steps;
+            let col = if frac > 0.66 {
+                hi
+            } else if frac > 0.32 {
+                mid
+            } else {
+                dark
+            };
+            if let Some(gc) = glow_tip.filter(|_| is_tip) {
+                p.lamp(px, py, gc);
+                continue;
+            }
+            p.set(px, py, col, false);
+            if broad && frac > 0.22 && frac < 0.80 && p.w >= 40 {
+                let side = if (s_i + salt as usize) % 2 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                p.set(
+                    px + side * 0.8,
+                    py,
+                    if frac > 0.55 { hi } else { mid },
+                    false,
+                );
+            } else if rotala && s_i >= 1 && s_i % 2 == 0 && p.w >= 34 {
+                // Paired delicate crimson Rotala stem leaves
+                p.set(px - 1.0, py, col, false);
+                p.set(px + 1.0, py, hi, false);
+            }
         }
     }
 
     fn render(&self, p: &mut Painter, d: &PixelDials) {
-        let w = p.w as f64;
-        let h = p.h as f64;
         if p.w == 0 || p.h == 0 {
             return;
         }
+        let w = p.w as f64;
+        let h = p.h as f64;
         let work = work_factor(&self.ps.dials, d.level);
-        let pal = self.palette(d);
+        let rest = self.ps.dials.at_rest();
+        let pal = self.palette(d, work);
         let compact = d.rows <= 5 || d.columns <= 16;
-        let wide = !d.tall && p.w >= 48;
+        let wide = !d.tall && p.w >= 64;
 
         let base_surf_y = if d.tall {
-            (h * 0.08).clamp(2.0, 6.0)
+            (h * 0.06).clamp(2.0, 5.0)
+        } else if h <= 8.0 {
+            1.0
         } else if compact {
-            1.2
+            1.3
         } else {
-            (h * 0.14).clamp(1.5, 4.0)
+            (h * 0.11).clamp(1.5, 3.2)
         };
         let sub_top = if d.tall {
-            (h - 6.0).max(base_surf_y + 6.0)
+            (h - 7.0).max(base_surf_y + 8.0)
+        } else if h <= 6.0 {
+            (h - 1.2).max(base_surf_y + 2.6)
         } else if compact {
-            (h - 1.5).max(base_surf_y + 2.5)
+            (h - 1.8).max(base_surf_y + 3.4)
         } else {
-            (h - (h * 0.16).clamp(2.0, 4.5)).max(base_surf_y + 3.0)
+            (h - (h * 0.18).clamp(2.4, 5.0)).max(base_surf_y + 4.0)
         };
-        let tank_l = if p.w >= 16 { 1.0 } else { 0.0 };
-        let tank_r = if p.w >= 16 { w - 2.0 } else { w - 1.0 };
+        let tank_l = if p.w >= 18 { 1.0 } else { 0.0 };
+        let tank_r = if p.w >= 18 { w - 2.0 } else { w - 1.0 };
         let tank_w = (tank_r - tank_l).max(4.0);
+        let col_h = (sub_top - base_surf_y).max(2.0);
 
-        // 1. Background water gradient + rimless air header
+        // 1. Turquoise-emerald vertical water gradient + rimless header + glistening meniscus
         for x in 0..p.w {
             let fx = x as f64;
             let sy = self.surface_y(fx, base_surf_y, work);
@@ -333,85 +713,98 @@ impl Aquarium {
                     p.set(fx, y as f64, pal.above, false);
                 } else {
                     let depth = clamp01((y as f64 - sy) / (sub_top - sy).max(1.0));
-                    let col = if depth < 0.45 {
-                        mix(pal.water_top, pal.water_mid, depth / 0.45)
+                    let col = if depth < 0.42 {
+                        mix(pal.water_top, pal.water_mid, depth / 0.42)
                     } else {
-                        mix(pal.water_mid, pal.water_bot, (depth - 0.45) / 0.55)
+                        mix(pal.water_mid, pal.water_bot, (depth - 0.42) / 0.58)
                     };
                     p.set(fx, y as f64, col, false);
                 }
             }
-            // Crisp glossy water meniscus line
+            // Continuous glossy specular water meniscus + soft underside reflection
             if sy >= 0.0 && sy < h - 1.0 {
-                let crest = clamp01((base_surf_y - sy) * 0.9 + 0.5);
+                let slope =
+                    ((fx * 0.19 - self.phase * (0.42 + work * 0.55)).cos() * 0.5 + 0.5).powf(1.5);
+                let crest = clamp01((base_surf_y - sy) * 1.1 + 0.55);
                 let sc = mix(
-                    pal.water_top,
+                    pal.surface_sub,
                     pal.surface,
-                    lerp(0.55, 0.95, crest * (0.4 + work * 0.6)),
+                    clamp01(0.45 + crest * 0.35 + slope * 0.25),
                 );
-                p.set(fx, sy.round(), sc, false);
-                if work > 0.25 && crest > 0.65 && (x + (self.phase * 1.4) as usize) % 3 == 0 {
-                    p.dot(fx, (sy * 2.0).max(0.0), pal.surface);
+                let s_row = sy.round();
+                p.set(fx, s_row, sc, false);
+                if s_row + 1.0 < sub_top {
+                    blend_px(p, fx, s_row + 1.0, pal.surface_sub, 0.30 * slope, false);
                 }
             }
         }
 
-        // 2. Overhead rimless LED light bar (bright twilight bar at night via `p.lamp`)
+        // 2. Overhead rimless twilight LED bar (`p.lamp` segments at night)
         if d.rows >= 4 {
             let step = if compact { 4 } else { 5 };
             let start_x = (tank_l + 2.0) as usize;
             let end_x = (tank_r - 1.0).max(tank_l + 2.0) as usize;
             for x in (start_x..end_x).step_by(step) {
-                if d.night > 0.25 {
+                if d.night > 0.22 || self.k_blue > 0.20 {
                     p.lamp(x as f64, 0.0, pal.led_rim);
-                } else if self.k_blue > 0.2 {
-                    p.set(x as f64, 0.0, pal.led_rim, false);
                 } else {
-                    blend_px(p, x as f64, 0.0, pal.led_rim, 0.45, false);
+                    blend_px(p, x as f64, 0.0, pal.led_rim, 0.48, false);
                 }
             }
-            // Gentle downward LED sheen at night
-            if d.night > 0.2 {
+            if d.night > 0.18 || self.k_blue > 0.20 {
+                let glow_k = (d.night * 0.24).max(self.k_blue * 0.22);
                 soft_orb(
                     p,
                     w * 0.5,
                     base_surf_y + 1.0,
-                    tank_w * 0.42,
+                    tank_w * 0.46,
                     pal.led_rim,
-                    d.night * 0.22,
+                    glow_k,
                     true,
                 );
             }
         }
 
-        // 3. Slanted caustic sunlight rays (faint steady gleam at idle; dazzling dancing shafts at 10)
-        let ray_vis = lerp(0.10, 0.40, work) * (1.0 - d.night * 0.68) * (1.0 - self.k_smoke * 0.65);
-        if ray_vis > 0.03 {
-            let ray_count = if wide {
-                7
-            } else if compact {
-                3
-            } else {
-                5
-            };
-            let slant = lerp(0.12, 0.34, work);
-            let y0 = (base_surf_y + 0.5).floor().max(0.0) as usize;
+        // 3. Sweeping animated volumetric sunlight god-rays (4–6 shafts spanning 100% width!)
+        let ray_count = if wide {
+            6
+        } else if compact {
+            4
+        } else {
+            5
+        };
+        let ray_vis = if d.night > 0.4 {
+            lerp(0.10, 0.20, d.night) * (1.0 - self.k_smoke * 0.65)
+        } else {
+            lerp(0.15, 0.36, work) * (1.0 - d.night * 0.45) * (1.0 - self.k_smoke * 0.65)
+        };
+        let slant = lerp(0.14, 0.32, work);
+        let mut floor_caustics: [(f64, f64, f64); 6] = [(0.0, 1.0, 0.0); 6];
+        if ray_vis > 0.02 {
+            let y0 = (base_surf_y + 0.6).floor().max(0.0) as usize;
             let y1 = (sub_top.ceil() as usize).min(p.h);
-            for r in 0..ray_count {
+            for (r, slot) in floor_caustics.iter_mut().enumerate().take(ray_count) {
                 let rf = r as f64;
-                let anchor = tank_l + (rf + 0.5) / ray_count as f64 * tank_w;
-                let drift = (self.phase * (0.18 + work * 0.45) + rf * 2.1 + self.seed).sin()
-                    * lerp(0.3, 2.6, work);
-                let width = lerp(1.0, 2.2, hash1(rf * 17.3 + self.seed));
-                let shimmer = 0.65 + 0.35 * (self.phase * (0.25 + work * 0.7) + rf * 3.7).cos();
+                let anchor = tank_l + (rf + 0.45) / ray_count as f64 * tank_w;
+                let drift = (self.phase * (0.14 + work * 0.18) + rf * 1.85 + self.seed).sin()
+                    * (tank_w * 0.075).clamp(1.0, 6.5);
+                let rw = lerp(
+                    1.2,
+                    (tank_w * 0.065).clamp(2.0, 5.2),
+                    hash1(rf * 17.3 + self.seed),
+                );
+                let shimmer = 0.68 + 0.32 * (self.phase * (0.18 + work * 0.22) + rf * 3.1).cos();
+                let bot_cx = anchor + drift + col_h * slant;
+                *slot = (bot_cx, rw * 1.25, shimmer * ray_vis);
                 for y in y0..y1 {
                     let dy = y as f64 - base_surf_y;
-                    let fade = (1.0 - dy / (sub_top - base_surf_y).max(1.0)).powf(1.25);
+                    let fade = (1.0 - dy / col_h * 0.72).powf(1.15);
                     let rx = anchor + drift + dy * slant;
-                    let x0 = (rx - width).floor().max(tank_l) as usize;
-                    let x1 = ((rx + width).ceil() as usize).min(p.w);
+                    let cur_w = rw * (0.78 + dy / col_h * 0.48);
+                    let x0 = (rx - cur_w).floor().max(tank_l) as usize;
+                    let x1 = ((rx + cur_w).ceil() as usize).min(p.w);
                     for x in x0..x1 {
-                        let dist = (x as f64 - rx).abs() / width.max(0.5);
+                        let dist = (x as f64 - rx).abs() / cur_w.max(0.5);
                         if dist < 1.0 {
                             let core = (1.0 - dist * dist) * fade * shimmer * ray_vis;
                             add_px(p, x as f64, y as f64, pal.caustic, core);
@@ -421,72 +814,137 @@ impl Aquarium {
             }
         }
 
-        // 4. Sculpted dark substrate slope + Iwagumi rocks
+        // 4. Deep background Vallisneria blades filling lower rear crevices & banks
+        let back_n = if wide {
+            22
+        } else if d.tall {
+            10
+        } else if compact {
+            7
+        } else {
+            12
+        };
+        for i in 0..back_n {
+            let fi = i as f64;
+            let nx = (fi + 0.5) / back_n as f64 + (hash1(fi * 11.7 + self.seed) - 0.5) * 0.05;
+            let edge_boost = if !(0.28..=0.72).contains(&nx) {
+                1.0
+            } else {
+                0.45
+            };
+            let hf = (0.20 + hash1(fi * 31.3 + self.seed) * 0.36) * edge_boost;
+            let bx = tank_l + clamp01(nx) * tank_w;
+            let by = self.ground_y(bx, w, sub_top, h, wide) - 0.2;
+            self.draw_plant_blade(
+                p,
+                bx,
+                by,
+                col_h * hf,
+                base_surf_y + 0.6,
+                work,
+                fi + 100.0,
+                pal.plant_back,
+                pal.plant_back,
+                pal.plant_dark,
+                false,
+                false,
+                None,
+            );
+        }
+
+        // 5. Sculpted multi-tone river sand & pebble substrate + sunlit floor caustics
         for x in 0..p.w {
             let fx = x as f64;
-            let nx = fx / w.max(1.0);
-            let mound = if wide {
-                (nx * TAU).sin() * 0.75 + (nx * 9.0 + self.seed).cos() * 0.4
-            } else {
-                ((nx - 0.35) * 3.8).cos() * 0.65
-            };
-            let top_y = (sub_top - mound.max(0.0)).min(h - 1.0);
+            let top_y = self.ground_y(fx, w, sub_top, h, wide);
             let y0 = top_y.floor().max(0.0) as usize;
+            let mut c_lift = 0.0_f64;
+            for &(cx, cw, cs) in floor_caustics.iter().take(ray_count) {
+                let d_ray = (fx - cx).abs() / cw.max(0.5);
+                if d_ray < 1.0 {
+                    c_lift = c_lift.max((1.0 - d_ray * d_ray) * cs * 0.85);
+                }
+            }
             for y in y0..p.h {
                 let grain = hash1(fx * 37.0 + y as f64 * 91.0 + self.seed);
-                let c = if (y == y0 && grain > 0.35) || grain > 0.72 {
-                    pal.gravel_hi
+                let depth_s = (y - y0) as f64 / p.h.saturating_sub(y0).max(1) as f64;
+                let mut c = if y == y0 {
+                    if grain > 0.62 {
+                        pal.sand_hi
+                    } else {
+                        pal.sand_mid
+                    }
+                } else if grain > 0.82 && depth_s < 0.7 {
+                    pal.pebble
+                } else if grain > 0.48 && depth_s < 0.55 {
+                    pal.sand_mid
                 } else {
-                    pal.gravel_lo
+                    pal.sand_lo
                 };
+                if y == y0 && c_lift > 0.03 {
+                    c = mix(c, pal.caustic, clamp01(c_lift));
+                }
                 p.set(fx, y as f64, c, false);
             }
         }
 
-        // Secondary Iwagumi stones (especially prominent in wide band)
+        // 6. Buried rounded Iwagumi Seiryu dragon-stones
         let stone_spots: &[(f64, f64, f64)] = if wide {
-            &[(0.18, 3.2, 2.2), (0.68, 4.2, 3.0), (0.76, 2.6, 1.8)]
+            &[
+                (0.16, 4.0, 2.4),
+                (0.22, 2.5, 1.6),
+                (0.66, 4.8, 3.0),
+                (0.74, 3.0, 2.0),
+                (0.84, 3.6, 2.2),
+            ]
         } else if d.tall {
-            &[(0.24, 3.6, 2.8), (0.78, 3.0, 2.2)]
+            &[(0.22, 4.2, 3.2), (0.34, 2.6, 1.9), (0.80, 3.6, 2.6)]
         } else if !compact {
-            &[(0.74, 2.8, 1.8)]
+            &[(0.18, 3.0, 1.9), (0.74, 3.8, 2.5), (0.82, 2.4, 1.6)]
+        } else if p.w >= 26 {
+            &[(0.76, 2.4, 1.4)]
         } else {
             &[]
         };
         for &(nx, rx, ry) in stone_spots {
             let scx = tank_l + nx * tank_w;
-            let scy = sub_top;
+            let scy = self.ground_y(scx, w, sub_top, h, wide) + 0.3;
             let x0 = (scx - rx).floor().max(0.0) as usize;
             let x1 = ((scx + rx).ceil() as usize).min(p.w);
             let y0 = (scy - ry).floor().max(0.0) as usize;
-            let y1 = (scy.ceil() as usize).min(p.h);
+            let y1 = ((scy + 0.8).ceil() as usize).min(p.h);
             for y in y0..y1 {
                 for x in x0..x1 {
                     let dx = (x as f64 - scx) / rx.max(1.0);
                     let dy = (y as f64 - scy) / ry.max(1.0);
-                    if dx * dx + dy * dy <= 1.0 {
-                        let c = if dy < -0.35 && dx < 0.25 {
+                    // Subtle faceted Seiryu stone ridge line
+                    let ridge = 0.14 * (dx * 3.5 + nx * 12.0).sin();
+                    if dx * dx + (dy - ridge).powi(2) <= 1.0 {
+                        let c = if dy < -0.32 && dx < 0.25 {
                             pal.rock_hi
+                        } else if dx > 0.38 || dy > 0.25 {
+                            pal.rock_dark
                         } else {
                             pal.rock
                         };
-                        p.set(x as f64, y as f64, c, false);
+                        p.set(x as f64, y as f64, c, !compact);
                     }
                 }
             }
         }
 
-        // Tall mode sunken terracotta amphora on the seabed
-        if d.tall && p.w >= 14 {
+        // Tall mode sunken terracotta amphora resting tilted on the sandy floor
+        if d.tall && p.w >= 16 {
             let ax = tank_l + tank_w * 0.62;
-            let ay = sub_top - 1.6;
-            for dy in -2i32..=1 {
-                for dx in -3i32..=3 {
-                    let fx = dx as f64 / 3.2;
-                    let fy = dy as f64 / 1.8;
+            let ay = sub_top - 1.8;
+            for dy in -2i32..=2 {
+                for dx in -4i32..=3 {
+                    let fx = dx as f64 / 3.8;
+                    let fy = dy as f64 / 2.1;
                     if fx * fx + fy * fy <= 1.0 {
-                        let c = if dy < 0 {
-                            mix(pal.amphora, 0xffe0c0, 0.22)
+                        let c = if dy < 0 && dx > -2 {
+                            pal.amphora_hi
+                        } else if dy > 0 {
+                            mix(pal.amphora, 0x160d12, 0.38)
                         } else {
                             pal.amphora
                         };
@@ -494,296 +952,505 @@ impl Aquarium {
                     }
                 }
             }
-            // Amphora neck & dark interior shadow
-            p.set(ax - 3.5, ay - 0.5, pal.amphora, true);
-            p.set(ax - 4.0, ay, 0x160e10, true);
-        }
-
-        // 5. Lush swaying Vallisneria / sword plants (or tall vertical kelp ribbons)
-        let plant_count = if wide {
-            14
-        } else if d.tall {
-            8
-        } else if compact {
-            5
-        } else {
-            8
-        };
-        let col_h = (sub_top - base_surf_y).max(2.0);
-        for i in 0..plant_count {
-            let fi = i as f64;
-            let cluster_x = if i % 2 == 0 {
-                // Left botanical bank
-                0.08 + hash1(fi * 19.1 + self.seed) * (if wide { 0.34 } else { 0.26 })
+            // Amphora neck lip & dark hollow mouth
+            p.set(ax - 4.0, ay - 0.6, pal.amphora_hi, true);
+            p.set(ax - 4.0, ay + 0.6, pal.amphora, true);
+            p.set(ax - 4.5, ay, 0x0d090d, true);
+            if d.night > 0.28 || self.k_blue > 0.25 {
+                p.lamp(ax + 1.0, ay - 2.2, pal.moss_glow);
             } else {
-                // Right botanical bank
-                0.66 + hash1(fi * 23.7 + self.seed) * (if wide { 0.28 } else { 0.26 })
-            };
-            let base_x = tank_l + cluster_x * tank_w;
-            let max_h_frac = if d.tall {
-                0.38 + hash1(fi * 43.3 + self.seed) * 0.48
-            } else if compact {
-                0.36 + hash1(fi * 43.3 + self.seed) * 0.34
-            } else {
-                0.32 + hash1(fi * 43.3 + self.seed) * 0.46
-            };
-            let blade_h = (col_h * max_h_frac).max(2.0);
-            let steps = blade_h.ceil() as usize;
-            let p_phase = hash1(fi * 71.9 + self.seed) * TAU;
-            for s_i in 0..steps {
-                let frac = s_i as f64 / steps.max(1) as f64;
-                let lean = self.current * frac * frac * (if d.tall { 2.8 } else { 3.6 });
-                let breath = (self.phase * (0.28 + work * 0.55) + p_phase - frac * 2.4).sin()
-                    * lerp(0.22, 1.05, work)
-                    * frac;
-                let px = base_x + lean + breath;
-                let py = sub_top - 0.4 - s_i as f64;
-                if py > base_surf_y + 0.5 {
-                    let is_tip = s_i + 1 == steps;
-                    let col = if is_tip && (d.night > 0.35 || self.k_blue > 0.25) && i % 3 == 0 {
-                        mix(
-                            pal.plant_hi,
-                            pal.moss_glow,
-                            (d.night * 0.78).max(self.k_blue * 0.65),
-                        )
-                    } else if frac > 0.55 {
-                        pal.plant_hi
-                    } else {
-                        pal.plant_dark
-                    };
-                    p.set(px, py, col, false);
-                    // Kelp side frond dot in tall cylinder tank
-                    if d.tall && s_i > 2 && s_i % 4 == 0 {
-                        let side = if (s_i / 4 + i) % 2 == 0 { 1.0 } else { -1.0 };
-                        p.dot(px + side, py * 2.0, pal.plant_hi);
-                    }
-                }
+                p.set(ax + 1.0, ay - 2.2, pal.plant_hi, true);
             }
         }
 
-        // 6. Sculpted arched bogwood driftwood + glowing night moss tips
-        let arch_l = tank_l + tank_w * (if wide { 0.28 } else { 0.22 });
-        let arch_r = tank_l + tank_w * (if wide { 0.52 } else { 0.58 });
+        // 7. Mid red Rotala accent stems + bright foreground lime-emerald sword/kelp forest
+        let glow_active = d.night > 0.30 || self.k_blue > 0.25;
+        let rotala_spots: &[(f64, f64)] = if wide {
+            &[(0.19, 0.56), (0.24, 0.44), (0.76, 0.52), (0.81, 0.42)]
+        } else if d.tall {
+            &[(0.18, 0.28), (0.82, 0.26)]
+        } else if !compact {
+            &[(0.21, 0.54), (0.79, 0.48)]
+        } else if p.w >= 26 {
+            &[(0.20, 0.50)]
+        } else {
+            &[]
+        };
+        for (ri, &(nx, hf)) in rotala_spots.iter().enumerate() {
+            let bx = tank_l + nx * tank_w;
+            let by = self.ground_y(bx, w, sub_top, h, wide) - 0.2;
+            self.draw_plant_blade(
+                p,
+                bx,
+                by,
+                col_h * hf,
+                base_surf_y + 0.7,
+                work,
+                ri as f64 + 50.0,
+                pal.rotala_dark,
+                pal.rotala_dark,
+                pal.rotala_hi,
+                false,
+                true,
+                None,
+            );
+        }
+
+        let fg_plants = if wide {
+            16
+        } else if d.tall {
+            8
+        } else if compact {
+            6
+        } else {
+            10
+        };
+        for i in 0..fg_plants {
+            let fi = i as f64;
+            let left = i % 2 == 0;
+            let nx = if d.tall {
+                if left {
+                    0.05 + hash1(fi * 19.1 + self.seed) * 0.14
+                } else {
+                    0.81 + hash1(fi * 23.7 + self.seed) * 0.14
+                }
+            } else if left {
+                0.04 + hash1(fi * 19.1 + self.seed) * (if wide { 0.24 } else { 0.22 })
+            } else {
+                (if wide { 0.73 } else { 0.75 })
+                    + hash1(fi * 23.7 + self.seed) * (if wide { 0.23 } else { 0.21 })
+            };
+            let hf = if d.tall {
+                0.48 + hash1(fi * 43.3 + self.seed) * 0.42
+            } else if compact {
+                0.42 + hash1(fi * 43.3 + self.seed) * 0.36
+            } else {
+                0.38 + hash1(fi * 43.3 + self.seed) * 0.46
+            };
+            let bx = tank_l + nx * tank_w;
+            let by = self.ground_y(bx, w, sub_top, h, wide) - 0.2;
+            let tip_glow = if glow_active && i % 3 == 0 {
+                Some(mix(
+                    pal.plant_hi,
+                    pal.moss_glow,
+                    (d.night * 0.85).max(self.k_blue * 0.82),
+                ))
+            } else {
+                None
+            };
+            self.draw_plant_blade(
+                p,
+                bx,
+                by,
+                col_h * hf,
+                base_surf_y + 0.6,
+                work,
+                fi,
+                pal.plant_dark,
+                pal.plant_mid,
+                pal.plant_hi,
+                d.tall || i % 3 == 0,
+                false,
+                tip_glow,
+            );
+        }
+
+        // 8. Smooth arched textured bogwood driftwood crowned with bright green moss tufts
+        let arch_l = tank_l + tank_w * (if wide { 0.27 } else { 0.22 });
+        let arch_r = tank_l + tank_w * (if wide { 0.54 } else { 0.60 });
         let arch_h = if d.tall {
-            (col_h * 0.16).clamp(3.0, 9.0)
+            (col_h * 0.14).clamp(3.0, 9.0)
         } else if compact {
             (col_h * 0.36).clamp(1.6, 2.8)
         } else {
-            (col_h * 0.34).clamp(2.5, 6.0)
+            (col_h * 0.34).clamp(2.8, 6.2)
         };
-        let arch_steps = ((arch_r - arch_l) * 1.4).ceil().max(6.0) as usize;
+        let arch_steps = ((arch_r - arch_l) * 1.6).ceil().max(6.0) as usize;
         for i in 0..=arch_steps {
             let f = i as f64 / arch_steps as f64;
             let ax = lerp(arch_l, arch_r, f);
-            let curve = (f * std::f64::consts::PI).sin().powf(0.85);
+            let curve = (f * PI).sin().powf(0.82);
             let ay = sub_top - curve * arch_h;
             p.set(ax, ay, pal.wood_hi, true);
-            if ay + 1.0 <= sub_top && (!compact || f < 0.28 || f > 0.72) {
-                p.set(ax, ay + 1.0, pal.wood, true);
+            if ay + 0.9 <= sub_top + 0.4 && (!compact || f < 0.26 || f > 0.74) {
+                p.set(ax, ay + 0.9, pal.wood, true);
             }
-            // Night glowing moss/anemone buds clinging to top of arch
-            if (i == arch_steps / 3 || i == (arch_steps * 2) / 3) && ay - 1.0 > base_surf_y {
-                if d.night > 0.3 {
-                    p.lamp(ax, ay - 0.8, mix(pal.plant_hi, pal.moss_glow, d.night));
+            if !compact && ay + 1.8 <= sub_top + 0.4 && (f < 0.20 || f > 0.80) {
+                p.set(ax, ay + 1.8, pal.wood_dark, true);
+            }
+            // Small graceful forked driftwood spur
+            if !compact && i == (arch_steps * 2) / 5 && ay - 1.8 > base_surf_y {
+                p.set(ax - 1.0, ay - 0.9, pal.wood_hi, true);
+                p.set(ax - 2.0, ay - 1.7, pal.wood, true);
+            }
+            // Tiny bright green moss tufts crowning the arch (softly glowing at night!)
+            let is_moss = i == arch_steps / 4 || i == arch_steps / 2 || i == (arch_steps * 3) / 4;
+            if is_moss && ay - 0.9 > base_surf_y {
+                if glow_active && i != arch_steps / 2 {
+                    p.lamp(
+                        ax,
+                        ay - 0.85,
+                        mix(pal.plant_hi, pal.moss_glow, d.night.max(self.k_blue)),
+                    );
                 } else {
-                    p.set(ax, ay - 0.8, pal.plant_hi, false);
+                    p.set(ax, ay - 0.85, pal.plant_hi, true);
                 }
             }
         }
-
-        // Tall tank secondary mid-column driftwood shelf
-        if d.tall && col_h > 24.0 {
-            let shelf_y = base_surf_y + col_h * 0.52;
-            let shelf_len = tank_w * 0.36;
+        // Tall cylinder tank secondary mid-column driftwood branch
+        if d.tall && col_h > 26.0 {
+            let shelf_y = base_surf_y + col_h * 0.50;
+            let shelf_len = tank_w * 0.42;
             for i in 0..(shelf_len.ceil() as usize) {
                 let f = i as f64 / shelf_len.max(1.0);
                 let sx = tank_l + 1.0 + i as f64;
-                let sy = shelf_y - (f * 1.4).sin() * 1.8;
+                let sy = shelf_y - (f * 1.5).sin() * 2.2;
                 p.set(sx, sy, pal.wood_hi, true);
-                if d.night > 0.3 && i == (shelf_len * 0.65) as usize {
+                if f < 0.7 {
+                    p.set(sx, sy + 1.0, pal.wood, true);
+                }
+                if glow_active && i == (shelf_len * 0.62) as usize {
                     p.lamp(sx, sy - 1.0, pal.moss_glow);
+                } else if i == (shelf_len * 0.35) as usize {
+                    p.set(sx, sy - 1.0, pal.plant_hi, true);
                 }
             }
         }
 
-        // 7. Shimmering cardinal-tetra school (rests tucked at idle; wheels smoothly 2 -> 10)
-        let max_tetra = if wide {
-            14
-        } else if d.tall {
-            11
-        } else if compact {
-            4
-        } else {
-            8
-        };
-        let active_tetra = if self.ps.dials.at_rest() {
-            (max_tetra / 3).max(1)
-        } else {
-            ((max_tetra as f64) * lerp(0.45, 1.0, work)).round() as usize
-        };
-        let sc_cx =
-            tank_l + tank_w * (0.52 + (self.school_t * 0.55).sin() * lerp(0.02, 0.28, work));
-        let sc_cy = lerp(
-            base_surf_y + 1.8,
-            sub_top - 2.0,
-            0.35 + (self.school_t * 0.9).cos() * lerp(0.02, 0.22, work),
-        );
-        let sc_dir = if (self.school_t * 0.55).cos() >= 0.0 {
-            1.0
-        } else {
-            -1.0
-        };
-        for i in 0..active_tetra {
-            let fi = i as f64;
-            let ox = (hash1(fi * 13.3 + self.seed) - 0.5) * lerp(4.0, 11.0, work)
-                + (self.phase * 0.4 + fi).sin() * 0.4;
-            let oy = (hash1(fi * 29.7 + self.seed) - 0.5)
-                * lerp(1.5, if d.tall { 14.0 } else { 4.2 }, work)
-                + (self.phase * 0.5 + fi * 1.7).cos() * 0.25;
-            let tx = (sc_cx + ox).clamp(tank_l + 1.0, (tank_r - 1.0).max(tank_l + 1.0));
-            let ty = (sc_cy + oy).clamp(base_surf_y + 1.2, (sub_top - 1.0).max(base_surf_y + 1.2));
-            if d.night > 0.35 {
-                // Bioluminescent neon-tetra stripe gleams in the dark!
-                p.dot(tx, ty * 2.0, pal.tetra_stripe);
-                if i % 3 == 0 {
-                    add_px(p, tx, ty, pal.tetra_stripe, d.night * 0.26);
-                }
+        // 9. Bottom-dwelling tank life: grazing cherry shrimp & speckled corydoras catfish!
+        if p.w >= 26 && col_h >= 4.0 {
+            // Tiny bright red cherry shrimp grazing slowly across the driftwood arch
+            let sf = 0.24 + 0.52 * (0.5 + 0.5 * (self.critter_t * 0.85 + self.seed).sin());
+            let sdir = if (self.critter_t * 0.85 + self.seed).cos() >= 0.0 {
+                1.0
             } else {
-                p.dot(tx, ty * 2.0, pal.tetra_stripe);
-                p.dot(tx - sc_dir * 0.9, ty * 2.0 + 1.0, pal.tetra_belly);
+                -1.0
+            };
+            let sh_x = lerp(arch_l, arch_r, sf);
+            let sh_y =
+                (sub_top - (sf * PI).sin().powf(0.82) * arch_h - 0.85).max(base_surf_y + 1.0);
+            p.set(sh_x, sh_y, pal.shrimp, true);
+            p.set(
+                sh_x - sdir,
+                sh_y + 0.2,
+                mix(pal.shrimp, 0xffc8bc, 0.35),
+                true,
+            );
+        }
+        if p.w >= 40 && col_h >= 6.0 {
+            // Cute speckled corydoras catfish scuttling/resting along the sandy floor
+            let raw = (self.critter_t * 0.55 + self.seed * 2.1).sin();
+            // Slight flat plateau near extremes so it pauses calmly to forage
+            let cf = 0.5 + 0.34 * (raw * 1.25).clamp(-1.0, 1.0);
+            let cdir = if (self.critter_t * 0.55 + self.seed * 2.1).cos() >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let cx = tank_l + cf * tank_w;
+            let cy = (self.ground_y(cx, w, sub_top, h, wide) - 0.8).max(base_surf_y + 1.5);
+            p.set(cx + cdir * 0.8, cy, pal.cory_hi, true);
+            p.set(cx, cy, pal.cory, true);
+            p.set(cx - cdir, cy, pal.cory_hi, true);
+            if !compact {
+                p.set(cx, (cy - 0.7).max(base_surf_y + 1.2), pal.cory, true);
             }
         }
 
-        // 8. Companion species fish (`Crew`) emerging from behind driftwood arch
+        // 10. Companion species tank-mates (`Crew`): gourami/danio & striped angelfish!
         let home_x = (arch_l + arch_r) * 0.5;
-        let home_y = (sub_top - 1.4).max(base_surf_y + 1.5);
+        let home_y = (sub_top - 1.5).max(base_surf_y + 1.5);
         for m in &self.crew.mates {
             let fc = companion_color(m.slot, m.seed);
+            let fc_hi = mix(fc, 0xffffff, 0.42);
+            let fc_sh = mix(fc, 0x0a1222, 0.34);
             let slot_nx = match m.slot % 4 {
-                0 => 0.26,
-                1 => 0.76,
-                2 => 0.36,
-                _ => 0.64,
+                0 => 0.24,
+                1 => 0.78,
+                2 => 0.35,
+                _ => 0.66,
             };
             let slot_ny = match m.slot % 4 {
-                0 => 0.30,
-                1 => 0.58,
-                2 => 0.70,
+                0 => 0.28,
+                1 => 0.56,
+                2 => 0.68,
                 _ => 0.26,
             };
-            let rest = resting(Some(m)) || self.ps.dials.at_rest();
-            let roam_x = if rest {
-                (self.phase * 0.2 + m.seed * TAU).sin() * 0.35
+            let m_rest = resting(Some(m)) || rest;
+            let rate = 0.011 + m.slot as f64 * 0.002;
+            let ang = d.t * rate + m.seed * TAU;
+            let roam_x = if m_rest {
+                (self.phase * 0.14 + m.seed * TAU).sin() * 0.35
             } else {
-                (d.t * (0.06 + m.slot as f64 * 0.01) + m.seed * TAU).cos()
-                    * (tank_w * 0.14).min(8.0)
-                    * m.busy
+                ang.cos() * (tank_w * 0.16).min(10.0) * m.busy
             };
-            let roam_y =
-                (d.t * 0.08 + m.seed * 6.0).sin() * if rest { 0.25 } else { 0.9 * m.busy + 0.25 };
+            let roam_y = (d.t * 0.014 + m.seed * 6.0).sin()
+                * if m_rest { 0.18 } else { 0.80 * m.busy + 0.18 };
             let target_x = (tank_l + slot_nx * tank_w + roam_x)
-                .clamp(tank_l + 2.0, (tank_r - 2.0).max(tank_l + 2.0));
+                .clamp(tank_l + 2.5, (tank_r - 2.5).max(tank_l + 2.5));
             let target_y = lerp(
                 base_surf_y + 1.6,
-                (sub_top - 1.4).max(base_surf_y + 1.6),
+                (sub_top - 1.6).max(base_surf_y + 1.6),
                 slot_ny,
             ) + roam_y;
             let fx = lerp(home_x, target_x, m.here);
             let fy = lerp(home_y, target_y, m.here)
-                .clamp(base_surf_y + 1.1, (sub_top - 0.8).max(base_surf_y + 1.1));
-            let fdir = if rest {
+                .clamp(base_surf_y + 1.2, (sub_top - 1.0).max(base_surf_y + 1.2));
+            let fdir = if m_rest {
                 if m.slot % 2 == 0 {
                     1.0
                 } else {
                     -1.0
                 }
-            } else if (d.t * (0.06 + m.slot as f64 * 0.01) + m.seed * TAU).sin() <= 0.0 {
+            } else if ang.sin() <= 0.0 {
                 1.0
             } else {
                 -1.0
             };
 
-            // Distinct companion silhouette: body + tinted tail pixel
-            p.set(fx, fy, fc, true);
-            p.set(fx - fdir, fy, mix(fc, 0xffffff, 0.32), true);
+            // Crisp chunky 4-5 px individual species silhouettes (pure QUAD `keep: true`)
             if !compact && m.slot % 2 == 1 {
-                // Slightly taller angelfish/discus silhouette for odd slots
-                p.set(
-                    fx,
-                    (fy - 0.8).max(base_surf_y + 1.0),
-                    mix(fc, 0x0b1220, 0.25),
-                    true,
-                );
+                // Tall graceful striped angelfish silhouette
+                p.set(fx + fdir, fy, fc_hi, true);
+                p.set(fx, fy, fc, true);
+                p.set(fx - fdir, fy, fc_sh, true);
+                p.set(fx - fdir * 2.0, fy, fc_hi, true);
+                p.set(fx, (fy - 1.0).max(base_surf_y + 0.8), fc_hi, true);
+                p.set(fx, (fy + 1.0).min(sub_top - 0.6), fc, true);
+            } else {
+                // Sleek dwarf gourami / gold danio silhouette
+                p.set(fx + fdir, fy, fc_hi, true);
+                p.set(fx, fy, fc, true);
+                p.set(fx - fdir, fy, fc, true);
+                p.set(fx - fdir * 2.0, fy, fc_hi, true);
+                if !compact {
+                    p.set(
+                        fx - fdir * 0.5,
+                        (fy - 0.8).max(base_surf_y + 0.8),
+                        fc_sh,
+                        true,
+                    );
+                }
             }
             if m.waiting && beckon(m, d.t) {
-                // Blow a rising glowing surface bubble ring when waiting
                 let ring_y = lerp(
-                    fy * 2.0 - 2.0,
-                    base_surf_y * 2.0 + 1.0,
-                    (d.t * 0.06).fract(),
+                    fy * 2.0 - 2.5,
+                    base_surf_y * 2.0 + 1.5,
+                    (d.t * 0.032).fract(),
                 );
-                dot_ring(p, fx + fdir, ring_y, 1.8, 0xffe074);
-                p.lamp(fx + fdir * 0.5, fy, 0xffe074);
-            } else if d.night > 0.35 && !rest {
+                draw_bubble_ring(
+                    p,
+                    fx + fdir * 1.4,
+                    ring_y,
+                    1.5,
+                    base_surf_y * 2.0,
+                    0xfff4b0,
+                    0xffe066,
+                    0xc8a438,
+                );
+                p.lamp(fx + fdir, fy, 0xffe066);
+            } else if d.night > 0.35 && !m_rest {
                 p.lamp(fx, fy, mix(fc, 0xffffff, 0.28));
             }
             if finished(Some(m)) {
-                p.dot(fx, fy * 2.0 - 1.5, pal.caustic);
+                safe_dot(p, fx, (fy * 2.0 - 2.0).max(0.0), pal.caustic);
             }
             if failed(Some(m)) {
-                p.dot(
+                safe_dot(
+                    p,
                     fx,
-                    (fy * 2.0 - 1.5 - (1.0 - m.here) * 5.0).max(0.0),
+                    (fy * 2.0 - 2.0 - (1.0 - m.here) * 5.0).max(0.0),
                     pal.bubble,
                 );
             }
         }
 
-        // 9. Hero Betta fish
+        // 11. Subtle curved glass lily-pipe outflow on upper-left wall
+        if p.w >= 36 && p.h >= 10 {
+            let py = (base_surf_y + 1.2).min(sub_top - 2.0);
+            blend_px(p, tank_l + 0.4, py, pal.glass_rim, 0.72, false);
+            blend_px(p, tank_l + 1.4, py + 0.5, pal.glass_rim, 0.58, false);
+            blend_px(
+                p,
+                tank_l + 0.4,
+                (py - 1.0).max(0.0),
+                pal.glass_rim,
+                0.55,
+                false,
+            );
+        }
+
+        // 12. Hero Halfmoon Betta fish (bold foreground star!)
         let bx = tank_l + self.betta_nx * tank_w;
         let by = lerp(
-            base_surf_y + 1.6,
-            (sub_top - 1.6).max(base_surf_y + 1.6),
+            base_surf_y + (if compact { 1.8 } else { 2.6 }),
+            (sub_top - (if compact { 1.6 } else { 2.4 })).max(base_surf_y + 1.8),
             self.betta_ny,
-        ) + (self.phase * 0.55).sin() * lerp(0.18, 0.38, work);
-        self.draw_betta(p, &pal, bx, by, self.betta_dir, work, d, compact);
+        ) + (self.phase * 0.48).sin() * lerp(0.14, 0.30, work);
+        self.draw_betta(
+            p,
+            &pal,
+            bx,
+            by,
+            self.betta_dir,
+            work,
+            d,
+            col_h,
+            base_surf_y,
+            sub_top,
+        );
 
-        // 10. CO2 pearling micro-bubbles & high-activity filter aeration curtain
-        for b in &self.bubbles {
-            let sx = b.x + (self.phase * 0.9 + b.wobble).sin() * 0.45;
-            if b.y >= base_surf_y * 2.0 && sx >= tank_l && sx <= tank_r {
-                let c = if b.bright {
-                    pal.surface
+        // 13. Cohesive shimmering cardinal-tetra school (drawn with `safe_dot` over open water!)
+        let max_tetra = if wide && p.w >= 120 {
+            18
+        } else if wide {
+            15
+        } else if d.tall {
+            13
+        } else if p.w >= 40 {
+            11
+        } else if p.w >= 24 {
+            6
+        } else {
+            3
+        };
+        let active_tetra = if rest {
+            (max_tetra / 3).clamp(2, 6)
+        } else {
+            (max_tetra as f64 * lerp(0.55, 1.0, work)).round() as usize
+        };
+        let night_bio = d.night > 0.32 || self.k_blue > 0.35;
+        for i in 0..active_tetra {
+            let fi = i as f64;
+            let (tx, ty, tdir) = if rest {
+                // Quiet resting cluster hovering peacefully among the left aquatic leaves
+                let rx = tank_l
+                    + tank_w * (0.14 + hash1(fi * 13.3 + self.seed) * 0.17)
+                    + (self.phase * 0.32 + fi * 1.4).sin() * 0.45;
+                let ry = lerp(
+                    base_surf_y + 1.8,
+                    (sub_top - 1.6).max(base_surf_y + 1.8),
+                    0.34 + hash1(fi * 29.7 + self.seed) * 0.38,
+                ) + (self.phase * 0.36 + fi * 2.1).cos() * 0.22;
+                (rx, ry, 1.0)
+            } else {
+                // Synchronized wall-to-wall sweeping figure-8 school ribbon!
+                let lag = fi * lerp(0.08, 0.14, work);
+                let st = self.school_t - lag;
+                let amp_x = lerp(0.24, 0.42, work);
+                let amp_y = if d.tall {
+                    lerp(0.22, 0.34, work)
                 } else {
-                    mix(pal.water_mid, pal.bubble, clamp01(b.life * 1.4))
+                    lerp(0.14, 0.28, work)
                 };
-                p.dot(sx, b.y, c);
+                let spread_x = (hash1(fi * 17.3 + self.seed) - 0.5) * 4.2;
+                let spread_y =
+                    (hash1(fi * 41.9 + self.seed) - 0.5) * if d.tall { 5.0 } else { 2.4 };
+                let rx = tank_l + tank_w * (0.50 + st.sin() * amp_x) + spread_x;
+                let ry = lerp(
+                    base_surf_y + 1.4,
+                    (sub_top - 1.4).max(base_surf_y + 1.4),
+                    0.42 + (st * 2.0).sin() * amp_y,
+                ) + spread_y
+                    + (self.phase * 0.42 + fi * 1.9).sin() * 0.22;
+                let dir = if st.cos() >= 0.0 { 1.0 } else { -1.0 };
+                (rx, ry, dir)
+            };
+            let cx = tx.clamp(tank_l + 1.0, (tank_r - 1.0).max(tank_l + 1.0));
+            let cy = ty.clamp(base_surf_y + 1.1, (sub_top - 1.0).max(base_surf_y + 1.1));
+            let dy = cy * 2.0;
+            if night_bio {
+                // Bioluminescent neon-cyan dot + faint trailing blue glow
+                safe_dot(p, cx, dy, pal.tetra_stripe);
+                if !rest {
+                    safe_dot(p, cx - tdir * 1.2, dy, pal.tetra_trail);
+                    if i % 2 == 0 {
+                        let col_i = (cx as usize) >> 1;
+                        let row_i = (dy as usize) >> 2;
+                        if !cell_has_keep(p, col_i, row_i) {
+                            add_px(p, cx, cy, pal.tetra_trail, 0.24 * d.night.max(self.k_blue));
+                        }
+                    }
+                }
+            } else {
+                // Vivid electric-cyan upper stripe + crimson belly
+                safe_dot(p, cx, dy, pal.tetra_stripe);
+                safe_dot(p, cx - tdir * 0.9, dy + 1.0, pal.tetra_belly);
             }
         }
 
-        // 11. Rimless glass tank side edges & subtle corner highlight
-        if p.w >= 16 {
+        // 14. Slow hollow ringed braille CO2 pearling & lily-pipe bubbles (`safe_dot`)
+        let min_dot_y = (base_surf_y * 2.0).max(0.0);
+        for b in &self.bubbles {
+            let rise = clamp01((b.y_start - b.y) / (b.y_start - min_dot_y).max(4.0));
+            let sx = if b.spiral {
+                b.x + (rise * TAU * 2.2 + self.phase * 0.55 + b.wobble).sin() * 2.8
+            } else {
+                b.x + (self.phase * 0.55 * b.freq + b.wobble).sin() * (0.45 + b.r0 * 0.25)
+            };
+            if sx < tank_l + 0.5 || sx > tank_r - 0.5 || b.y < min_dot_y {
+                continue;
+            }
+            let r = (b.r0 + rise * 0.35).min(2.0);
+            let fade = clamp01(b.life * 1.6);
+            let hi = if b.bright {
+                pal.bubble_hi
+            } else {
+                mix(pal.water_mid, pal.bubble_hi, fade)
+            };
+            let mid = mix(pal.water_mid, pal.bubble, fade);
+            let dim = mix(pal.water_bot, pal.bubble_dim, fade);
+            draw_bubble_ring(p, sx, b.y, r, min_dot_y, hi, mid, dim);
+        }
+
+        // Calm surface foam pop sparkles where bubbles meet the meniscus
+        for pop in &self.pops {
+            let sy = self.surface_y(pop.x, base_surf_y, work) * 2.0;
+            let spread = lerp(0.4, if pop.big { 2.4 } else { 1.4 }, pop.age);
+            let col = mix(pal.surface, pal.water_top, pop.age * 0.72);
+            safe_dot(p, pop.x - spread, sy, col);
+            safe_dot(p, pop.x + spread, sy, col);
+            if pop.big && pop.age < 0.45 && sy >= 1.0 {
+                safe_dot(p, pop.x, sy - 1.0, pal.bubble_hi);
+            }
+        }
+
+        // 15. Rimless glass tank vertical side reflection edges
+        if p.w >= 18 {
             let y0 = base_surf_y.floor().max(0.0) as usize;
             for y in y0..p.h {
                 let fy = y as f64;
-                blend_px(p, 0.0, fy, pal.glass_rim, 0.52, false);
-                blend_px(p, w - 1.0, fy, pal.glass_rim, 0.45, false);
+                blend_px(p, 0.0, fy, pal.glass_rim, 0.54, false);
+                blend_px(p, w - 1.0, fy, pal.glass_rim, 0.46, false);
             }
         }
 
-        // 12. Stirred murky substrate silt haze on Smoke tint
+        // 16. Stirred hazy amber-grey substrate silt settling slowly under Smoke tint
         if self.k_smoke > 0.04 {
             let y0 = base_surf_y.floor().max(0.0) as usize;
             for y in y0..p.h {
                 let depth = clamp01((y as f64 - base_surf_y) / (h - base_surf_y).max(1.0));
                 for x in 0..p.w {
-                    let cloud = noise1(
-                        x as f64 * 0.17 + y as f64 * 0.42 + self.phase * 0.14,
-                        self.seed + 53.0,
-                    );
-                    let a = self.k_smoke * (0.20 + 0.36 * depth) * (0.65 + 0.35 * cloud);
+                    let wave = 0.5
+                        + 0.5
+                            * ((x as f64 * 0.14 + self.phase * 0.18).sin()
+                                * (y as f64 * 0.34 - self.phase * 0.12).cos());
+                    let a = self.k_smoke * (0.16 + 0.34 * depth) * (0.68 + 0.32 * wave);
                     blend_px(p, x as f64, y as f64, pal.silt, a, false);
                 }
+            }
+            let specks = ((p.w * p.h) as f64 * 0.025 * self.k_smoke).clamp(4.0, 26.0) as usize;
+            for i in 0..specks {
+                let fi = i as f64;
+                let sx = tank_l
+                    + (hash1(fi * 23.1 + self.seed) * tank_w + self.phase * 0.25)
+                        .rem_euclid(tank_w);
+                let sy = lerp(
+                    base_surf_y * 2.0 + 2.0,
+                    sub_top * 2.0,
+                    0.42 + hash1(fi * 61.7 + self.seed) * 0.56,
+                ) + (self.phase * 0.22 + fi).sin() * 1.2;
+                safe_dot(p, sx, sy, pal.silt_dot);
             }
         }
     }
@@ -810,86 +1477,143 @@ impl Scene for Aquarium {
         self.k_smoke = ease_tint(self.k_smoke, d.tint == Tint::Smoke);
         self.k_blue = ease_tint(self.k_blue, d.tint == Tint::Blue);
 
-        self.phase += if rest { 0.038 } else { 0.085 + work * 0.14 };
+        // Deliberately SLOW, calm, hypnotic real-tank pace!
+        self.phase += if rest { 0.010 } else { 0.018 + work * 0.032 };
+        self.critter_t += if rest { 0.004 } else { 0.008 + work * 0.014 };
         self.current = approach(
             self.current,
-            if rest { 0.04 } else { 0.18 + work * 0.82 },
-            0.05,
+            if rest { 0.02 } else { 0.12 + work * 0.56 },
+            0.018,
         );
 
         if rest {
-            // Hover serenely near the driftwood arch
-            let goal_x = 0.44 + (self.phase * 0.18).sin() * 0.015;
-            let goal_y = if d.tall { 0.56 } else { 0.46 };
-            self.betta_nx = approach(self.betta_nx, goal_x, 0.03);
-            self.betta_ny = approach(self.betta_ny, goal_y, 0.03);
-            self.betta_dir = approach(self.betta_dir, 1.0, 0.05);
+            // Hover serenely beside the driftwood arch, gently feathering silk fins
+            let goal_x = 0.45 + (self.phase * 0.12).sin() * 0.014;
+            let goal_y = if d.tall { 0.56 } else { 0.45 };
+            self.betta_nx = approach(self.betta_nx, goal_x, 0.014);
+            self.betta_ny = approach(self.betta_ny, goal_y, 0.014);
+            self.betta_dir = approach(self.betta_dir, 1.0, 0.025);
         } else {
-            self.swim_t += 0.028 + work * 0.068;
-            self.school_t += 0.022 + work * 0.072;
+            self.swim_t += 0.008 + work * 0.020;
+            self.school_t += 0.007 + work * 0.022;
             let amp_x = lerp(0.16, 0.34, work);
             let amp_y = if d.tall {
                 lerp(0.18, 0.34, work)
             } else {
-                lerp(0.11, 0.24, work)
+                lerp(0.10, 0.22, work)
             };
             let target_x = 0.50 + self.swim_t.sin() * amp_x;
             let target_y = 0.46 + (self.swim_t * 2.0).sin() * amp_y;
             let dx = target_x - self.betta_nx;
-            self.betta_nx = approach(self.betta_nx, target_x, 0.08);
-            self.betta_ny = approach(self.betta_ny, target_y, 0.08);
-            if dx.abs() > 0.002 {
+            self.betta_nx = approach(self.betta_nx, target_x, 0.024);
+            self.betta_ny = approach(self.betta_ny, target_y, 0.024);
+            if dx.abs() > 0.0018 {
                 let want_dir = if dx > 0.0 { 1.0 } else { -1.0 };
-                self.betta_dir = if (self.betta_dir - want_dir).abs() < 0.25 {
-                    want_dir
-                } else {
-                    approach(self.betta_dir, want_dir, 0.18)
-                };
+                self.betta_dir = approach(self.betta_dir, want_dir, 0.055);
             }
         }
 
-        // Spawn CO2 pearling bubbles off plants + left-rim filter aeration curtain at peak
+        // Slow rising pearling CO2 bubbles & gentle left-corner lily-pipe stream (vy -0.06..-0.18)
         let w = (d.columns * 2) as f64;
         let h = (d.rows * 2) as f64;
-        let pearl_p = if rest { 0.025 } else { 0.14 + work * 0.55 };
-        let cap = if d.tall { 64 } else { 48 };
+        let surf_dot_y = if d.tall {
+            (h * 0.06).clamp(2.0, 5.0) * 2.0
+        } else if h <= 8.0 {
+            2.0
+        } else {
+            (h * 0.11).clamp(1.5, 3.2) * 2.0
+        };
+        let allow_rings = d.rows >= 6 && d.columns >= 20;
+        let cap = if d.tall { 42 } else { 28 };
+        let pearl_p = if rest { 0.009 } else { 0.045 + work * 0.14 };
         if self.rng.f() < pearl_p && self.bubbles.len() < cap {
-            let from_left = self.rng.f() < 0.5;
-            let nx = if from_left {
-                0.08 + self.rng.f() * 0.26
+            let from_amphora = d.tall && self.rng.f() < 0.32;
+            let nx = if from_amphora {
+                0.52 + self.rng.f() * 0.06
+            } else if self.rng.f() < 0.5 {
+                0.08 + self.rng.f() * 0.24
             } else {
-                0.66 + self.rng.f() * 0.26
+                0.68 + self.rng.f() * 0.24
+            };
+            let y_start = if from_amphora {
+                (h - 9.0).max(4.0) * 2.0
+            } else {
+                h * (0.58 + self.rng.f() * 0.26) * 2.0
+            };
+            let roll = self.rng.f();
+            let r0 = if allow_rings && roll > 0.72 {
+                1.20 + self.rng.f() * 0.55
+            } else if allow_rings && roll > 0.45 {
+                0.85 + self.rng.f() * 0.30
+            } else {
+                0.45
             };
             self.bubbles.push(Bubble {
                 x: nx * w,
-                y: (h * (0.55 + self.rng.f() * 0.30)) * 2.0,
-                vy: -(0.14 + self.rng.f() * (0.20 + work * 0.28)),
+                y: y_start,
+                y_start,
+                r0,
+                vy: -(0.06 + self.rng.f() * (0.06 + work * 0.05)),
                 wobble: self.rng.f() * TAU,
-                life: 0.75 + self.rng.f() * 0.65,
-                bright: false,
+                freq: 0.75 + self.rng.f() * 0.55,
+                spiral: from_amphora,
+                life: 1.0,
+                bright: r0 >= 1.15,
             });
         }
-        // Fine filter aeration stream along left wall from level 6 -> 10
-        let aer_k = smoothstep(0.45, 0.95, work);
-        if !rest && self.rng.f() < aer_k * 0.85 && self.bubbles.len() < cap {
+
+        // Gentle left-corner glass lily-pipe aeration stream
+        let lily_k = smoothstep(0.18, 0.90, work);
+        if !rest && self.rng.f() < lily_k * 0.18 && self.bubbles.len() < cap {
+            let y_start = h * (0.40 + self.rng.f() * 0.38) * 2.0;
+            let r0 = if allow_rings && self.rng.f() > 0.58 {
+                1.15 + self.rng.f() * 0.55
+            } else if allow_rings && self.rng.f() > 0.35 {
+                0.88
+            } else {
+                0.50
+            };
             self.bubbles.push(Bubble {
-                x: 2.0 + self.rng.f() * 2.2,
-                y: (h * 0.22 + self.rng.f() * h * 0.55) * 2.0,
-                vy: -(0.28 + self.rng.f() * 0.42),
+                x: (2.2 + self.rng.f() * 2.6).min((w - 2.0).max(1.0)),
+                y: y_start,
+                y_start,
+                r0,
+                vy: -(0.09 + self.rng.f() * 0.09),
                 wobble: self.rng.f() * TAU,
-                life: 0.65 + self.rng.f() * 0.55,
+                freq: 0.85 + self.rng.f() * 0.5,
+                spiral: d.tall,
+                life: 1.0,
                 bright: true,
             });
         }
 
-        let drift_x = if rest { 0.0 } else { self.current * 0.12 };
+        let drift_x = if rest { 0.0 } else { self.current * 0.032 };
+        let mut popped: Vec<(f64, bool)> = Vec::new();
         for b in &mut self.bubbles {
             b.y += b.vy;
             b.x += drift_x;
-            b.life -= 0.016;
+            b.life -= 0.0022;
+            if b.y <= surf_dot_y {
+                popped.push((b.x, b.r0 >= 1.1));
+                b.life = 0.0;
+            }
         }
         self.bubbles
-            .retain(|b| b.life > 0.0 && b.y >= 1.0 && b.x < w);
+            .retain(|b| b.life > 0.0 && b.y > surf_dot_y && b.x >= 0.0 && b.x < w);
+
+        for (px, big) in popped {
+            if self.pops.len() < 10 {
+                self.pops.push(Pop {
+                    x: px,
+                    age: 0.0,
+                    big,
+                });
+            }
+        }
+        for pop in &mut self.pops {
+            pop.age += 0.048;
+        }
+        self.pops.retain(|pop| pop.age < 1.0);
     }
 
     fn grid(&mut self) -> &Cells {

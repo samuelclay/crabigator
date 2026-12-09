@@ -1,22 +1,88 @@
-//! Dungeon: cozy storybook pixel roguelike campfire and side-scrolling torchlit
-//! corridor delve (pure 2x2 quadrant pixels + 2x4 braille sparkles). Seated by
-//! a warm crackling campfire at rest; lifts torch to delve past wall sconces,
-//! popping treasure chests, slimes, bats, bookshelves, and enchanted sword arcs!
-//! Day = sunlit ruined stone keep; Night = deep bioluminescent mushroom cavern!
+//! Dungeon: bold storybook side-scrolling fantasy adventure (*Kingdom* /
+//! *Celeste* feel). At rest, the hooded adventurer rests beside a roaring
+//! stone-ringed campfire with sword planted in the flagstones; while active,
+//! they raise a flickering torch and delve through four seamless parallax
+//! biomes — Sunlit Stone Keep, Grand Wizard Library, Subterranean Vault Bridge,
+//! and Crystal Cavern — lighting sconces, popping treasure chests for bouncing
+//! gold coins, and cleaving slimes, bats, skeletons, and wisp skulls with huge
+//! enchanted crescent sword arcs! At night, the ruins transform into a deep
+//! midnight bioluminescent giant-mushroom cavern alive with rising spores.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use crate::flow::cells::{Cells, Rng};
-use crate::flow::crew::{beckon, failed, finished, resting, Crew};
+use crate::flow::crew::{beckon, failed, finished, Crew, Mate};
 use crate::flow::pixel_scene::{Painter, PixelDials, PixelScene};
-use crate::flow::pixels::{approach, clamp01, hash, hash1, mix};
+use crate::flow::pixels::{approach, clamp01, dist, hash, hash1, mix, noise1};
 use crate::flow::scene::{Dials, Scene, SceneDef, Tint};
 use crate::flow::scenes::common::{
-    active_hue, add_px, apply_tints, blend_px, companion_color, custom_def, dot_line, ease_tint,
-    hero_tint, lerp, shift_hue, soft_orb, wash_tint, work_factor,
+    active_hue, add_px, apply_tints, blend_px, companion_color, custom_def, ease_tint, hero_tint,
+    lerp, shift_hue, soft_orb, wash_tint, work_factor,
 };
 
 pub const DEF: SceneDef = custom_def("dungeon", 58.0, |seed| Box::new(Dungeon::new(seed)));
+
+const BIOME_LEN: f64 = 44.0;
+const CHEST_STEP: f64 = 54.0;
+const MOB_STEP: f64 = 34.0;
+
+#[inline]
+fn quant(k: f64, steps: f64) -> f64 {
+    (clamp01(k) * steps).floor() / steps
+}
+
+#[inline]
+fn clear_dot_px(p: &mut Painter, x: i32, y: i32) {
+    if x < 0 || y < 0 || x as usize >= p.w || y as usize >= p.h {
+        return;
+    }
+    let cols = p.w >> 1;
+    let cell = (y as usize >> 1) * cols + (x as usize >> 1);
+    if cell < p.dots.len() {
+        p.dots[cell] = 0;
+    }
+}
+
+#[inline]
+fn set_solid(p: &mut Painter, x: i32, y: i32, color: u32, keep: bool) {
+    if x < 0 || y < 0 || x as usize >= p.w || y as usize >= p.h {
+        return;
+    }
+    clear_dot_px(p, x, y);
+    p.set(x as f64, y as f64, color, keep);
+}
+
+#[inline]
+fn safe_dot(p: &mut Painter, dx: f64, dy: f64, color: u32) {
+    let ix = dx.floor() as i32;
+    let iy = dy.floor() as i32;
+    if ix < 0 || iy < 0 || ix as usize >= p.dw || iy as usize >= p.dh {
+        return;
+    }
+    let cols = p.w >> 1;
+    let c = ix as usize >> 1;
+    let r = iy as usize >> 2;
+    let cell = r * cols + c;
+    if cell >= p.lamps.len() || p.lamps[cell] >= 0 {
+        return;
+    }
+    let k0 = 2 * r * p.w + 2 * c;
+    if k0 + p.w + 1 >= p.px.len() {
+        return;
+    }
+    if p.keep[k0] != 0 || p.keep[k0 + 1] != 0 || p.keep[k0 + p.w] != 0 || p.keep[k0 + p.w + 1] != 0
+    {
+        return;
+    }
+    let q0 = p.px[k0];
+    if dist(q0, p.px[k0 + 1]) > 1900
+        || dist(q0, p.px[k0 + p.w]) > 1900
+        || dist(q0, p.px[k0 + p.w + 1]) > 1900
+    {
+        return;
+    }
+    p.dot(ix as f64, iy as f64, color);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SparkKind {
@@ -25,17 +91,21 @@ enum SparkKind {
     Magic,
     Spore,
     Bolt,
+    Dust,
+    TrapSmoke,
 }
 
 #[derive(Clone, Debug)]
 struct DSpark {
-    x: f64, // braille dot coords
+    /// Braille dot coordinates (`x` in `0..dw`, `y` in `0..dh`).
+    x: f64,
     y: f64,
     vx: f64,
     vy: f64,
     life: f64,
     max_life: f64,
     kind: SparkKind,
+    variant: u8,
 }
 
 #[derive(Debug)]
@@ -44,12 +114,16 @@ struct Dungeon {
     seed: f64,
     rng: Rng,
     crew: Crew,
+    seeded_state: bool,
     delve: f64,
+    speed: f64,
     scroll: f64,
+    tower_y: f64,
     stride: f64,
     slash_t: f64,
     slash_cooldown: f64,
-    last_chest_chunk: i32,
+    last_chest_idx: i32,
+    last_mob_idx: i32,
     sparks: Vec<DSpark>,
     k_smoke: f64,
     k_blue: f64,
@@ -61,26 +135,53 @@ struct Pal {
     wall_top: u32,
     wall_bot: u32,
     brick_hi: u32,
-    pillar: u32,
-    floor_top: u32,
-    floor_bot: u32,
+    brick_lo: u32,
+    arch: u32,
+    pillar_hi: u32,
+    pillar_lo: u32,
+    vault_dark: u32,
+    chasm_top: u32,
+    chasm_bot: u32,
+    river_hi: u32,
+    river_lo: u32,
+    magma: u32,
+    floor_hi: u32,
+    floor_lo: u32,
     moss: u32,
-    wood: u32,
+    wood_hi: u32,
+    wood_lo: u32,
+    chain: u32,
     slit_sky: u32,
-    sun_shaft: u32,
-    mush_a: u32,
-    mush_b: u32,
-    cloak: u32,
+    shaft: u32,
+    banner: u32,
+    banner_lo: u32,
+    books: [u32; 5],
+    crystal_hi: u32,
+    crystal_lo: u32,
+    mush_caps: [u32; 3],
+    mush_spot: u32,
+    mush_stalk: u32,
+    cloak_hi: u32,
     cloak_lo: u32,
+    steel_hi: u32,
+    steel_lo: u32,
+    leather: u32,
+    skin: u32,
+    eye: u32,
     blade_aura: u32,
-    rune: u32,
-    slime: u32,
+    slime_hi: u32,
+    slime_mid: u32,
+    slime_lo: u32,
     bat: u32,
+    bone: u32,
     gold: u32,
     fire_core: u32,
     fire_mid: u32,
+    fire_out: u32,
+    torch_pool: u32,
     mist: u32,
-    frost: u32,
+    frost_hi: u32,
+    frost_rune: u32,
 }
 
 impl Dungeon {
@@ -90,12 +191,16 @@ impl Dungeon {
             seed,
             rng: Rng::new(seed * 79.0 + 43.0),
             crew: Crew::new(4, 24.0, 32.0),
+            seeded_state: false,
             delve: 0.0,
+            speed: 0.0,
             scroll: 0.0,
+            tower_y: 0.0,
             stride: 0.0,
             slash_t: 0.0,
-            slash_cooldown: 22.0,
-            last_chest_chunk: -999,
+            slash_cooldown: 14.0,
+            last_chest_idx: -999,
+            last_mob_idx: -999,
             sparks: Vec::new(),
             k_smoke: 0.0,
             k_blue: 0.0,
@@ -110,149 +215,901 @@ impl Dungeon {
         self.sparks.clear();
     }
 
+    fn floor_row(h: usize) -> i32 {
+        let hi = h as i32;
+        if hi <= 6 {
+            hi - 1
+        } else if hi <= 10 {
+            hi - 2
+        } else if hi <= 18 {
+            hi - 3
+        } else {
+            hi - 4
+        }
+    }
+
+    fn hero_x(w: usize, delve: f64) -> f64 {
+        let wf = w as f64;
+        if w < 18 {
+            lerp(wf * 0.28, wf * 0.34, delve)
+        } else if w <= 34 {
+            lerp(wf * 0.32, wf * 0.34, delve)
+        } else if w >= 120 {
+            lerp(wf * 0.42, wf * 0.26, delve)
+        } else {
+            lerp(wf * 0.38, wf * 0.34, delve)
+        }
+    }
+
+    fn biome_of(&self, bi: i32) -> u8 {
+        if bi <= 0 {
+            return 0; // Sunlit Stone Keep at spawn so idle campfire sits in cozy vaulted keep
+        }
+        bi.rem_euclid(4) as u8
+    }
+
     fn palette(&self, d: &PixelDials) -> Pal {
         let hue = active_hue(&self.ps.dials);
-        let stone_hue = hue.map(|h| shift_hue(h, -26.0));
-        let magic_hue = hue.map(|h| shift_hue(h, 46.0));
+        let stone_hue = hue.map(|h| shift_hue(h, -24.0));
+        let magic_hue = hue.map(|h| shift_hue(h, 48.0));
+        let mush_hue = hue.map(|h| shift_hue(h, 118.0));
         let n = d.night;
         let s = self.k_smoke;
         let b = self.k_blue;
+        let work = work_factor(&self.ps.dials, d.level);
+        let bright_day = clamp01(self.delve * 0.75 + work * 0.25);
 
-        // Day = warm sunlit ruined stone keep; Night = deep bioluminescent mushroom cavern!
-        let wall_top = mix(
-            wash_tint(0x635b50, stone_hue, 0.58, 0.08),
-            wash_tint(0x101325, stone_hue, 0.60, 0.08),
-            n,
-        );
-        let wall_bot = mix(
-            wash_tint(0x423d35, stone_hue, 0.58, 0.07),
-            wash_tint(0x070914, stone_hue, 0.56, 0.06),
-            n,
-        );
-        let brick_hi = mix(
-            wash_tint(0x786e60, stone_hue, 0.52, 0.07),
-            wash_tint(0x1b203a, stone_hue, 0.54, 0.07),
-            n,
-        );
-        let pillar = mix(
-            wash_tint(0x3a3630, stone_hue, 0.45, 0.05),
-            0x0c0e1c,
-            n * 0.85,
-        );
-        let floor_top = mix(
-            wash_tint(0x4d4942, stone_hue, 0.48, 0.05),
-            0x131626,
-            n * 0.82,
-        );
-        let floor_bot = mix(0x2c2924, 0x070811, n * 0.85);
-        let moss = mix(0x4f8242, 0x163830, n * 0.72);
-        let wood = mix(0x885834, 0x352218, n * 0.72);
-        let slit_sky = mix(wash_tint(0x9bc8e4, magic_hue, 0.35, 0.07), 0x0e1836, n);
-        let sun_shaft = wash_tint(0xffebb8, hue, 0.25, 0.06);
+        // Warm cozy hearth umber at idle -> sunlit storybook slate-sandstone while delving -> deep indigo cavern at night
+        let wt_day = wash_tint(mix(0x282124, 0x3b3544, bright_day), stone_hue, 0.50, 0.09);
+        let wb_day = wash_tint(mix(0x1b1619, 0x282432, bright_day), stone_hue, 0.50, 0.08);
+        let wt_night = wash_tint(0x0b1024, stone_hue, 0.46, 0.07);
+        let wb_night = wash_tint(0x060a18, stone_hue, 0.46, 0.06);
 
-        // Glowing cyan/violet cavern mushrooms in Night mode!
-        let mush_a = hero_tint(0x32f0fa, magic_hue, 0.21);
-        let mush_b = hero_tint(0xb26eff, stone_hue, 0.20);
+        let bh_day = wash_tint(mix(0x463a3a, 0x5c5264, bright_day), stone_hue, 0.48, 0.09);
+        let bl_day = wash_tint(mix(0x211b1e, 0x2e2838, bright_day), stone_hue, 0.48, 0.08);
 
-        let cloak = hero_tint(mix(0xcf3d36, 0xe04842, n * 0.15), hue, 0.21);
-        let cloak_lo = hero_tint(0x7d1e1c, hue, 0.18);
-        let blade_aura = hero_tint(0x64e6ff, hue, 0.21);
-        let rune = mix(hero_tint(0x5ef0b4, magic_hue, 0.20), 0x72dbff, b);
+        let pil_hi_day = wash_tint(mix(0x524646, 0x6c6274, bright_day), stone_hue, 0.46, 0.09);
+        let pil_lo_day = wash_tint(mix(0x2d262a, 0x3a3444, bright_day), stone_hue, 0.46, 0.08);
+
+        let fl_hi_day = wash_tint(mix(0x5c4e48, 0x726874, bright_day), stone_hue, 0.44, 0.08);
+        let fl_lo_day = wash_tint(mix(0x362d2c, 0x423b48, bright_day), stone_hue, 0.44, 0.07);
+
+        let t_env = |c: u32| apply_tints(c, s, b, 0x585f68, 0.68, 0.66);
+        let t_fx = |c: u32| apply_tints(c, s, b, 0x7c848e, 0.42, 0.44);
+
+        let cloak_hi_b = hero_tint(0xe04034, hue, 0.21);
+        let cloak_lo_b = hero_tint(0x881e1c, hue, 0.18);
+        let banner_b = hero_tint(0xc4302c, hue, 0.20);
+        let aura_b = hero_tint(0x6ae8ff, magic_hue, 0.20);
+        let crys_b = hero_tint(0x42e0f4, magic_hue, 0.20);
+        let mush_0 = hero_tint(0x28e4da, magic_hue, 0.19);
+        let mush_1 = hero_tint(0xb26eff, mush_hue, 0.19);
+        let mush_2 = 0x3ce692;
 
         Pal {
-            wall_top: apply_tints(wall_top, s, b, 0x4b4e52, 0.74, 0.68),
-            wall_bot: apply_tints(wall_bot, s, b, 0x323539, 0.74, 0.70),
-            brick_hi: apply_tints(brick_hi, s, b, 0x5c5f64, 0.72, 0.65),
-            pillar: apply_tints(pillar, s, b, 0x2d3034, 0.65, 0.65),
-            floor_top: apply_tints(floor_top, s, b, 0x3d4044, 0.68, 0.68),
-            floor_bot: apply_tints(floor_bot, s, b, 0x212327, 0.68, 0.70),
-            moss: apply_tints(moss, s, b, 0x4c544b, 0.75, 0.72),
-            wood: apply_tints(wood, s, b, 0x504a44, 0.72, 0.65),
-            slit_sky: apply_tints(slit_sky, s, b, 0x757b82, 0.74, 0.55),
-            sun_shaft,
-            mush_a: apply_tints(mush_a, s, b, 0x8ea6a8, 0.68, 0.55),
-            mush_b: apply_tints(mush_b, s, b, 0x908ca0, 0.68, 0.62),
-            cloak: apply_tints(cloak, s, b, 0x73767c, 0.65, 0.74),
-            cloak_lo: apply_tints(cloak_lo, s, b, 0x4c4f54, 0.65, 0.74),
-            blade_aura: apply_tints(blade_aura, s, b, 0x9fa6ac, 0.65, 0.52),
-            rune: apply_tints(rune, s, b, 0x8ca09a, 0.65, 0.0),
-            slime: apply_tints(mix(0x5ad86a, 0x3eb87a, n * 0.3), s, b, 0x627064, 0.70, 0.68),
-            bat: apply_tints(mix(0x4b3f5e, 0x2a243c, n * 0.4), s, b, 0x45464c, 0.65, 0.60),
-            gold: apply_tints(0xffdc52, s, b, 0xa8a082, 0.62, 0.45),
-            fire_core: 0xfff3b2,
-            fire_mid: mix(0xff8e2a, 0x52c2ff, b * 0.45),
-            mist: mix(0x7c8288, 0x3b424d, n * 0.55),
-            frost: 0x9be4ff,
+            wall_top: t_env(mix(wt_day, wt_night, n)),
+            wall_bot: t_env(mix(wb_day, wb_night, n)),
+            brick_hi: t_env(mix(bh_day, wash_tint(0x192342, stone_hue, 0.45, 0.07), n)),
+            brick_lo: t_env(mix(bl_day, wash_tint(0x0a0f22, stone_hue, 0.45, 0.06), n)),
+            arch: t_env(mix(wash_tint(0x1f1920, stone_hue, 0.45, 0.07), 0x070a16, n)),
+            pillar_hi: t_env(mix(
+                pil_hi_day,
+                wash_tint(0x202b4d, stone_hue, 0.45, 0.08),
+                n,
+            )),
+            pillar_lo: t_env(mix(
+                pil_lo_day,
+                wash_tint(0x10172e, stone_hue, 0.45, 0.07),
+                n,
+            )),
+            vault_dark: t_env(mix(0x120e14, 0x040712, n)),
+            chasm_top: t_env(mix(wash_tint(0x162230, stone_hue, 0.45, 0.07), 0x050918, n)),
+            chasm_bot: t_env(mix(0x0c1c28, 0x040d1c, n)),
+            river_hi: t_fx(mix(0x48dce8, 0x20a4c8, n * 0.45)),
+            river_lo: t_env(mix(0x146c86, 0x0a3854, n * 0.5)),
+            magma: apply_tints(0xff641c, s, b, 0x70584a, 0.55, 0.72),
+            floor_hi: t_env(mix(
+                fl_hi_day,
+                wash_tint(0x1c2846, stone_hue, 0.44, 0.08),
+                n,
+            )),
+            floor_lo: t_env(mix(
+                fl_lo_day,
+                wash_tint(0x0f172c, stone_hue, 0.44, 0.07),
+                n,
+            )),
+            moss: t_env(mix(0x3a944a, 0x166858, n)),
+            wood_hi: t_env(mix(0x7c4c26, 0x34241a, n)),
+            wood_lo: t_env(mix(0x442814, 0x1b120e, n)),
+            chain: t_env(mix(0x6e7482, 0x2e3a52, n)),
+            slit_sky: t_fx(mix(
+                wash_tint(mix(0xf4be78, 0x8cccf8, bright_day), stone_hue, 0.35, 0.08),
+                0x2c487c,
+                n,
+            )),
+            shaft: apply_tints(
+                mix(mix(0xffd284, 0xfff0b8, bright_day), 0x7cb0ff, n),
+                s,
+                b,
+                0x8e96a0,
+                0.7,
+                0.45,
+            ),
+            banner: t_fx(mix(banner_b, mix(banner_b, 0x12182c, 0.42), n)),
+            banner_lo: t_env(mix(mix(banner_b, 0x140a0e, 0.45), 0x0e1222, n)),
+            books: [
+                t_fx(mix(0xd63c38, 0x782838, n * 0.65)),
+                t_fx(mix(0x3882dc, 0x26549c, n * 0.65)),
+                t_fx(mix(0xebc038, 0x9c7c28, n * 0.65)),
+                t_fx(mix(0x38b464, 0x227858, n * 0.65)),
+                t_fx(mix(0xa658dc, 0x6a3c9e, n * 0.65)),
+            ],
+            crystal_hi: t_fx(mix(crys_b, 0xffffff, 0.25)),
+            crystal_lo: t_fx(mix(crys_b, 0x102848, 0.55)),
+            mush_caps: [t_fx(mush_0), t_fx(mush_1), t_fx(mush_2)],
+            mush_spot: 0xf4fcff,
+            mush_stalk: t_env(mix(0xc8c0ae, 0x7a96a8, n)),
+            cloak_hi: apply_tints(
+                mix(cloak_hi_b, 0x182034, n * 0.14),
+                s,
+                b,
+                0x727880,
+                0.36,
+                0.52,
+            ),
+            cloak_lo: apply_tints(
+                mix(cloak_lo_b, 0x0e1424, n * 0.18),
+                s,
+                b,
+                0x484e56,
+                0.38,
+                0.54,
+            ),
+            steel_hi: apply_tints(mix(0xdce6f2, 0xaec4dc, n * 0.25), s, b, 0x9aa0a8, 0.4, 0.22),
+            steel_lo: apply_tints(mix(0x647084, 0x46546e, n * 0.3), s, b, 0x52565c, 0.45, 0.3),
+            leather: t_env(mix(0x7c4a26, 0x52321c, n * 0.45)),
+            skin: mix(0xf4c89e, 0xd8b290, n * 0.2),
+            eye: 0xfff8dc,
+            blade_aura: apply_tints(aura_b, s, b, 0xa8b4be, 0.45, 0.35),
+            slime_hi: t_fx(0x9affaa),
+            slime_mid: t_fx(0x30d864),
+            slime_lo: t_fx(0x147a38),
+            bat: t_fx(mix(0x8848c8, 0xa064e4, n * 0.4)),
+            bone: apply_tints(
+                mix(0xf0ead8, 0xd4dcf0, n * 0.25),
+                s,
+                b,
+                0xa8acb0,
+                0.35,
+                0.22,
+            ),
+            gold: 0xffd23f,
+            fire_core: 0xfff8ce,
+            fire_mid: 0xffc034,
+            fire_out: 0xf25c16,
+            torch_pool: apply_tints(mix(0xffa838, 0xff9a30, n), s, b, 0x9aa4b0, 0.52, 0.48),
+            mist: mix(0x78808c, 0x323e54, n),
+            frost_hi: 0xc8f0ff,
+            frost_rune: 0x6cd8ff,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_mushroom(
         &self,
         p: &mut Painter,
-        d: &PixelDials,
         pal: &Pal,
-        mx: f64,
-        base_y: f64,
-        alt: bool,
+        cx: i32,
+        fy: i32,
+        height: i32,
+        cap_r: i32,
+        ci: usize,
+        vis: f64,
     ) {
-        if d.night <= 0.16 {
+        if vis <= 0.08 || height < 2 {
             return;
         }
-        let vis = clamp01((d.night - 0.16) / 0.55);
-        let cap = if alt { pal.mush_b } else { pal.mush_a };
-        let stem = mix(pal.wall_bot, 0xc8d8e8, vis * 0.75);
-        let pulse = 0.78 + 0.22 * (d.t * 0.09 + mx * 0.7).sin();
+        let cap_col = pal.mush_caps[ci % 3];
+        let cap_lo = mix(cap_col, 0x0a1428, 0.42);
+        let top_y = fy - height;
+        // Soft bioluminescent aura around cap
         soft_orb(
             p,
-            mx,
-            base_y - 1.0,
-            2.8,
-            cap,
-            vis * 0.28 * pulse * (1.0 - self.k_smoke * 0.6),
+            cx as f64,
+            top_y as f64,
+            (cap_r as f64 * 2.2).max(2.8),
+            cap_col,
+            0.28 * vis,
             true,
         );
-        p.set(mx, base_y, stem, false);
-        p.set(
-            mx,
-            (base_y - 1.0).max(0.0),
-            mix(pal.wall_bot, cap, vis),
-            true,
-        );
-        if p.w >= 26 {
-            p.set(
-                mx - 1.0,
-                (base_y - 1.0).max(0.0),
-                mix(pal.wall_bot, cap, vis * 0.8),
-                true,
-            );
-            p.set(
-                mx + 1.0,
-                (base_y - 1.0).max(0.0),
-                mix(pal.wall_bot, cap, vis * 0.8),
-                true,
+        // Pale glowing stalk
+        for y in (top_y + 1)..fy {
+            set_solid(p, cx, y, pal.mush_stalk, false);
+            if cap_r >= 3 && y >= fy - 2 {
+                set_solid(p, cx + 1, y, mix(pal.mush_stalk, 0x203048, 0.35), false);
+            }
+        }
+        // Domed glowing spotted cap
+        for dx in -cap_r..=cap_r {
+            let rim = dx.abs() == cap_r;
+            let spot = (dx + ci as i32).rem_euclid(2) == 0 && !rim && cap_r >= 2;
+            let c = if rim { cap_lo } else { cap_col };
+            set_solid(p, cx + dx, top_y, c, true);
+            if cap_r >= 2 && dx.abs() <= cap_r - 1 {
+                let top_c = if spot { pal.mush_spot } else { cap_col };
+                set_solid(p, cx + dx, top_y - 1, top_c, true);
+            }
+        }
+        if vis > 0.45 {
+            p.lamp(
+                cx as f64,
+                (top_y - if cap_r >= 2 { 1 } else { 0 }) as f64,
+                cap_col,
             );
         }
     }
 
-    fn draw_campfire(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, cx: f64, floor_y: f64) {
-        let flick = 0.5 + 0.5 * (d.t * 0.14 + self.seed).sin();
-        let glow_r = (5.0 + flick * 2.0 + d.night * 3.0).min(12.0);
-        let glow_a = (0.28 + d.night * 0.28 + flick * 0.08) * (1.0 - self.k_smoke * 0.5);
-        soft_orb(p, cx, floor_y - 1.2, glow_r, pal.fire_mid, glow_a, true);
-        // Crossed firewood logs
-        p.set(cx - 1.0, floor_y - 1.0, pal.wood, true);
-        p.set(cx + 1.0, floor_y - 1.0, pal.wood, true);
-        // Exempt warm glowing campfire flame core!
-        p.lamp(
-            cx,
-            floor_y - 1.0,
-            mix(pal.fire_mid, pal.fire_core, 0.55 + flick * 0.35),
+    fn draw_crystal(&self, p: &mut Painter, pal: &Pal, cx: i32, fy: i32, h_sp: i32, dir: i32) {
+        if h_sp < 2 {
+            return;
+        }
+        soft_orb(
+            p,
+            cx as f64,
+            (fy - h_sp / 2) as f64,
+            (h_sp as f64 * 1.4).max(2.5),
+            pal.crystal_hi,
+            0.24,
+            true,
         );
-        p.dot(
-            cx + (d.t * 0.18).sin() * 0.4,
-            (floor_y - 1.8).max(0.0) * 2.0,
-            pal.fire_mid,
+        for dy in 1..=h_sp {
+            let y = fy - dy;
+            let ox = (dy * dir) / 3;
+            let half = if dy == h_sp {
+                0
+            } else if dy <= h_sp / 2 {
+                1
+            } else {
+                0
+            };
+            for dx in -half..=half {
+                let c = if dy == h_sp || dx == -half {
+                    0xeefcff
+                } else if dx == 0 {
+                    pal.crystal_hi
+                } else {
+                    pal.crystal_lo
+                };
+                set_solid(p, cx + ox + dx, y, c, true);
+            }
+        }
+    }
+
+    fn draw_corridor_bg(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, fy: i32, hx: f64) {
+        let w = p.w as i32;
+        let h = p.h as i32;
+        let scroll = self.scroll;
+        let ceil_h = if h >= 20 {
+            3
+        } else if h >= 12 {
+            2
+        } else {
+            1
+        };
+        let work = work_factor(&self.ps.dials, d.level);
+
+        // Pass 1: Back wall + 4 cycling biomes per column
+        for x in 0..w {
+            let wx = x as f64 + scroll;
+            let bi = (wx / BIOME_LEN).floor() as i32;
+            let biome = self.biome_of(bi);
+            let lx = (wx - bi as f64 * BIOME_LEN).floor() as i32;
+
+            for y in 0..fy {
+                let fy_k = quant(y as f64 / fy.max(1) as f64, 5.0);
+                let col = match biome {
+                    2 => {
+                        // Subterranean Vault Bridge: open dark cavern chasm + far stalactites + river/magma
+                        let far_x = (x as f64 + scroll * 0.28) * 0.14;
+                        let stal = (noise1(far_x, 19.0) * (fy as f64 * 0.34)).floor() as i32;
+                        if y <= ceil_h + stal {
+                            pal.vault_dark
+                        } else if y >= fy - 2 && fy >= 7 {
+                            // Carved low stone bridge balustrade
+                            if y == fy - 2 || lx.rem_euclid(4) == 0 {
+                                pal.pillar_hi
+                            } else {
+                                pal.chasm_bot
+                            }
+                        } else {
+                            let base = mix(pal.chasm_top, pal.chasm_bot, fy_k);
+                            // Shimmering underground reflection near chasm bottom
+                            if work > 0.68 && y >= fy - 4 {
+                                mix(base, pal.magma, 0.22 * (1.0 - (fy - y) as f64 / 5.0))
+                            } else {
+                                base
+                            }
+                        }
+                    }
+                    3 => {
+                        // Crystal Cavern: rugged deep stone wall with distant stalactite ridges
+                        let far_x = (x as f64 + scroll * 0.32) * 0.11;
+                        let ridge = noise1(far_x, 61.0);
+                        let base = mix(pal.wall_top, pal.wall_bot, fy_k);
+                        if y as f64 > fy as f64 * (0.45 + ridge * 0.25) {
+                            mix(base, pal.brick_lo, 0.45)
+                        } else {
+                            base
+                        }
+                    }
+                    1 => {
+                        // Grand Wizard Library: dark oak floor-to-ceiling bookshelves packed with colorful books
+                        let in_col = lx.rem_euclid(14) <= 1;
+                        if in_col {
+                            if lx.rem_euclid(14) == 0 {
+                                pal.pillar_hi
+                            } else {
+                                pal.pillar_lo
+                            }
+                        } else if y <= ceil_h {
+                            pal.wood_lo
+                        } else if (y - ceil_h).rem_euclid(3) == 0 {
+                            pal.wood_hi
+                        } else {
+                            let slot = hash(wx.floor(), y as f64, 31.0);
+                            if slot < 0.14 {
+                                pal.wood_lo
+                            } else {
+                                pal.books[((slot * 17.0) as usize) % pal.books.len()]
+                            }
+                        }
+                    }
+                    _ => {
+                        // Sunlit Stone Keep: weathered staggered ashlar stone courses
+                        let base = mix(pal.wall_top, pal.wall_bot, fy_k);
+                        let course = y / 2;
+                        let bx = ((wx.floor() as i32) + course * 3).rem_euclid(6);
+                        if y % 2 == 0 && bx == 0 {
+                            pal.brick_lo
+                        } else if hash(
+                            ((wx.floor() as i32 + course * 3) / 6) as f64,
+                            course as f64,
+                            7.0,
+                        ) > 0.72
+                        {
+                            mix(base, pal.brick_hi, 0.35)
+                        } else {
+                            base
+                        }
+                    }
+                };
+                p.px[y as usize * p.w + x as usize] = col;
+            }
+        }
+
+        // Pass 2: Repeating Gothic windows, sunbeams, banners, pillars, sconces, crystals, chandeliers
+        let step_arch = 18;
+        let a0 = ((scroll - 10.0) / step_arch as f64).floor() as i32;
+        let a1 = ((scroll + w as f64 + 10.0) / step_arch as f64).ceil() as i32;
+        for ai in a0..=a1 {
+            let world_ax = ai * step_arch;
+            let sx = (world_ax as f64 - scroll).round() as i32;
+            let biome = self.biome_of((world_ax as f64 / BIOME_LEN).floor() as i32);
+
+            if biome == 0 {
+                // Gothic stone pillar + arched lancet window + angled volumetric sunbeam/moonbeam
+                for y in ceil_h..fy {
+                    set_solid(p, sx, y, pal.pillar_hi, false);
+                    set_solid(p, sx + 1, y, pal.pillar_lo, false);
+                }
+                // Frozen ice-keep glowing frost runes on pillars when Tint::Blue
+                if self.k_blue > 0.25 && fy >= 8 {
+                    let ry = (ceil_h + fy) / 2;
+                    set_solid(p, sx, ry, pal.frost_rune, true);
+                    if fy >= 12 {
+                        set_solid(p, sx, ry - 2, pal.frost_hi, true);
+                    }
+                }
+                // Tall Gothic arched lancet window at sx + 5..=7
+                let win_x = sx + 6;
+                let win_top = (ceil_h + 1).min(fy - 1);
+                let win_bot = (fy - if fy >= 12 { 3 } else { 2 }).max(win_top);
+                if fy >= 6 {
+                    for wy in win_top..=win_bot {
+                        let hw = if wy == win_top && win_bot > win_top {
+                            0
+                        } else {
+                            1
+                        };
+                        for dx in -hw..=hw {
+                            let c = if dx == 0 && wy > win_top && fy >= 14 {
+                                mix(pal.slit_sky, pal.pillar_lo, 0.35) // mullion bar
+                            } else {
+                                pal.slit_sky
+                            };
+                            set_solid(p, win_x + dx, wy, c, false);
+                        }
+                    }
+                    // Angled volumetric sunbeam (or cool moonbeam at night!)
+                    let beam_vis = (1.0 - self.k_smoke * 0.55) * lerp(0.32, 0.22, d.night);
+                    for wy in win_top..fy {
+                        let dy = (wy - win_top) as f64;
+                        let bx = win_x as f64 + dy * 0.72;
+                        let hw = 1.2 + dy * 0.16;
+                        let r = hw.ceil() as i32;
+                        for dx in -r..=r {
+                            let px = bx + dx as f64;
+                            let edge = 1.0 - (dx.abs() as f64 / (hw + 0.4));
+                            let fade = 1.0 - (dy / (fy as f64 + 2.0)) * 0.55;
+                            add_px(p, px, wy as f64, pal.shaft, edge * fade * beam_vis);
+                        }
+                    }
+                }
+
+                // Torn colored wall tapestry / heraldic banner beside alternating pillars
+                if ai.rem_euclid(2) == 0 && fy >= 8 {
+                    let bx = sx + 14;
+                    let bh = (fy - ceil_h - 3).clamp(2, 6);
+                    let sway = if (d.t * 0.08 + ai as f64).sin() > 0.35 {
+                        1
+                    } else {
+                        0
+                    };
+                    for dy in 0..bh {
+                        let ox = if dy >= bh - 1 { sway } else { 0 };
+                        let col = if dy == bh - 1 {
+                            pal.gold
+                        } else if dy % 2 == 0 {
+                            pal.banner
+                        } else {
+                            pal.banner_lo
+                        };
+                        set_solid(p, bx + ox, ceil_h + dy, col, true);
+                        set_solid(
+                            p,
+                            bx + 1 + ox,
+                            ceil_h + dy,
+                            if dy == bh - 1 { pal.gold } else { pal.banner },
+                            true,
+                        );
+                    }
+                }
+
+                // Iron wall sconce at sx + 11: IGNITES THE MOMENT HERO PASSES!
+                let sc_x = sx + 11;
+                let sc_y = (fy
+                    - if fy >= 14 {
+                        5
+                    } else if fy >= 9 {
+                        4
+                    } else {
+                        3
+                    })
+                .max(ceil_h);
+                set_solid(p, sc_x, sc_y + 1, pal.chain, true);
+                let lit = (sc_x as f64) <= hx + 5.0
+                    || (self.delve < 0.2 && (sc_x as f64 - hx).abs() < 16.0);
+                if lit {
+                    let flick = 0.8 + 0.2 * (d.t * 0.45 + ai as f64 * 2.3).sin();
+                    let fc = if (d.t as i32 + ai).rem_euclid(3) == 0 {
+                        pal.fire_core
+                    } else {
+                        pal.fire_mid
+                    };
+                    p.lamp(sc_x as f64, sc_y as f64, fc);
+                    soft_orb(
+                        p,
+                        sc_x as f64,
+                        sc_y as f64,
+                        if fy >= 12 { 5.5 } else { 3.5 },
+                        pal.torch_pool,
+                        0.34 * flick,
+                        true,
+                    );
+                } else {
+                    set_solid(p, sc_x, sc_y, pal.vault_dark, true);
+                }
+            } else if biome == 1 {
+                // Warm library alcove desk candle
+                let cx = sx + 7;
+                let cy = (fy - 2).max(ceil_h);
+                set_solid(p, cx, fy - 1, pal.wood_hi, true);
+                set_solid(p, cx + 1, fy - 1, pal.wood_hi, true);
+                p.lamp(cx as f64, cy as f64, pal.fire_mid);
+                soft_orb(p, cx as f64, cy as f64, 4.0, pal.torch_pool, 0.28, true);
+            } else if biome == 3 {
+                // Giant faceted glowing crystal spires rising from floor & hanging from ceiling
+                let ch = (fy - ceil_h - 1).clamp(2, 7);
+                let h1 = (ch * 3 / 4).max(2);
+                let h2 = (ch / 2).max(2);
+                self.draw_crystal(p, pal, sx + 5, fy, h1, 1);
+                self.draw_crystal(p, pal, sx + 8, fy, h2, -1);
+                self.draw_crystal(p, pal, sx + 14, fy, (h1 - 1).max(2), 1);
+            }
+
+            // Ceiling vaulted arch rib + swaying iron chain / candle chandelier
+            if fy >= 7 {
+                for dy in 0..ceil_h {
+                    let span = (ceil_h - dy) * 2;
+                    for dx in -span..=span {
+                        set_solid(p, sx + dx, dy, pal.arch, false);
+                    }
+                }
+                let ch_x = sx + 9;
+                let sway = ((d.t * 0.065 + ai as f64 * 1.7).sin() * 0.9).round() as i32;
+                if fy >= 12 && ai.rem_euclid(2) == 1 {
+                    // Glowing candle chandelier!
+                    let drop = if fy >= 18 { 4 } else { 2 };
+                    for dy in 0..drop {
+                        set_solid(
+                            p,
+                            ch_x + if dy == drop - 1 { sway } else { 0 },
+                            dy,
+                            pal.chain,
+                            false,
+                        );
+                    }
+                    let cy = drop;
+                    let cx = ch_x + sway;
+                    for dx in -2..=2 {
+                        set_solid(p, cx + dx, cy, pal.chain, true);
+                    }
+                    p.lamp((cx - 2) as f64, (cy - 1) as f64, pal.fire_mid);
+                    p.lamp(cx as f64, (cy - 1) as f64, pal.fire_core);
+                    p.lamp((cx + 2) as f64, (cy - 1) as f64, pal.fire_mid);
+                    soft_orb(p, cx as f64, cy as f64, 5.5, pal.torch_pool, 0.26, true);
+                } else if fy >= 9 {
+                    // Swaying iron chain
+                    let drop = (2 + ai.rem_euclid(3)).min(fy - 4);
+                    for dy in 0..drop {
+                        set_solid(
+                            p,
+                            ch_x + if dy >= drop - 1 { sway } else { 0 },
+                            dy,
+                            pal.chain,
+                            false,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Solid top ceiling band
+        for y in 0..ceil_h.min(fy) {
+            for x in 0..w {
+                if y == 0
+                    || (self.k_blue > 0.25
+                        && y == ceil_h - 1
+                        && (x + scroll as i32).rem_euclid(5) == 0)
+                {
+                    let c = if self.k_blue > 0.25 && y == ceil_h - 1 {
+                        pal.frost_hi
+                    } else {
+                        pal.vault_dark
+                    };
+                    set_solid(p, x, y, c, false);
+                }
+            }
+        }
+
+        // Night transformation: giant glowing spotted bioluminescent mushrooms across the whole cavern!
+        if d.night > 0.14 && fy >= 5 {
+            let m_step = 15;
+            let m0 = ((scroll - 8.0) / m_step as f64).floor() as i32;
+            let m1 = ((scroll + w as f64 + 8.0) / m_step as f64).ceil() as i32;
+            for mi in m0..=m1 {
+                let h_val = hash1(mi as f64 * 29.3 + self.seed * 11.0);
+                if h_val < 0.20 {
+                    continue;
+                }
+                let mx = (mi * m_step) as f64 + h_val * 6.0 - scroll;
+                let max_mh = (fy - ceil_h - 1).clamp(2, 7);
+                let mh = 2 + ((hash1(mi as f64 * 43.1) * (max_mh - 1) as f64) as i32);
+                let cap_r = if fy >= 12 && h_val > 0.55 {
+                    3
+                } else if fy >= 6 && h_val > 0.42 {
+                    2
+                } else {
+                    1
+                };
+                self.draw_mushroom(
+                    p,
+                    pal,
+                    mx.round() as i32,
+                    fy,
+                    mh,
+                    cap_r,
+                    mi.rem_euclid(3) as usize,
+                    d.night,
+                );
+            }
+        }
+
+        // Pass 3: Chunky flagstone floor tiles + moss tufts + river/magma under bridge + glistening puddles!
+        for x in 0..w {
+            let wx = x as f64 + scroll;
+            let bi = (wx / BIOME_LEN).floor() as i32;
+            let biome = self.biome_of(bi);
+            let iw = wx.floor() as i32;
+            for y in fy..h {
+                let dy = y - fy;
+                if biome == 2 && dy >= 1 {
+                    // Flowing turquoise underground river (or warm magma glow at peak!) under bridge deck
+                    if work > 0.68 && (iw + (d.t * 0.2) as i32).rem_euclid(9) < 2 {
+                        set_solid(p, x, y, pal.magma, false);
+                    } else {
+                        let rip =
+                            ((iw as f64 - d.t * 0.45 + dy as f64 * 3.0) as i32).rem_euclid(5) == 0;
+                        set_solid(
+                            p,
+                            x,
+                            y,
+                            if rip { pal.river_hi } else { pal.river_lo },
+                            false,
+                        );
+                    }
+                    continue;
+                }
+                let slab = (iw + dy * 2).rem_euclid(5) == 0;
+                let is_moss = dy == 0 && hash(iw as f64, 3.0, 17.0) > 0.85 && self.k_blue < 0.35;
+                let is_frost = dy == 0 && self.k_blue > 0.25 && iw.rem_euclid(3) == 0;
+                let is_puddle = dy == 0 && hash((iw / 4) as f64, 9.0, 51.0) > 0.80;
+                let col = if is_frost {
+                    pal.frost_hi
+                } else if is_moss {
+                    pal.moss
+                } else if is_puddle {
+                    // Mirror warm torchlight shimmer when near the hero!
+                    let near_torch = ((x as f64) - hx - 2.0).abs();
+                    if near_torch < 9.0 {
+                        mix(
+                            pal.river_lo,
+                            pal.fire_mid,
+                            clamp01(1.0 - near_torch / 9.0) * 0.72,
+                        )
+                    } else {
+                        pal.river_lo
+                    }
+                } else if dy == 0 && !slab {
+                    pal.floor_hi
+                } else if slab {
+                    pal.vault_dark
+                } else {
+                    pal.floor_lo
+                };
+                set_solid(p, x, y, col, false);
+            }
+        }
+    }
+
+    fn draw_chests(&self, p: &mut Painter, pal: &Pal, fy: i32, hx: f64) {
+        let w = p.w as f64;
+        let c0 = ((self.scroll - 6.0) / CHEST_STEP).floor() as i32;
+        let c1 = ((self.scroll + w + 6.0) / CHEST_STEP).ceil() as i32;
+        for ci in c0..=c1 {
+            if ci <= 0 {
+                continue; // keep spawn hearth open for campfire
+            }
+            let world_x = ci as f64 * CHEST_STEP + 26.0;
+            let sx = (world_x - self.scroll).round() as i32;
+            if sx < -4 || sx > p.w as i32 + 4 {
+                continue;
+            }
+            let open = (sx as f64) <= hx + 5.5;
+            // Chunky 4x3 ornate banded wooden treasure chest
+            for dx in 0..4 {
+                let band = dx == 0 || dx == 3;
+                set_solid(
+                    p,
+                    sx + dx,
+                    fy - 1,
+                    if band { pal.gold } else { pal.wood_lo },
+                    true,
+                );
+                set_solid(
+                    p,
+                    sx + dx,
+                    fy - 2,
+                    if band { pal.wood_lo } else { pal.wood_hi },
+                    true,
+                );
+            }
+            if open {
+                // Snapped-open arched lid + glowing gold hoard inside!
+                p.lamp((sx + 1) as f64, (fy - 2) as f64, pal.gold);
+                p.lamp((sx + 2) as f64, (fy - 2) as f64, pal.fire_core);
+                set_solid(p, sx, fy - 3, pal.wood_hi, true);
+                set_solid(p, sx + 1, fy - 3, pal.wood_lo, true);
+                soft_orb(
+                    p,
+                    sx as f64 + 1.5,
+                    (fy - 2) as f64,
+                    3.2,
+                    pal.gold,
+                    0.28,
+                    true,
+                );
+            } else {
+                for dx in 0..4 {
+                    set_solid(
+                        p,
+                        sx + dx,
+                        fy - 3,
+                        if dx == 1 || dx == 2 {
+                            pal.wood_hi
+                        } else {
+                            pal.wood_lo
+                        },
+                        true,
+                    );
+                }
+                set_solid(p, sx + 1, fy - 2, pal.gold, true); // brass clasp
+                set_solid(p, sx + 2, fy - 2, pal.gold, true);
+            }
+        }
+    }
+
+    fn draw_monsters(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, fy: i32, hx: f64) {
+        if self.delve < 0.20 || d.level < 2.2 {
+            return;
+        }
+        let work = work_factor(&self.ps.dials, d.level);
+        let m0 = ((self.scroll - 8.0) / MOB_STEP).floor() as i32;
+        let m1 = ((self.scroll + p.w as f64 + 8.0) / MOB_STEP).ceil() as i32;
+        for mi in m0..=m1 {
+            if mi <= 0 {
+                continue;
+            }
+            let h_spawn = hash1(mi as f64 * 37.9 + self.seed * 7.0);
+            if h_spawn > 0.42 + work * 0.56 {
+                continue;
+            }
+            let world_x = mi as f64 * MOB_STEP + 14.0;
+            let raw_sx = world_x - self.scroll;
+            // Disappear after cleaved behind hero; knockback flash right when struck!
+            if raw_sx < hx + 2.5 {
+                continue;
+            }
+            let struck = raw_sx < hx + 8.5 && self.slash_t > 0.1;
+            let knock = if struck {
+                (1.0 - self.slash_t) * 4.0
+            } else {
+                0.0
+            };
+            let sx = (raw_sx + knock).round() as i32;
+            if sx < -5 || sx > p.w as i32 + 4 {
+                continue;
+            }
+            let kind = if work > 0.68 && mi.rem_euclid(4) == 3 {
+                3 // Wisp skull
+            } else {
+                mi.rem_euclid(3)
+            };
+            let flash = struck && self.slash_t > 0.55;
+            match kind {
+                0 => {
+                    // Squishy bouncing translucent emerald slime (4x3 with tiny eyes!)
+                    let hop = ((d.t * 0.24 + mi as f64 * 1.9).sin().abs()
+                        * if fy >= 10 { 2.0 } else { 1.0 })
+                    .round() as i32;
+                    let by = fy - 1 - hop;
+                    let body = if flash { 0xffffff } else { pal.slime_mid };
+                    let hi = if flash { 0xffffff } else { pal.slime_hi };
+                    let lo = if flash { 0xffffff } else { pal.slime_lo };
+                    for dx in 0..4 {
+                        set_solid(p, sx + dx, by, lo, true);
+                        set_solid(p, sx + dx, by - 1, body, true);
+                    }
+                    set_solid(p, sx + 1, by - 2, hi, true);
+                    set_solid(p, sx + 2, by - 2, body, true);
+                    if !flash {
+                        set_solid(p, sx + 1, by - 1, 0x0e1810, true); // eyes facing hero
+                        set_solid(p, sx + 2, by - 1, 0x0e1810, true);
+                    }
+                }
+                1 => {
+                    // Flapping purple cave bat swooping under arches (5x2!)
+                    let swoop = ((d.t * 0.16 + mi as f64).sin() * if fy >= 12 { 2.0 } else { 1.0 })
+                        .round() as i32;
+                    let by = (fy - if fy >= 12 { 6 } else { 4 } + swoop).clamp(1, fy - 2);
+                    let up = (d.t * 0.42 + mi as f64).sin() > 0.0;
+                    let wy = if up { by - 1 } else { by + 1 };
+                    let col = if flash { 0xffffff } else { pal.bat };
+                    set_solid(p, sx - 2, wy, col, true);
+                    set_solid(p, sx - 1, by, col, true);
+                    set_solid(p, sx, by, col, true);
+                    set_solid(p, sx + 1, by, col, true);
+                    set_solid(p, sx + 2, wy, col, true);
+                    if !flash {
+                        p.lamp(sx as f64, by as f64, 0xff4858); // tiny glowing crimson eye
+                    }
+                }
+                2 => {
+                    // Clattering ivory skeleton warrior (4x5!)
+                    let step = ((d.t * 0.25 + mi as f64).sin() > 0.0) as i32;
+                    let col = if flash { 0xffffff } else { pal.bone };
+                    set_solid(p, sx + step, fy - 1, col, true);
+                    set_solid(p, sx + 2 - step, fy - 1, col, true);
+                    set_solid(p, sx + 1, fy - 2, col, true);
+                    set_solid(p, sx + 1, fy - 3, col, true);
+                    set_solid(p, sx + 2, fy - 3, mix(col, 0x20242c, 0.35), true); // rib tick
+                    set_solid(p, sx, fy - 3, pal.steel_hi, true); // raised rusty blade
+                    set_solid(p, sx, fy - 4, pal.steel_hi, true);
+                    if fy >= 6 {
+                        set_solid(p, sx + 1, fy - 4, col, true); // skull
+                        set_solid(p, sx + 2, fy - 4, col, true);
+                        if !flash && fy >= 8 {
+                            set_solid(p, sx + 1, fy - 5, col, true);
+                            set_solid(p, sx + 2, fy - 5, col, true);
+                        }
+                    }
+                }
+                _ => {
+                    // Floating glowing wisp skull at peak!
+                    let bob = ((d.t * 0.2 + mi as f64).sin() * 1.4).round() as i32;
+                    let by = (fy - if fy >= 12 { 5 } else { 3 } + bob).clamp(1, fy - 2);
+                    soft_orb(
+                        p,
+                        sx as f64 + 1.0,
+                        by as f64,
+                        4.0,
+                        pal.blade_aura,
+                        0.36,
+                        true,
+                    );
+                    let col = if flash { 0xffffff } else { pal.bone };
+                    for dx in 0..3 {
+                        set_solid(p, sx + dx, by - 1, col, true);
+                        set_solid(p, sx + dx, by, pal.blade_aura, true);
+                    }
+                    set_solid(p, sx + 1, by + 1, col, true);
+                    p.lamp(sx as f64, (by - 1) as f64, pal.blade_aura);
+                }
+            }
+        }
+    }
+
+    fn draw_campfire(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, fx: i32, fy: i32) {
+        let flick = 0.85 + 0.15 * (d.t * 0.36).sin();
+        let sway = ((d.t * 0.28).sin() * 0.7).round() as i32;
+        // Giant cozy pulsing hearth light pool across walls, arches & floor!
+        let rad = (p.w as f64 * 0.42).clamp(8.0, 24.0) * flick;
+        soft_orb(
+            p,
+            fx as f64,
+            (fy - 2) as f64,
+            rad,
+            pal.torch_pool,
+            0.48,
+            true,
         );
+        soft_orb(
+            p,
+            fx as f64,
+            (fy - 1) as f64,
+            rad * 0.45,
+            pal.fire_out,
+            0.30,
+            true,
+        );
+
+        // Ring of dark river stones + crossed logs
+        set_solid(p, fx - 2, fy - 1, pal.pillar_lo, true);
+        set_solid(p, fx + 2, fy - 1, pal.pillar_lo, true);
+        set_solid(p, fx - 1, fy - 1, pal.wood_hi, true);
+        set_solid(p, fx, fy - 1, pal.wood_lo, true);
+        set_solid(p, fx + 1, fy - 1, pal.wood_hi, true);
+        // Crackling roaring hearth flame (p.lamp white-hot core + gold + orange licks!)
+        p.lamp(fx as f64, (fy - 2) as f64, pal.fire_core);
+        set_solid(p, fx - 1, fy - 2, pal.fire_out, true);
+        set_solid(p, fx + 1, fy - 2, pal.fire_mid, true);
+        if fy >= 5 {
+            p.lamp((fx + sway) as f64, (fy - 3) as f64, pal.fire_mid);
+            set_solid(p, fx - sway, fy - 3, pal.fire_out, true);
+        }
+        if fy >= 9 && (d.t as usize) % 4 != 0 {
+            set_solid(p, fx + sway, fy - 4, pal.fire_out, true);
+        }
     }
 
     fn draw_hero(
@@ -260,672 +1117,711 @@ impl Dungeon {
         p: &mut Painter,
         d: &PixelDials,
         pal: &Pal,
-        hx: f64,
-        floor_y: f64,
-        delving: bool,
-        facing_right: bool,
+        hx: i32,
+        fy: i32,
+        sitting: bool,
     ) {
-        let dir = if facing_right { 1.0 } else { -1.0 };
-        let bob = if delving {
-            (self.stride.sin().abs() * 0.7).round()
-        } else {
-            0.0
-        };
-        let foot_y = floor_y - 1.0 - bob;
-        let tall_sprite = p.h >= 12;
+        let tiny = p.w < 18 || fy < 5;
+        let big = p.w >= 64 && fy >= 15;
+        let flick = 0.86 + 0.14 * (d.t * 0.42).sin();
 
-        if delving {
-            // Hooded adventurer striding with flowing cloak & fluttering scarf!
-            p.set(hx, foot_y, pal.cloak_lo, true);
-            p.set(hx, (foot_y - 1.0).max(0.0), pal.cloak, true);
-            if tall_sprite {
-                p.set(hx, (foot_y - 2.0).max(0.0), pal.cloak, true);
-                p.set(hx + dir, (foot_y - 2.0).max(0.0), 0xf0d2b4, true); // face peeking under hood
+        if sitting {
+            // Backpack & broadsword planted diagonally behind the seated hero
+            set_solid(p, hx - 2, fy - 1, pal.leather, true);
+            set_solid(p, hx - 2, fy - 2, pal.wood_hi, true);
+            if !tiny {
+                set_solid(p, hx - 3, fy - 1, pal.steel_lo, true);
+                set_solid(p, hx - 4, fy - 2, pal.steel_hi, true);
+                set_solid(p, hx - 4, fy - 3, pal.gold, true); // crossguard
+                set_solid(p, hx - 5, fy - 4, pal.steel_hi, true);
             }
-            // Flowing cloak / scarf trailing behind
-            let trail_y = (foot_y - 1.0 + (self.stride * 1.5).sin() * 0.4).max(0.0);
-            p.set(hx - dir, trail_y, pal.cloak, true);
-            p.set(hx - dir * 2.0, trail_y, pal.cloak_lo, true);
+            // Crouched hooded hero warming hands toward campfire on the right!
+            set_solid(p, hx - 1, fy - 1, pal.cloak_lo, true);
+            set_solid(p, hx, fy - 1, pal.leather, true); // tucked boots
+            set_solid(p, hx + 1, fy - 1, pal.leather, true);
+            set_solid(p, hx - 1, fy - 2, pal.cloak_hi, true);
+            set_solid(p, hx, fy - 2, pal.steel_hi, true);
+            set_solid(p, hx + 1, fy - 2, pal.cloak_hi, true);
+            set_solid(p, hx + 2, fy - 2, pal.skin, true); // outstretched warm hand!
+            set_solid(p, hx - 1, fy - 3, pal.cloak_hi, true);
+            set_solid(p, hx, fy - 3, pal.cloak_hi, true);
+            set_solid(p, hx + 1, fy - 3, pal.eye, true); // bright eye glowing in firelight!
+            if fy >= 6 {
+                set_solid(p, hx - 1, fy - 4, pal.cloak_hi, true); // pointed hood peak
+                set_solid(p, hx, fy - 4, pal.cloak_hi, true);
+            }
+            if big {
+                set_solid(p, hx - 2, fy - 3, pal.cloak_lo, true);
+                set_solid(p, hx, fy - 5, pal.cloak_hi, true);
+            }
+            return;
+        }
 
-            // Held flickering torch with pooling warm bounce light!
-            let tx = hx + dir * (if tall_sprite { 2.0 } else { 1.0 });
-            let ty = (foot_y - if tall_sprite { 2.0 } else { 1.0 }).max(0.0);
-            let flick = 0.8 + 0.2 * (d.t * 0.38).sin();
-            soft_orb(
+        // Active torchlight pool dancing dramatically over walls, arches, floor & ceiling!
+        let torch_x = hx
+            + if tiny {
+                2
+            } else if big {
+                4
+            } else {
+                3
+            };
+        let torch_y = fy
+            - if tiny {
+                3
+            } else if big {
+                7
+            } else {
+                5
+            };
+        let pool_r = (p.w as f64 * 0.36).clamp(8.0, 22.0) * flick;
+        soft_orb(
+            p,
+            torch_x as f64,
+            torch_y as f64,
+            pool_r,
+            pal.torch_pool,
+            0.44,
+            true,
+        );
+
+        let stride_a = self.stride.sin() > 0.0;
+        let bob = if self.stride.cos() > 0.55 && !tiny {
+            1
+        } else {
+            0
+        };
+        let cape_wave = (d.t * 0.34).sin();
+
+        if tiny {
+            // Crisp 4x4 compact hero for 6x3
+            set_solid(
                 p,
-                tx,
-                ty,
-                (5.0 + d.night * 4.5) * flick,
-                pal.fire_mid,
-                (0.24 + d.night * 0.34) * (1.0 - self.k_smoke * 0.55),
+                hx + if stride_a { 0 } else { 1 },
+                fy - 1,
+                pal.leather,
                 true,
             );
-            p.lamp(tx, ty, pal.fire_core);
+            set_solid(p, hx - 1, fy - 2, pal.cloak_lo, true);
+            set_solid(p, hx, fy - 2, pal.steel_hi, true);
+            set_solid(p, hx + 1, fy - 2, pal.cloak_hi, true);
+            set_solid(p, hx, fy - 3, pal.cloak_hi, true);
+            set_solid(p, hx + 1, fy - 3, pal.eye, true);
+            set_solid(p, hx + 2, fy - 2, pal.wood_hi, true);
+            p.lamp((hx + 2) as f64, (fy - 3) as f64, pal.fire_core);
+            return;
+        }
 
-            // Crisp curved enchanted sword-slash arc!
-            if self.slash_t > 0.02 {
-                let prog = 1.0 - self.slash_t;
-                let arc_cx = hx + dir * 2.5;
-                let arc_cy = (foot_y - 1.0) * 2.0;
-                let r = if tall_sprite { 4.2 } else { 2.6 };
-                for i in 0..8 {
-                    let f = i as f64 / 7.0;
-                    let ang = lerp(-1.25, 1.15, f * (0.4 + 0.6 * prog));
-                    let sx = arc_cx + dir * ang.cos() * r;
-                    let sy = arc_cy + ang.sin() * r;
-                    let col = if i >= 5 { 0xffffff } else { pal.blade_aura };
-                    p.dot(sx, sy, col);
+        if big {
+            // Grand 8x8 storybook adventurer for 40x12!
+            let by = fy - bob;
+            // Animated 2-phase stride boots & legs
+            let (l1, l2) = if stride_a { (-1, 2) } else { (0, 1) };
+            set_solid(p, hx + l1, fy - 1, pal.leather, true);
+            set_solid(p, hx + l2, fy - 1, pal.leather, true);
+            set_solid(p, hx + l1, fy - 2, pal.steel_lo, true);
+            set_solid(p, hx + l2, fy - 2, pal.steel_lo, true);
+            // Animated 5-px billowing trailing cape/scarf
+            for ci in 1..=5 {
+                let wy = ((d.t * 0.36 - ci as f64 * 0.95).sin() * 0.9).round() as i32;
+                let col = if ci <= 2 { pal.cloak_hi } else { pal.cloak_lo };
+                set_solid(p, hx - 1 - ci, by - 5 + wy + (ci / 3), col, true);
+                if ci <= 3 {
+                    set_solid(p, hx - 1 - ci, by - 4 + wy, pal.cloak_lo, true);
                 }
-                soft_orb(
+            }
+            // Broad draped cloak shoulders + steel chestplate + gold belt buckle
+            for dx in -1..=2 {
+                set_solid(
                     p,
-                    arc_cx + dir * 1.6,
-                    foot_y - 1.0,
-                    2.6,
-                    pal.blade_aura,
-                    self.slash_t * 0.45,
+                    hx + dx,
+                    by - 3,
+                    if dx == 1 { pal.gold } else { pal.leather },
                     true,
                 );
+                set_solid(
+                    p,
+                    hx + dx,
+                    by - 4,
+                    if dx >= 0 { pal.steel_hi } else { pal.cloak_hi },
+                    true,
+                );
+                set_solid(p, hx + dx, by - 5, pal.cloak_hi, true);
+            }
+            // Pointed hooded head + warm face + crisp bright eye pixel
+            set_solid(p, hx - 1, by - 6, pal.cloak_hi, true);
+            set_solid(p, hx, by - 6, pal.cloak_lo, true);
+            set_solid(p, hx + 1, by - 6, pal.skin, true);
+            set_solid(p, hx + 2, by - 6, pal.eye, true);
+            set_solid(p, hx - 1, by - 7, pal.cloak_hi, true);
+            set_solid(p, hx, by - 7, pal.cloak_hi, true);
+            set_solid(p, hx + 1, by - 7, pal.cloak_hi, true);
+            set_solid(p, hx - 2, by - 7, pal.cloak_lo, true);
+            // Forward raised hand gripping flickering torch
+            set_solid(p, hx + 3, by - 5, pal.skin, true);
+            set_solid(p, hx + 4, by - 5, pal.wood_hi, true);
+            set_solid(p, hx + 4, by - 6, pal.wood_hi, true);
+            p.lamp((hx + 4) as f64, (by - 7) as f64, pal.fire_core);
+            set_solid(
+                p,
+                hx + 4,
+                by - 8,
+                if (d.t as usize) % 2 == 0 {
+                    pal.fire_mid
+                } else {
+                    pal.fire_out
+                },
+                true,
+            );
+            // Gleaming diagonal enchanted broadsword (or resting at swing angle)
+            if self.slash_t <= 0.05 {
+                set_solid(p, hx + 3, by - 3, pal.gold, true);
+                set_solid(p, hx + 4, by - 3, pal.steel_hi, true);
+                set_solid(p, hx + 5, by - 4, pal.steel_hi, true);
+                set_solid(p, hx + 6, by - 4, pal.blade_aura, true);
             }
         } else {
-            // Seated peacefully beside the campfire, zero walking!
-            p.set(hx - 1.0, floor_y - 1.0, pal.cloak_lo, true);
-            p.set(hx, floor_y - 1.0, pal.cloak, true);
-            p.set(hx, (floor_y - 2.0).max(0.0), pal.cloak, true);
-            if tall_sprite {
-                p.set(hx + 1.0, (floor_y - 2.0).max(0.0), 0xf0d2b4, true);
+            // Bold chunky 6x6 iconic hero for 15x4, 24x8, 120x5!
+            let by = fy - if fy >= 10 { bob } else { 0 };
+            let (l1, l2) = if stride_a { (-1, 1) } else { (0, 0) };
+            set_solid(p, hx + l1, fy - 1, pal.leather, true);
+            set_solid(p, hx + l2, fy - 1, pal.steel_lo, true);
+            // Billowing 4-px trailing cape/scarf
+            for ci in 1..=4 {
+                let wy = if (cape_wave - ci as f64 * 0.45).sin() > 0.3 {
+                    -1
+                } else {
+                    0
+                };
+                let col = if ci <= 2 { pal.cloak_hi } else { pal.cloak_lo };
+                set_solid(p, hx - 1 - ci, (by - 3 + wy).max(0), col, true);
             }
-            // Tiny sword planted upright in the dirt behind hero
-            let sw_x = (hx - 3.0).max(1.0);
-            dot_line(
+            // Steel tunic + gold belt + draped cloak shoulders
+            set_solid(p, hx - 1, by - 2, pal.cloak_lo, true);
+            set_solid(p, hx, by - 2, pal.steel_hi, true);
+            set_solid(p, hx + 1, by - 2, pal.gold, true);
+            set_solid(p, hx - 1, by - 3, pal.cloak_hi, true);
+            set_solid(p, hx, by - 3, pal.steel_hi, true);
+            set_solid(p, hx + 1, by - 3, pal.cloak_hi, true);
+            // Hooded head + tiny bright eye pixel
+            set_solid(p, hx - 1, by - 4, pal.cloak_hi, true);
+            set_solid(p, hx, by - 4, pal.cloak_hi, true);
+            set_solid(p, hx + 1, by - 4, pal.eye, true);
+            if fy >= 6 {
+                set_solid(p, hx - 1, by - 5, pal.cloak_hi, true);
+                set_solid(p, hx, by - 5, pal.cloak_hi, true);
+            }
+            // Raised torch + flame lamp
+            set_solid(p, hx + 2, by - 3, pal.skin, true);
+            set_solid(p, hx + 3, by - 3, pal.wood_hi, true);
+            set_solid(p, hx + 3, by - 4, pal.wood_hi, true);
+            p.lamp((hx + 3) as f64, (by - 5).max(0) as f64, pal.fire_core);
+            // Gleaming broadsword
+            if self.slash_t <= 0.05 {
+                set_solid(p, hx + 2, by - 2, pal.gold, true);
+                set_solid(p, hx + 3, by - 2, pal.steel_hi, true);
+                set_solid(p, hx + 4, by - 2, pal.blade_aura, true);
+            }
+        }
+
+        // HUGE sweeping crescent enchanted blade slash arc!
+        if self.slash_t > 0.05 {
+            let k = 1.0 - self.slash_t; // 0 -> 1 sweep
+            let rx = if big { 7.8 } else { 5.4 };
+            let ry = if big { 4.2 } else { 2.7 };
+            let scx = hx as f64 + 1.8;
+            let scy = fy as f64 - if big { 4.2 } else { 2.8 };
+            let head_ang = lerp(-PI * 0.42, PI * 0.36, k);
+            let tail_ang = head_ang - 1.35 * self.slash_t;
+            let steps = 16;
+            for i in 0..=steps {
+                let f = i as f64 / steps as f64;
+                let a = lerp(tail_ang, head_ang, f);
+                let ax = scx + a.cos() * rx;
+                let ay = scy + a.sin() * ry;
+                let ix = ax.round() as i32;
+                let iy = ay.round() as i32;
+                let outer_x = (scx + a.cos() * (rx + 1.0)).round() as i32;
+                if iy >= 0 && iy < fy {
+                    set_solid(p, outer_x, iy, pal.blade_aura, true);
+                    set_solid(
+                        p,
+                        ix,
+                        iy,
+                        if f > 0.45 { 0xffffff } else { pal.blade_aura },
+                        true,
+                    );
+                }
+            }
+            soft_orb(
                 p,
-                sw_x,
-                (floor_y - 2.2).max(0.0) * 2.0,
-                sw_x,
-                (floor_y - 0.4) * 2.0,
-                0xd4dee6,
+                scx + rx * 0.7,
+                scy,
+                rx * 0.85,
+                pal.blade_aura,
+                0.34 * self.slash_t,
+                true,
             );
-            p.dot(sw_x, (floor_y - 1.8).max(0.0) * 2.0, pal.blade_aura);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_companion(
+        &self,
+        p: &mut Painter,
+        d: &PixelDials,
+        pal: &Pal,
+        m: &Mate,
+        cx: i32,
+        fy: i32,
+        sitting: bool,
+    ) {
+        let base = companion_color(m.slot, m.seed);
+        let hi = mix(base, 0xffffff, 0.28);
+        let lo = mix(base, 0x0e1018, 0.38);
+        let bob = if !sitting && (self.stride + m.slot as f64 * 1.4).sin() > 0.3 {
+            1
+        } else {
+            0
+        };
+        let by = fy - bob;
+
+        match m.slot % 4 {
+            0 => {
+                // Wizard: tall pointed hat + flowing robe + glowing crystal staff
+                set_solid(p, cx, fy - 1, lo, true);
+                set_solid(p, cx + 1, fy - 1, base, true);
+                set_solid(p, cx, by - 2, base, true);
+                set_solid(p, cx + 1, by - 2, base, true);
+                set_solid(p, cx, by - 3, pal.skin, true);
+                set_solid(p, cx - 1, by - 4, hi, true);
+                set_solid(p, cx, by - 4, base, true);
+                set_solid(p, cx + 1, by - 4, hi, true);
+                set_solid(p, cx, by - 5, hi, true);
+                set_solid(p, cx + 2, by - 2, pal.wood_hi, true);
+                set_solid(p, cx + 2, by - 3, pal.wood_hi, true);
+                p.lamp((cx + 2) as f64, (by - 4).max(0) as f64, pal.blade_aura);
+            }
+            1 => {
+                // Squire: round shield + helm + bobbing warm lantern
+                set_solid(p, cx, fy - 1, pal.leather, true);
+                set_solid(p, cx + 1, fy - 1, pal.steel_lo, true);
+                set_solid(p, cx, by - 2, base, true);
+                set_solid(p, cx + 1, by - 2, pal.steel_hi, true);
+                set_solid(p, cx, by - 3, pal.steel_hi, true);
+                set_solid(p, cx + 1, by - 3, hi, true);
+                p.lamp((cx + 2) as f64, (by - 2).max(0) as f64, pal.fire_mid);
+            }
+            2 => {
+                // Owl / Fairy familiar: hovering glowing companion wings above the party!
+                let hover = ((d.t * 0.22 + m.seed * TAU).sin() * 1.3).round() as i32;
+                let flap = if (d.t * 0.45 + m.seed * 6.0).sin() > 0.0 {
+                    -1
+                } else {
+                    0
+                };
+                let uy = (fy - if fy >= 10 { 6 } else { 4 } + hover).clamp(1, fy - 2);
+                set_solid(p, cx - 1, uy + flap, base, true);
+                set_solid(p, cx + 1, uy + flap, base, true);
+                p.lamp(cx as f64, uy as f64, hi);
+                soft_orb(p, cx as f64, uy as f64, 2.6, base, 0.28, true);
+            }
+            _ => {
+                // Ranger: feathered hood + cloak + curved wooden bow
+                set_solid(p, cx, fy - 1, pal.leather, true);
+                set_solid(p, cx - 1, by - 2, lo, true);
+                set_solid(p, cx, by - 2, base, true);
+                set_solid(p, cx + 1, by - 2, pal.wood_hi, true);
+                set_solid(p, cx + 1, by - 3, pal.wood_hi, true);
+                set_solid(p, cx, by - 3, base, true);
+                set_solid(p, cx - 1, by - 4, hi, true); // feather!
+                set_solid(p, cx, by - 4, base, true);
+            }
+        }
+        if m.waiting && beckon(m, d.t) {
+            p.lamp(cx as f64, (by - 6).max(0) as f64, pal.gold);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_party(
         &self,
         p: &mut Painter,
         d: &PixelDials,
         pal: &Pal,
-        hero_x: f64,
-        floor_y: f64,
-        delving: bool,
-        spacing: f64,
+        hx: f64,
+        fx: f64,
+        fy: i32,
+        sitting: bool,
     ) {
         for m in &self.crew.mates {
-            if m.here <= 0.05 {
+            if m.here <= 0.12 {
                 continue;
             }
-            let mc = companion_color(m.slot, m.seed);
-            let is_rest = !delving || resting(Some(m));
-            let offset = (m.slot as f64 + 1.0) * spacing;
-            let px = if delving {
-                hero_x - offset - (1.0 - m.here) * 5.0
-            } else {
-                // Sit cozy around both sides of the campfire!
-                match m.slot {
-                    0 => hero_x - spacing,
-                    1 => hero_x + spacing * 2.2,
-                    2 => hero_x - spacing * 1.8,
-                    _ => hero_x + spacing * 3.0,
+            let slide = (1.0 - m.here) * 10.0;
+            let cx = if sitting {
+                // Sit cozily gathered around both sides of the campfire!
+                match m.slot % 4 {
+                    0 => fx + 5.0 + slide,
+                    1 => hx - 6.0 - slide,
+                    2 => fx + 2.0,
+                    _ => fx + 10.0 + slide,
                 }
-            };
-            if px < 0.5 || px >= p.w as f64 - 0.5 {
-                continue;
-            }
-            let bob = if !is_rest && !m.waiting && !m.leaving {
-                ((self.stride + m.slot as f64 * 1.3).sin().abs() * 0.6).round()
             } else {
-                0.0
+                let offset = 6.0 + (m.slot as f64) * 5.2;
+                let exit = if finished(Some(m)) {
+                    (1.0 - m.here) * 12.0
+                } else if failed(Some(m)) {
+                    -(1.0 - m.here) * 8.0
+                } else {
+                    0.0
+                };
+                hx - offset - slide + exit
             };
-            let fy = (floor_y - 1.0 - bob).max(0.0);
-            let col = if failed(Some(m)) {
-                0x565a62
-            } else if is_rest {
-                mix(mc, pal.wall_bot, 0.28)
-            } else {
-                mc
-            };
+            self.draw_companion(p, d, pal, m, cx.round() as i32, fy, sitting);
+        }
+    }
 
-            match m.slot % 4 {
-                0 => {
-                    // Tiny mage with pointed hat & glowing staff tip
-                    p.set(px, fy, col, true);
-                    p.set(px, (fy - 1.0).max(0.0), mix(col, 0xffffff, 0.18), true);
-                    if !failed(Some(m)) {
-                        p.dot(px + 1.0, (fy - 1.2).max(0.0) * 2.0, pal.blade_aura);
-                    }
+    fn draw_smoke_mist(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, fy: i32) {
+        if self.k_smoke < 0.18 {
+            return;
+        }
+        for x in 0..p.w as i32 {
+            let n = noise1((x as f64 + d.t * 0.25 + self.scroll * 0.35) * 0.09, 97.0);
+            if n > 0.35 {
+                let a = (n - 0.35) * 0.65 * self.k_smoke;
+                blend_px(p, x as f64, (fy - 1) as f64, pal.mist, a, false);
+                if fy >= 8 && n > 0.58 {
+                    blend_px(p, x as f64, (fy - 2) as f64, pal.mist, a * 0.65, false);
                 }
-                1 => {
-                    // Lantern squire carrying a tiny warm lantern pixel
-                    p.set(px, fy, col, true);
-                    if !failed(Some(m)) {
-                        p.lamp((px + 1.0).min((p.w.saturating_sub(1)) as f64), fy, 0xffd268);
-                    }
-                }
-                2 => {
-                    // Hovering owl familiar bobbing gently overhead!
-                    let owl_y = (floor_y - if p.h >= 12 { 4.0 } else { 2.5 }
-                        + (d.t * 0.16 + m.seed * 8.0).sin() * 0.6)
-                        .max(0.5);
-                    p.set(px, owl_y, col, true);
-                    let wing = if ((d.t as usize) / 4) % 2 == 0 {
-                        -0.8
-                    } else {
-                        0.4
-                    };
-                    p.dot(
-                        px - 1.0,
-                        (owl_y * 2.0 + wing).max(0.0),
-                        mix(col, 0xffffff, 0.35),
-                    );
-                    p.dot(
-                        px + 1.0,
-                        (owl_y * 2.0 + wing).max(0.0),
-                        mix(col, 0xffffff, 0.35),
-                    );
-                }
-                _ => {
-                    // Hooded ranger with bow dot
-                    p.set(px, fy, col, true);
-                    p.set(px, (fy - 1.0).max(0.0), mix(col, pal.moss, 0.25), true);
-                }
-            }
-
-            if m.waiting && beckon(m, d.t) {
-                // Bright amber `?` quest-beacon pip overhead!
-                let qy = (fy - if p.h >= 12 { 3.0 } else { 2.0 }).max(0.0);
-                p.lamp(px, qy, 0xffe466);
-                p.dot(px, qy * 2.0, 0xfff8c4);
-            } else if finished(Some(m)) {
-                p.dot(px, (fy - 2.0).max(0.0) * 2.0, pal.gold);
-            } else if failed(Some(m)) {
-                p.dot(px, (fy - 1.5).max(0.0) * 2.0, pal.mist);
             }
         }
     }
 
     fn draw_sparks(&self, p: &mut Painter, pal: &Pal) {
         for sp in &self.sparks {
-            let k = clamp01(sp.life / sp.max_life.max(1.0));
-            let col = match sp.kind {
-                SparkKind::Ember => {
-                    if k > 0.5 {
-                        pal.fire_core
-                    } else {
-                        pal.fire_mid
-                    }
-                }
-                SparkKind::Coin => pal.gold,
-                SparkKind::Magic => {
-                    if k > 0.5 {
-                        0xffffff
-                    } else {
-                        pal.blade_aura
-                    }
-                }
-                SparkKind::Spore => mix(pal.wall_bot, pal.mush_a, k),
+            let k = clamp01(sp.life / sp.max_life);
+            if k <= 0.05 {
+                continue;
+            }
+            match sp.kind {
                 SparkKind::Bolt => {
-                    if k > 0.6 {
-                        0xffffff
-                    } else {
-                        pal.rune
-                    }
+                    // Flying glowing arcane bolt streak (lights up upcoming arches!)
+                    let px = sp.x;
+                    let py = sp.y * 0.5;
+                    soft_orb(p, px, py, 3.0, pal.blade_aura, 0.35 * k, true);
+                    p.lamp(px.round(), py.round(), 0xffffff);
+                    set_solid(
+                        p,
+                        px.round() as i32 - 1,
+                        py.round() as i32,
+                        pal.blade_aura,
+                        true,
+                    );
                 }
-            };
-            p.dot(sp.x, sp.y, col);
-            if sp.kind == SparkKind::Bolt {
-                p.dot(sp.x - 1.0, sp.y, pal.blade_aura);
+                SparkKind::Coin => {
+                    let c = if sp.variant % 2 == 0 {
+                        pal.gold
+                    } else {
+                        pal.fire_core
+                    };
+                    safe_dot(p, sp.x, sp.y, c);
+                }
+                SparkKind::Ember => {
+                    let c = if k > 0.55 {
+                        pal.fire_core
+                    } else if k > 0.25 {
+                        pal.fire_mid
+                    } else {
+                        pal.fire_out
+                    };
+                    safe_dot(p, sp.x, sp.y, c);
+                }
+                SparkKind::Magic => {
+                    let c = if k > 0.5 { 0xffffff } else { pal.blade_aura };
+                    safe_dot(p, sp.x, sp.y, c);
+                }
+                SparkKind::Spore => {
+                    let c = pal.mush_caps[(sp.variant as usize) % 3];
+                    safe_dot(p, sp.x, sp.y, c);
+                }
+                SparkKind::Dust => {
+                    safe_dot(p, sp.x, sp.y, pal.shaft);
+                }
+                SparkKind::TrapSmoke => {
+                    safe_dot(p, sp.x, sp.y, pal.mist);
+                }
             }
         }
     }
 
-    fn render_band(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, work: f64) {
-        let w = p.w as f64;
-        let h = p.h as f64;
-        let floor_h = if p.h >= 16 { 2 } else { 1 };
-        let floor_y = p.h.saturating_sub(floor_h).max(3);
-        let floor_yf = floor_y as f64;
-        let delving = self.delve > 0.12;
-        let hero_x = (w * if delving { 0.40 } else { 0.42 })
-            .round()
-            .clamp(3.0, (w - 4.0).max(3.0));
+    /// Tall spine mode: towering descending spiral castle tower / multi-floor cutaway!
+    fn render_tall(&self, p: &mut Painter, d: &PixelDials, pal: &Pal) {
+        let w = p.w as i32;
+        let h = p.h as i32;
+        let tier_h = 15;
+        let wall_t = (w / 7).clamp(2, 5);
+        let in_l = wall_t;
+        let in_r = (w - wall_t).max(in_l + 4);
+        let sitting = self.delve < 0.22;
 
-        // 1. Staggered stone masonry wall scrolling with `self.scroll`
-        for y in 0..floor_y.min(p.h) {
-            let fy = y as f64 / floor_yf.max(1.0);
-            let base = mix(pal.wall_top, pal.wall_bot, fy);
-            let row_shift = if (y / 2) % 2 == 0 { 0.0 } else { 2.0 };
-            for x in 0..p.w {
-                let wx = ((x as f64 + self.scroll + row_shift) / 4.0).floor();
-                let wy = (y / 2) as f64;
-                let v = hash(wx, wy, self.seed + 11.0);
-                let mut col = if v > 0.78 {
-                    mix(base, pal.brick_hi, 0.45)
-                } else if v < 0.15 {
-                    mix(base, 0x05060b, 0.25)
-                } else {
-                    base
-                };
-                if y == floor_y - 1 && v > 0.62 && v < 0.74 {
-                    col = mix(col, pal.moss, 0.55);
-                }
-                p.set(x as f64, y as f64, col, false);
-            }
+        // Fill base stone tower interior
+        for y in 0..h {
+            let k = quant(y as f64 / h.max(1) as f64, 8.0);
+            let bg = mix(pal.wall_top, pal.wall_bot, k);
+            p.px[y as usize * p.w..(y + 1) as usize * p.w].fill(bg);
         }
 
-        // Ceiling vault rib / frost icicles under `Blue`
-        p.rect(0.0, 0.0, w, 1.0, pal.pillar, false);
-        if self.k_blue > 0.2 && p.h >= 8 {
-            for x in (1..p.w).step_by(4) {
-                let len = if (x / 4) % 2 == 0 { 2 } else { 1 };
-                for dy in 1..=len.min(floor_y.saturating_sub(2)) {
-                    blend_px(p, x as f64, dy as f64, pal.frost, self.k_blue * 0.78, false);
-                }
+        // Scroll multi-floor tiers smoothly UPWARD as hero descends!
+        let f0 = ((self.tower_y - tier_h as f64) / tier_h as f64).floor() as i32;
+        let f1 = ((self.tower_y + h as f64 + tier_h as f64) / tier_h as f64).ceil() as i32;
+        let hero_y_anchor = h as f64 * 0.48;
+        let mut best_fy = (h / 2).max(6);
+        let mut best_dist = f64::MAX;
+        let mut hero_tier = 0i32;
+
+        for ti in f0..=f1 {
+            let fy = (ti as f64 * tier_h as f64 - self.tower_y).round() as i32;
+            let top_y = fy - tier_h + 2;
+            let dist_h = (fy as f64 - hero_y_anchor).abs();
+            if dist_h < best_dist && fy >= 7 && fy < h - 1 {
+                best_dist = dist_h;
+                best_fy = fy;
+                hero_tier = ti;
             }
-        }
+            let biome = ti.rem_euclid(4);
+            let stair_left = ti.rem_euclid(2) == 0;
 
-        // 2. Procedural arched corridor bays: pillars, sconces, arrow-slits (day), glowing mushrooms (night),
-        //    bookshelves, popping chests, bouncing slimes & bats, level-10 rune pillars!
-        let bay_w = if p.w >= 48 { 18.0 } else { 14.0 };
-        let first_bay = (self.scroll / bay_w).floor() as i32 - 1;
-        let last_bay = first_bay + (w / bay_w).ceil() as i32 + 2;
-        let grand_hall = work > 0.78 && delving;
-
-        for bay in first_bay..=last_bay {
-            let bx = bay as f64 * bay_w - self.scroll;
-            let rh = hash1(bay as f64 * 29.3 + self.seed);
-
-            // Stone arch pillar
-            if bx >= -1.0 && bx < w + 1.0 {
-                p.rect(
-                    bx,
-                    0.0,
-                    if p.w >= 34 { 2.0 } else { 1.0 },
-                    floor_yf,
-                    pal.pillar,
-                    false,
-                );
-                // Arch spandrel corners
-                if p.h >= 10 {
-                    p.set(bx + 2.0, 1.0, pal.pillar, false);
-                    p.set(bx - 1.0, 1.0, pal.pillar, false);
-                }
-                // Glowing etched runes on pillars in Grand Hall (level 10) or Blue frost chamber!
-                if (grand_hall || self.k_blue > 0.25) && p.h >= 8 {
-                    let r_col = if self.k_blue > 0.25 {
-                        pal.frost
+            // Tier interior backdrop (bookshelves, crystals, glowing doorways, banners)
+            if biome == 1 {
+                for y in top_y.max(0)..fy.min(h) {
+                    if (y - top_y).rem_euclid(3) == 0 {
+                        for x in in_l..in_r {
+                            set_solid(p, x, y, pal.wood_hi, false);
+                        }
                     } else {
-                        pal.rune
-                    };
-                    let lit = if bx <= hero_x + 8.0 || self.k_blue > 0.25 {
-                        0.85
-                    } else {
-                        0.25
-                    };
-                    let ry = (floor_yf * 0.5).floor();
-                    blend_px(p, bx, ry, r_col, lit, true);
-                    if p.h >= 14 {
-                        blend_px(p, bx, ry - 2.0, r_col, lit * 0.8, true);
+                        for x in (in_l + 1)..(in_r - 1) {
+                            let s = hash(x as f64, (y + ti * 13) as f64, 31.0);
+                            if s > 0.18 {
+                                set_solid(p, x, y, pal.books[((s * 17.0) as usize) % 5], false);
+                            }
+                        }
                     }
                 }
-                // Wall torch sconce ignites brightly as the hero passes!
-                if p.h >= 8 && delving && bx < hero_x + 4.0 && bay % 2 == 0 {
-                    let sy = (floor_yf * 0.45).clamp(2.0, (floor_yf - 2.0).max(2.0));
-                    let flick = 0.8 + 0.2 * (d.t * 0.3 + bay as f64).sin();
+            } else {
+                // Glowing arched doorway in center of tier
+                let dx_c = (in_l + in_r) / 2;
+                for y in (fy - 5).max(0)..fy.min(h) {
+                    let hw = if y == fy - 5 { 1 } else { 2 };
+                    for dx in -hw..=hw {
+                        set_solid(p, dx_c + dx, y, pal.vault_dark, false);
+                    }
+                }
+                if biome == 3 && fy > 4 && fy < h {
+                    self.draw_crystal(p, pal, in_l + 4, fy, 4, 1);
+                    self.draw_crystal(p, pal, in_r - 5, fy, 3, -1);
+                }
+                // Wall sconces flanking the doorway
+                if fy - 4 >= 0 && fy - 4 < h {
+                    p.lamp((in_l + 2) as f64, (fy - 4) as f64, pal.fire_mid);
+                    p.lamp((in_r - 3) as f64, (fy - 4) as f64, pal.fire_mid);
                     soft_orb(
                         p,
-                        bx + 1.0,
-                        sy,
-                        3.6 * flick,
-                        pal.fire_mid,
-                        (0.20 + d.night * 0.28) * (1.0 - self.k_smoke * 0.6),
+                        (in_l + 2) as f64,
+                        (fy - 4) as f64,
+                        4.5,
+                        pal.torch_pool,
+                        0.25,
                         true,
                     );
-                    p.lamp(bx + 1.0, sy, pal.fire_core);
-                }
-            }
-
-            let mid_x = bx + bay_w * 0.5;
-            if mid_x < -4.0 || mid_x > w + 4.0 {
-                continue;
-            }
-
-            // Day = high arrow-slit windows with slanted golden sunlit dust shafts!
-            if d.night < 0.75 && p.h >= 8 && rh > 0.25 {
-                let day_v = 1.0 - d.night;
-                let wy = if p.h >= 14 { 2.0 } else { 1.0 };
-                let wh = if p.h >= 16 { 4.0 } else { 2.0 };
-                p.rect(
-                    mid_x,
-                    wy,
-                    if p.w >= 40 { 2.0 } else { 1.0 },
-                    wh,
-                    pal.slit_sky,
-                    false,
-                );
-                if self.k_smoke < 0.7 {
-                    let shaft_len = (floor_yf - wy - wh).max(1.0) as usize;
-                    for i in 0..shaft_len {
-                        let f = i as f64 / shaft_len.max(1) as f64;
-                        add_px(
-                            p,
-                            mid_x - i as f64 * 0.45,
-                            wy + wh + i as f64,
-                            pal.sun_shaft,
-                            day_v * 0.14 * (1.0 - f * 0.6),
-                        );
-                        add_px(
-                            p,
-                            mid_x - i as f64 * 0.45 + 1.0,
-                            wy + wh + i as f64,
-                            pal.sun_shaft,
-                            day_v * 0.11 * (1.0 - f * 0.6),
-                        );
-                    }
-                }
-            }
-
-            // Night = glowing bioluminescent mushroom clusters & stalactites!
-            if d.night > 0.18 {
-                if p.h >= 10 && rh > 0.35 {
-                    p.set(mid_x - 2.0, 1.0, pal.pillar, false);
-                    if p.h >= 16 {
-                        p.set(mid_x - 2.0, 2.0, pal.pillar, false);
-                    }
-                }
-                self.draw_mushroom(p, d, pal, mid_x + 2.0, floor_yf - 1.0, bay % 2 == 0);
-            }
-
-            // Corridor storytelling props when delving!
-            if delving && bay >= 1 {
-                if rh < 0.30 && p.h >= 10 {
-                    // Bookshelf with colorful tiny spines
-                    let bh = if p.h >= 16 { 4.0 } else { 2.0 };
-                    p.rect(mid_x - 1.0, floor_yf - bh, 3.0, bh, pal.wood, false);
-                    p.set(mid_x - 1.0, floor_yf - bh, pal.cloak, false);
-                    p.set(mid_x + 1.0, floor_yf - bh, pal.blade_aura, false);
-                } else if rh < 0.56 {
-                    // Wooden treasure chest — pops open when hero passes!
-                    let opened = mid_x <= hero_x + 3.0;
-                    p.rect(mid_x - 1.0, floor_yf - 1.0, 2.0, 1.0, pal.wood, true);
-                    p.set(
-                        mid_x - 1.0,
-                        floor_yf - 1.0,
-                        if opened { pal.gold } else { pal.wood },
-                        true,
-                    );
-                    if opened {
-                        p.set(mid_x, (floor_yf - 2.0).max(0.0), pal.gold, true);
-                    }
-                } else if rh < 0.80 && mid_x > hero_x + 2.5 {
-                    // Tiny bouncing green slime awaiting an enchanted sword slash!
-                    let hop = ((d.t * 0.24 + bay as f64).sin().abs() * 1.1).round();
-                    p.set(mid_x, (floor_yf - 1.0 - hop).max(0.0), pal.slime, true);
-                    p.set(
-                        mid_x + 1.0,
-                        (floor_yf - 1.0 - hop).max(0.0),
-                        mix(pal.slime, 0xffffff, 0.22),
-                        true,
-                    );
-                } else if rh >= 0.80 && mid_x > hero_x + 2.0 && p.h >= 10 {
-                    // Tiny flapping cavern bat
-                    let by = (floor_yf * 0.38 + (d.t * 0.28 + bay as f64).sin() * 1.1)
-                        .clamp(1.5, (floor_yf - 2.0).max(1.5));
-                    p.set(mid_x, by, pal.bat, true);
-                    let wy = if ((d.t as usize + bay as usize) / 3) % 2 == 0 {
-                        -1.0
-                    } else {
-                        1.0
-                    };
-                    p.dot(mid_x - 1.0, (by * 2.0 + wy).max(0.0), pal.bat);
-                    p.dot(mid_x + 1.0, (by * 2.0 + wy).max(0.0), pal.bat);
-                }
-
-                // Grand Hall glittering crystal clusters at level 10!
-                if grand_hall && bay % 2 != 0 {
-                    p.set(mid_x - 3.0, floor_yf - 1.0, pal.rune, true);
-                    if p.h >= 12 {
-                        p.set(mid_x - 3.0, floor_yf - 2.0, 0xe8ffff, true);
-                    }
-                }
-            }
-        }
-
-        // 3. Mossy cobblestone floor
-        for y in floor_y..p.h {
-            let base = if y == floor_y {
-                pal.floor_top
-            } else {
-                pal.floor_bot
-            };
-            for x in 0..p.w {
-                let g = hash(
-                    ((x as f64 + self.scroll) / 3.0).floor(),
-                    y as f64,
-                    self.seed + 19.0,
-                );
-                let c = if y == floor_y && g > 0.80 {
-                    pal.moss
-                } else if g < 0.2 {
-                    mix(base, 0x050608, 0.28)
-                } else {
-                    base
-                };
-                p.set(x as f64, y as f64, c, false);
-            }
-        }
-
-        // 4. Campfire (center-right at rest; scrolls gently off-left as hero begins delving)
-        let fire_x = hero_x + (if p.w >= 26 { 5.0 } else { 3.0 }) - self.scroll;
-        if fire_x >= -2.0 && fire_x < w + 2.0 {
-            self.draw_campfire(p, d, pal, fire_x, floor_yf);
-        }
-
-        // 5. Companion RPG party (mage, lantern squire, hovering owl, ranger)
-        let spacing = if p.w >= 44 { 4.2 } else { 2.8 };
-        self.draw_party(p, d, pal, hero_x, floor_yf, delving, spacing);
-
-        // 6. Cloaked hero with torch & enchanted blade
-        self.draw_hero(p, d, pal, hero_x, floor_yf, delving, true);
-
-        // 7. Grey dungeon trap-mist curling along the floor under `Smoke`
-        if self.k_smoke > 0.08 {
-            let mh = (h * 0.42 * self.k_smoke).ceil().max(1.0) as usize;
-            let y0 = floor_y.saturating_sub(mh);
-            for y in y0..floor_y {
-                let fy = (y - y0) as f64 / mh.max(1) as f64;
-                for x in 0..p.w {
-                    let wisp = 0.6 + 0.4 * (x as f64 * 0.22 + d.t * 0.07 + y as f64).sin();
-                    blend_px(
-                        p,
-                        x as f64,
-                        y as f64,
-                        pal.mist,
-                        self.k_smoke * fy * wisp * 0.58,
-                        false,
-                    );
-                }
-            }
-        }
-
-        self.draw_sparks(p, pal);
-    }
-
-    fn render_tall(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, work: f64) {
-        let w = p.w as f64;
-        let h = p.h as f64;
-        let delving = self.delve > 0.12;
-        let wall_w = (w * 0.14).round().clamp(2.0, 6.0);
-        let shaft_w = (w - wall_w * 2.0).max(4.0);
-
-        // 1. Descending vertical dungeon tower shaft masonry
-        for y in 0..p.h {
-            let wy = ((y as f64 + self.scroll * 0.8) / 3.0).floor();
-            let base = mix(pal.wall_top, pal.wall_bot, y as f64 / h.max(1.0));
-            for x in 0..p.w {
-                let xf = x as f64;
-                if xf < wall_w || xf >= w - wall_w {
-                    let g = hash(xf, wy, self.seed + 7.0);
-                    let col = if g > 0.8 {
-                        mix(pal.pillar, pal.moss, 0.45)
-                    } else {
-                        pal.pillar
-                    };
-                    p.set(xf, y as f64, col, false);
-                } else {
-                    let wx = (xf / 4.0).floor();
-                    let g = hash(wx, wy, self.seed + 15.0);
-                    let col = if g > 0.76 {
-                        mix(base, pal.brick_hi, 0.4)
-                    } else {
-                        base
-                    };
-                    p.set(xf, y as f64, col, false);
-                }
-            }
-        }
-
-        // 2. Zigzagging descending stone landings & staircases!
-        let step_h = 14.0;
-        let scroll_y = self.scroll * 0.7;
-        let first_lvl = (scroll_y / step_h).floor() as i32 - 1;
-        let last_lvl = first_lvl + (h / step_h).ceil() as i32 + 2;
-
-        for lvl in first_lvl..=last_lvl {
-            let ly = lvl as f64 * step_h - scroll_y;
-            if ly < -step_h || ly > h + step_h {
-                continue;
-            }
-            let go_right = lvl.rem_euclid(2) == 0;
-            // Diagonal staircase steps linking landing `lvl` to `lvl + 1`
-            let steps = shaft_w.round().max(4.0) as usize;
-            for s_i in 0..steps {
-                let u = s_i as f64 / (steps.saturating_sub(1).max(1) as f64);
-                let sx = if go_right {
-                    wall_w + u * (shaft_w - 1.0)
-                } else {
-                    w - wall_w - 1.0 - u * (shaft_w - 1.0)
-                };
-                let sy = ly + u * (step_h - 3.0);
-                p.set(sx, sy, pal.floor_top, false);
-                p.set(sx, sy + 1.0, pal.floor_bot, false);
-            }
-
-            // Wall sconce / arrow-slit / glowing cavern mushroom per landing
-            let side_x = if go_right {
-                wall_w + 1.0
-            } else {
-                w - wall_w - 2.0
-            };
-            if ly >= 2.0 && ly < h - 2.0 {
-                if d.night > 0.2 {
-                    self.draw_mushroom(p, d, pal, side_x, ly - 1.0, lvl % 2 == 0);
-                } else {
-                    p.rect(w * 0.5 - 1.0, ly - 5.0, 2.0, 4.0, pal.slit_sky, false);
-                }
-                if delving && ly < h * 0.58 {
                     soft_orb(
                         p,
-                        side_x,
-                        ly - 3.0,
-                        3.8,
-                        pal.fire_mid,
-                        0.22 + d.night * 0.28,
-                        true,
-                    );
-                    p.lamp(side_x, ly - 3.0, pal.fire_core);
-                }
-                if (work > 0.75 || self.k_blue > 0.25) && lvl % 2 == 0 {
-                    p.set(
-                        wall_w - 1.0,
-                        ly - 2.0,
-                        if self.k_blue > 0.25 {
-                            pal.frost
-                        } else {
-                            pal.rune
-                        },
-                        true,
-                    );
-                    p.set(
-                        w - wall_w,
-                        ly - 2.0,
-                        if self.k_blue > 0.25 {
-                            pal.frost
-                        } else {
-                            pal.rune
-                        },
+                        (in_r - 3) as f64,
+                        (fy - 4) as f64,
+                        4.5,
+                        pal.torch_pool,
+                        0.25,
                         true,
                     );
                 }
             }
-        }
 
-        // 3. Cozy flat campfire floor at mid-lower shaft when resting, or descending hero mid-shaft!
-        if !delving {
-            let camp_y = (h * 0.62).round();
-            p.rect(wall_w, camp_y, shaft_w, 2.0, pal.floor_top, false);
-            self.draw_campfire(p, d, pal, w * 0.56, camp_y);
-            self.draw_party(p, d, pal, w * 0.42, camp_y, false, 3.5);
-            self.draw_hero(p, d, pal, w * 0.42, camp_y, false, true);
-        } else {
-            let cy = h * 0.50;
-            let phase = (scroll_y + cy) / step_h;
-            let seg = phase.floor() as i32;
-            let frac = phase - phase.floor();
-            let go_right = seg.rem_euclid(2) == 0;
-            let hx = if go_right {
-                wall_w + 2.0 + frac * (shaft_w - 4.0).max(1.0)
-            } else {
-                w - wall_w - 2.0 - frac * (shaft_w - 4.0).max(1.0)
-            };
-            // Party winding down the staircase behind hero
-            for m in &self.crew.mates {
-                if m.here <= 0.05 {
+            // Night glowing giant mushrooms per tier
+            if d.night > 0.2 && fy > 4 && fy < h {
+                let mx = if stair_left { in_r - 5 } else { in_l + 4 };
+                self.draw_mushroom(p, pal, mx, fy, 4, 2, ti.rem_euclid(3) as usize, d.night);
+            }
+
+            // Hanging swaying chandelier under previous slab
+            let ch_y = top_y + 2;
+            if ch_y >= 1 && ch_y < fy - 4 && ch_y < h {
+                let cx = (in_l + in_r) / 2 + ((d.t * 0.06 + ti as f64).sin() * 0.8).round() as i32;
+                set_solid(p, cx, top_y, pal.chain, false);
+                set_solid(p, cx, top_y + 1, pal.chain, false);
+                for dx in -2..=2 {
+                    set_solid(p, cx + dx, ch_y, pal.chain, true);
+                }
+                p.lamp((cx - 2) as f64, (ch_y - 1) as f64, pal.fire_mid);
+                p.lamp((cx + 2) as f64, (ch_y - 1) as f64, pal.fire_mid);
+            }
+
+            // Horizontal stone floor slab with stair opening
+            for dy in 0..2 {
+                let sy = fy + dy;
+                if sy < 0 || sy >= h {
                     continue;
                 }
-                let mp = phase - (m.slot as f64 + 1.0) * 0.26;
-                let mseg = mp.floor() as i32;
-                let mf = mp - mp.floor();
-                let mr = mseg.rem_euclid(2) == 0;
-                let mx = if mr {
-                    wall_w + 2.0 + mf * (shaft_w - 4.0).max(1.0)
-                } else {
-                    w - wall_w - 2.0 - mf * (shaft_w - 4.0).max(1.0)
-                };
-                let my =
-                    (cy - (m.slot as f64 + 1.0) * (step_h * 0.26)).clamp(2.0, (h - 2.0).max(2.0));
-                let mc = companion_color(m.slot, m.seed);
-                p.set(
-                    mx,
-                    my - 1.0,
-                    if failed(Some(m)) { 0x565a62 } else { mc },
-                    true,
-                );
-                if m.waiting && beckon(m, d.t) {
-                    p.lamp(mx, (my - 3.0).max(0.0), 0xffe466);
+                for x in in_l..in_r {
+                    let gap = if stair_left {
+                        x < in_l + 5
+                    } else {
+                        x >= in_r - 5
+                    };
+                    if gap {
+                        continue;
+                    }
+                    let c = if dy == 0 {
+                        if self.k_blue > 0.25 && x.rem_euclid(3) == 0 {
+                            pal.frost_hi
+                        } else if x.rem_euclid(5) == 0 {
+                            pal.vault_dark
+                        } else {
+                            pal.floor_hi
+                        }
+                    } else {
+                        pal.floor_lo
+                    };
+                    set_solid(p, x, sy, c, false);
                 }
             }
-            self.draw_hero(p, d, pal, hx, cy, true, go_right);
+
+            // Diagonal wooden staircase leading down to next tier!
+            let steps = tier_h - 1;
+            for si in 0..steps {
+                let sy = fy + si;
+                if sy < 0 || sy >= h {
+                    continue;
+                }
+                let f = si as f64 / steps as f64;
+                let sx = if stair_left {
+                    lerp((in_l + 2) as f64, (in_r - 6) as f64, f * 0.65)
+                } else {
+                    lerp((in_r - 3) as f64, (in_l + 5) as f64, f * 0.65)
+                }
+                .round() as i32;
+                set_solid(p, sx, sy, pal.wood_hi, true);
+                set_solid(p, sx + 1, sy, pal.wood_lo, true);
+            }
+
+            // Treasure chest on alternating tiers
+            if biome == 2 && fy >= 4 && fy < h {
+                let cx = if stair_left { in_r - 8 } else { in_l + 6 };
+                for dx in 0..3 {
+                    set_solid(p, cx + dx, fy - 1, pal.wood_hi, true);
+                    set_solid(
+                        p,
+                        cx + dx,
+                        fy - 2,
+                        if dx == 1 { pal.gold } else { pal.wood_lo },
+                        true,
+                    );
+                }
+                if ti < hero_tier {
+                    p.lamp((cx + 1) as f64, (fy - 2) as f64, pal.gold);
+                }
+            }
         }
 
+        // Thick outer weathered stone tower walls + arrow-slit windows
+        for y in 0..h {
+            let wy = y + self.tower_y.round() as i32;
+            let slit = (4..=7).contains(&wy.rem_euclid(tier_h));
+            for x in 0..in_l {
+                let c = if slit && x == in_l / 2 {
+                    pal.slit_sky
+                } else if x == in_l - 1 {
+                    pal.pillar_hi
+                } else {
+                    pal.pillar_lo
+                };
+                set_solid(p, x, y, c, false);
+            }
+            for x in in_r..w {
+                let c = if slit && x == in_r + (w - in_r) / 2 {
+                    pal.slit_sky
+                } else if x == in_r {
+                    pal.pillar_hi
+                } else {
+                    pal.pillar_lo
+                };
+                set_solid(p, x, y, c, false);
+            }
+        }
+
+        // Hero & campfire/party on the active central tier!
+        let mid_x = (in_l + in_r) / 2;
+        if sitting {
+            let hx = (mid_x - 3).max(in_l + 2);
+            let fx = (mid_x + 3).min(in_r - 3);
+            self.draw_campfire(p, d, pal, fx, best_fy);
+            self.draw_hero(p, d, pal, hx, best_fy, true);
+            self.draw_party(p, d, pal, hx as f64, fx as f64, best_fy, true);
+        } else {
+            let sweep = (self.tower_y * 0.14).sin() * ((in_r - in_l) as f64 * 0.24).min(7.0);
+            let hx = (mid_x as f64 + sweep).round() as i32;
+            self.draw_hero(p, d, pal, hx, best_fy, false);
+            // Party follows on tier right above hero!
+            let up_fy = best_fy - tier_h;
+            if up_fy >= 5 && up_fy < h {
+                for m in &self.crew.mates {
+                    if m.here <= 0.15 {
+                        continue;
+                    }
+                    let mx = (in_l + 5 + (m.slot as i32) * 5).min(in_r - 4);
+                    self.draw_companion(p, d, pal, m, mx, up_fy, false);
+                }
+            }
+        }
+
+        self.draw_smoke_mist(p, d, pal, best_fy);
         self.draw_sparks(p, pal);
     }
 
     fn render(&self, p: &mut Painter, d: &PixelDials) {
-        let work = work_factor(&self.ps.dials, d.level);
+        if p.w == 0 || p.h == 0 {
+            return;
+        }
         let pal = self.palette(d);
         if d.tall {
-            self.render_tall(p, d, &pal, work);
-        } else {
-            self.render_band(p, d, &pal, work);
+            self.render_tall(p, d, &pal);
+            return;
         }
+        let fy = Self::floor_row(p.h);
+        let sitting = self.delve < 0.22;
+        let hx = Self::hero_x(p.w, self.delve);
+        let hxi = hx.round() as i32;
+        let fxi = (hxi
+            + if p.w < 18 {
+                4
+            } else if p.w <= 34 {
+                6
+            } else {
+                8
+            })
+        .min(p.w as i32 - 2);
+
+        self.draw_corridor_bg(p, d, &pal, fy, hx);
+        self.draw_chests(p, &pal, fy, hx);
+        self.draw_monsters(p, d, &pal, fy, hx);
+
+        if sitting {
+            self.draw_campfire(p, d, &pal, fxi, fy);
+        }
+        self.draw_party(p, d, &pal, hx, fxi as f64, fy, sitting);
+        self.draw_hero(p, d, &pal, hxi, fy, sitting);
+
+        self.draw_smoke_mist(p, d, &pal, fy);
+        self.draw_sparks(p, &pal);
     }
 }
 
@@ -935,158 +1831,241 @@ impl Scene for Dungeon {
     }
 
     fn ensure(&mut self, columns: usize, rows: usize) {
-        let changed = self.ps.ensure(columns, rows);
-        let (w, h) = (columns * 2, rows * 2);
-        if changed || w != self.w || h != self.h {
-            self.reset_size(w, h);
+        if self.ps.ensure(columns, rows) {
+            self.reset_size(columns * 2, rows * 2);
         }
     }
 
     fn step(&mut self) {
         let d = self.ps.step();
-        let (w, h) = (d.columns * 2, d.rows * 2);
-        if w != self.w || h != self.h {
-            self.reset_size(w, h);
+        if self.w == 0 || self.h == 0 {
+            return;
         }
-        let wf = w as f64;
-        let hf = h as f64;
-        let dh = (d.rows * 4) as f64;
-
-        let work = work_factor(&self.ps.dials, d.level);
-        self.crew
-            .update(&self.ps.dials.agents, self.ps.dials.coverage_boost);
-        self.k_smoke = ease_tint(self.k_smoke, d.tint == Tint::Smoke);
-        self.k_blue = ease_tint(self.k_blue, d.tint == Tint::Blue);
-
         let rest = self.ps.dials.at_rest();
-        self.delve = approach(
-            self.delve,
-            if rest { 0.0 } else { 1.0 },
-            if rest { 0.08 } else { 0.07 },
-        );
-        self.slash_t = (self.slash_t - 0.14).max(0.0);
-
-        let floor_h = if h >= 16 { 2 } else { 1 };
-        let floor_yf = h.saturating_sub(floor_h).max(3) as f64;
-
-        if rest {
-            if self.delve < 0.08 {
-                self.scroll = approach(self.scroll, 0.0, 0.09);
-            }
-            // Gentle campfire ember pulse at rest!
-            if self.sparks.len() < 8 && self.rng.f() < 0.07 {
-                let fx = if d.tall {
-                    wf * 0.56
-                } else {
-                    wf * 0.42 + if w >= 26 { 5.0 } else { 3.0 }
-                };
-                let fy = if d.tall {
-                    hf * 0.62 - 1.5
-                } else {
-                    floor_yf - 1.5
-                };
-                self.sparks.push(DSpark {
-                    x: fx + (self.rng.f() - 0.5) * 1.4,
-                    y: fy * 2.0,
-                    vx: (self.rng.f() - 0.5) * 0.08,
-                    vy: -(0.12 + self.rng.f() * 0.16),
-                    life: 16.0 + self.rng.f() * 18.0,
-                    max_life: 34.0,
-                    kind: SparkKind::Ember,
-                });
-            }
+        let work = work_factor(&self.ps.dials, d.level);
+        let target_delve = if rest {
+            0.0
         } else {
-            let speed = 0.24 + work * 0.85;
-            self.scroll += speed * self.delve;
-            self.stride = (self.stride + 0.18 + work * 0.34) % TAU;
+            clamp01(0.28 + work * 0.72)
+        };
+        let target_speed = if rest { 0.0 } else { 0.28 + work * 1.15 };
 
-            let hero_x = (wf * 0.40).round();
-            let bay_w = if w >= 48 { 18.0 } else { 14.0 };
-            let cur_bay = ((self.scroll + hero_x + 3.0 - bay_w * 0.5) / bay_w).floor() as i32;
+        if !self.seeded_state {
+            self.seeded_state = true;
+            self.delve = target_delve;
+            self.speed = target_speed;
+            self.k_smoke = if d.tint == Tint::Smoke { 1.0 } else { 0.0 };
+            self.k_blue = if d.tint == Tint::Blue { 1.0 } else { 0.0 };
+        } else {
+            self.delve = approach(self.delve, target_delve, 0.055);
+            self.speed = approach(self.speed, target_speed, 0.06);
+            self.k_smoke = ease_tint(self.k_smoke, d.tint == Tint::Smoke);
+            self.k_blue = ease_tint(self.k_blue, d.tint == Tint::Blue);
+        }
 
-            // Pop golden coin sparks when passing a treasure chest!
-            if !d.tall && cur_bay >= 1 && cur_bay != self.last_chest_chunk {
-                let rh = hash1(cur_bay as f64 * 29.3 + self.seed);
-                if (0.30..0.56).contains(&rh) {
-                    self.last_chest_chunk = cur_bay;
-                    for _ in 0..5 {
-                        if self.sparks.len() < 48 {
-                            self.sparks.push(DSpark {
-                                x: hero_x + 2.5,
-                                y: (floor_yf - 1.5) * 2.0,
-                                vx: (self.rng.f() - 0.5) * 0.7,
-                                vy: -(0.4 + self.rng.f() * 0.6),
-                                life: 14.0 + self.rng.f() * 12.0,
-                                max_life: 26.0,
-                                kind: SparkKind::Coin,
-                            });
-                        }
-                    }
-                }
-            }
+        self.crew.update(&self.ps.dials.agents, d.boost);
 
-            // Periodic enchanted sword-slash arcs meeting slimes & bats!
-            self.slash_cooldown -= 0.7 + work * 1.5;
-            if self.slash_cooldown <= 0.0 && self.delve > 0.5 {
-                self.slash_t = 1.0;
-                self.slash_cooldown = 20.0 + self.rng.f() * 28.0 * (1.2 - work * 0.65);
-                let sy = if d.tall {
-                    hf * 0.50 - 1.0
+        if self.delve > 0.15 && !rest {
+            self.scroll += self.speed;
+            self.tower_y += self.speed * 0.42;
+            self.stride += 0.24 + work * 0.34;
+        }
+
+        let wf = self.w as f64;
+        let dh = (self.h * 2) as f64;
+        let fy = if d.tall {
+            (self.h / 2).max(6) as f64
+        } else {
+            Self::floor_row(self.h) as f64
+        };
+        let hx = Self::hero_x(self.w, self.delve);
+        let sitting = self.delve < 0.22;
+
+        // Campfire rising warm embers at idle
+        if sitting && self.sparks.len() < 48 && self.rng.f() < 0.24 {
+            let fx = if d.tall {
+                wf * 0.5 + 3.0
+            } else {
+                (hx + if self.w < 18 {
+                    4.0
+                } else if self.w <= 34 {
+                    6.0
                 } else {
-                    floor_yf - 1.4
-                };
-                for _ in 0..4 {
-                    if self.sparks.len() < 48 {
+                    8.0
+                })
+                .min(wf - 2.0)
+            };
+            self.sparks.push(DSpark {
+                x: fx + (self.rng.f() - 0.5) * 2.6,
+                y: (fy - 2.2) * 2.0,
+                vx: (self.rng.f() - 0.5) * 0.12,
+                vy: -(0.14 + self.rng.f() * 0.18),
+                life: 16.0 + self.rng.f() * 14.0,
+                max_life: 30.0,
+                kind: SparkKind::Ember,
+                variant: 0,
+            });
+        }
+
+        // Torch trailing sparks while delving
+        if !sitting && !rest && self.sparks.len() < 76 && self.rng.f() < 0.16 + work * 0.22 {
+            self.sparks.push(DSpark {
+                x: hx + 3.0 + (self.rng.f() - 0.5) * 0.8,
+                y: (fy - 4.8).max(0.5) * 2.0,
+                vx: -self.speed * 0.38 + (self.rng.f() - 0.5) * 0.1,
+                vy: -(0.08 + self.rng.f() * 0.14),
+                life: 12.0 + self.rng.f() * 10.0,
+                max_life: 22.0,
+                kind: SparkKind::Ember,
+                variant: 0,
+            });
+        }
+
+        // Sunlit dust motes / library rune sparkles
+        if d.night < 0.45 && self.sparks.len() < 76 && self.rng.f() < 0.08 {
+            let biome = self.biome_of(((self.scroll + wf * 0.5) / BIOME_LEN).floor() as i32);
+            self.sparks.push(DSpark {
+                x: self.rng.f() * wf,
+                y: (1.0 + self.rng.f() * (fy - 2.0).max(1.0)) * 2.0,
+                vx: -self.speed * 0.25 + (self.rng.f() - 0.5) * 0.06,
+                vy: if biome == 1 { -0.06 } else { 0.03 },
+                life: 20.0 + self.rng.f() * 18.0,
+                max_life: 38.0,
+                kind: if biome == 1 {
+                    SparkKind::Magic
+                } else {
+                    SparkKind::Dust
+                },
+                variant: 0,
+            });
+        }
+
+        // Pop treasure chests -> launch arcing bouncing gold coins!
+        if !d.tall && !sitting && !rest {
+            let ci = ((self.scroll + hx + 5.5 - 26.0) / CHEST_STEP).floor() as i32;
+            if ci > 0 && ci != self.last_chest_idx {
+                self.last_chest_idx = ci;
+                let cx = ci as f64 * CHEST_STEP + 26.0 - self.scroll + 1.5;
+                if (0.0..=wf).contains(&cx) {
+                    for k in 0..7 {
+                        if self.sparks.len() >= 96 {
+                            break;
+                        }
                         self.sparks.push(DSpark {
-                            x: hero_x + 3.5,
-                            y: sy * 2.0,
-                            vx: 0.25 + self.rng.f() * 0.65,
-                            vy: (self.rng.f() - 0.5) * 0.6,
-                            life: 12.0 + self.rng.f() * 10.0,
-                            max_life: 22.0,
-                            kind: SparkKind::Magic,
+                            x: cx + (self.rng.f() - 0.5) * 1.4,
+                            y: (fy - 2.2) * 2.0,
+                            vx: (self.rng.f() - 0.35) * 0.85,
+                            vy: -(0.55 + self.rng.f() * 0.65),
+                            life: 24.0 + self.rng.f() * 14.0,
+                            max_life: 38.0,
+                            kind: SparkKind::Coin,
+                            variant: k,
                         });
                     }
                 }
             }
 
-            // Grand Hall sprint (level 10): launch glittering arcane bolt volleys!
-            if !d.tall && work > 0.78 && self.sparks.len() < 48 && self.rng.f() < 0.14 {
-                self.sparks.push(DSpark {
-                    x: hero_x + 3.0,
-                    y: (floor_yf - 2.0) * 2.0,
-                    vx: 1.4 + work * 0.8,
-                    vy: (self.rng.f() - 0.5) * 0.15,
-                    life: 24.0,
-                    max_life: 24.0,
-                    kind: SparkKind::Bolt,
-                });
+            // Trigger dramatic crescent blade slash when a monster reaches sword range!
+            let mi = ((self.scroll + hx + 8.5 - 14.0) / MOB_STEP).floor() as i32;
+            if mi > 0 && mi != self.last_mob_idx && d.level >= 2.2 {
+                let h_spawn = hash1(mi as f64 * 37.9 + self.seed * 7.0);
+                if h_spawn <= 0.42 + work * 0.56 {
+                    self.last_mob_idx = mi;
+                    self.slash_t = 1.0;
+                    self.slash_cooldown = 12.0;
+                    for _ in 0..6 {
+                        if self.sparks.len() < 96 {
+                            self.sparks.push(DSpark {
+                                x: hx + 6.5 + (self.rng.f() - 0.5) * 2.5,
+                                y: (fy - 2.5 - self.rng.f() * 2.0) * 2.0,
+                                vx: 0.25 + self.rng.f() * 0.75,
+                                vy: (self.rng.f() - 0.6) * 0.7,
+                                life: 12.0 + self.rng.f() * 10.0,
+                                max_life: 22.0,
+                                kind: SparkKind::Magic,
+                                variant: 1,
+                            });
+                        }
+                    }
+                }
             }
         }
 
-        // Floating bioluminescent cavern spores in Night mode!
-        if d.night > 0.22 && self.sparks.len() < 52 && self.rng.f() < 0.09 + work * 0.12 {
+        // Periodic heroic slashes in tall mode or high intensity
+        if self.slash_t > 0.0 {
+            self.slash_t = (self.slash_t - 0.12).max(0.0);
+        } else if !sitting && !rest && work > 0.45 {
+            self.slash_cooldown -= 1.0;
+            if self.slash_cooldown <= 0.0 {
+                self.slash_t = 1.0;
+                self.slash_cooldown = lerp(34.0, 14.0, work) + self.rng.f() * 10.0;
+            }
+        }
+
+        // Arcane bolt volleys streaking down the corridor at peak level 9-10!
+        if !d.tall
+            && !sitting
+            && !rest
+            && d.level >= 8.4
+            && (d.t as usize) % 14 == 0
+            && self.sparks.len() < 96
+        {
             self.sparks.push(DSpark {
-                x: self.rng.f() * wf,
-                y: self.rng.f() * dh * 0.85,
-                vx: (self.rng.f() - 0.5) * 0.12 - if rest { 0.0 } else { 0.15 },
-                vy: -(0.04 + self.rng.f() * 0.10),
-                life: 26.0 + self.rng.f() * 24.0,
-                max_life: 50.0,
-                kind: SparkKind::Spore,
+                x: hx + 5.0,
+                y: (fy - 3.2 - self.rng.f() * 1.4).max(1.0) * 2.0,
+                vx: 1.55 + work * 0.65,
+                vy: (self.rng.f() - 0.5) * 0.06,
+                life: 36.0,
+                max_life: 36.0,
+                kind: SparkKind::Bolt,
+                variant: 0,
             });
         }
 
+        // Nighttime rising luminous bioluminescent cavern spores!
+        if d.night > 0.18 && self.sparks.len() < 96 && self.rng.f() < 0.14 + work * 0.16 {
+            self.sparks.push(DSpark {
+                x: self.rng.f() * wf,
+                y: self.rng.f() * (fy * 2.0).min(dh),
+                vx: (self.rng.f() - 0.5) * 0.14 - if rest { 0.0 } else { self.speed * 0.25 },
+                vy: -(0.05 + self.rng.f() * 0.12),
+                life: 24.0 + self.rng.f() * 24.0,
+                max_life: 48.0,
+                kind: SparkKind::Spore,
+                variant: (self.rng.int() % 3) as u8,
+            });
+        }
+
+        // Fizzled grey trap smoke curls when Tint::Smoke is active
+        if self.k_smoke > 0.28 && self.sparks.len() < 96 && self.rng.f() < 0.16 {
+            self.sparks.push(DSpark {
+                x: self.rng.f() * wf,
+                y: (fy - 0.5) * 2.0,
+                vx: -self.speed * 0.35 + (self.rng.f() - 0.5) * 0.12,
+                vy: -(0.08 + self.rng.f() * 0.12),
+                life: 16.0 + self.rng.f() * 14.0,
+                max_life: 30.0,
+                kind: SparkKind::TrapSmoke,
+                variant: 0,
+            });
+        }
+
+        let floor_dy = (fy - 0.2) * 2.0;
         for sp in &mut self.sparks {
             sp.x += sp.vx;
             sp.y += sp.vy;
             if sp.kind == SparkKind::Coin {
-                sp.vy += 0.08;
+                sp.vy += 0.11;
+                if sp.y >= floor_dy && sp.vy > 0.0 {
+                    sp.y = floor_dy;
+                    sp.vy = -sp.vy * 0.48; // lively flagstone coin bounce!
+                    sp.vx *= 0.78;
+                }
             }
             sp.life -= 1.0;
         }
         self.sparks.retain(|sp| {
-            sp.life > 0.0 && sp.x >= -2.0 && sp.x <= wf + 2.0 && sp.y >= -2.0 && sp.y <= dh + 2.0
+            sp.life > 0.0 && sp.x >= -3.0 && sp.x <= wf + 3.0 && sp.y >= -2.0 && sp.y <= dh + 2.0
         });
     }
 
