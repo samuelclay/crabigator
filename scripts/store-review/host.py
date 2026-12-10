@@ -105,6 +105,7 @@ class Session:
     def __init__(self, host, platform, index):
         self.host, self.platform, self.index = host, platform, index
         self.started = int(time.time())
+        self.last_prompt_at = self.started
         self.turns = 0
         self.state = 'ready'
         self.prompt = None
@@ -118,6 +119,7 @@ class Session:
 
     async def snapshot(self):
         await self.send(type='title', title=self.title)
+        await self.send(type='title_history', history=[self.title], timestamps=[self.started])
         await self.send(type='git', repo_owner='sample', repo_name='website',
                         branch='sample/dark-mode' if self.index == 0 else 'sample/search',
                         files=[dict(path='src/theme.ts', status='M ', additions=18, deletions=4)])
@@ -138,7 +140,7 @@ class Session:
         await self.send(type='scrollback_history', content=self.transcript)
         await self.send(type='stats', prompts=self.turns, completions=self.turns, tools=3,
                         compressions=0, thinking_seconds=12, work_seconds=30, model='Sample agent',
-                        tool_timestamps=[], session_start=self.started)
+                        tool_timestamps=[], session_start=self.started, prompts_changed_at=self.last_prompt_at)
         await self.send(type='prompt', prompt=self.prompt)
         await self.send(type='state', state=self.state, timestamp=now())
 
@@ -154,6 +156,7 @@ class Session:
             # A prompt reply is an answer, even if it spells a sample command.
             command = ''
         self.turns += 1
+        self.last_prompt_at = int(time.time())
         self.prompt = None
         self.state = 'complete'
         self.notification_at = None
