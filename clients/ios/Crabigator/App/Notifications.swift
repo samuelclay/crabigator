@@ -9,6 +9,11 @@ import UserNotifications
     private var tasks: [String: Task<Void, Never>] = [:]
     // Also replaces legacy categories to remove their duplicate system actions.
     func installCategories() async { await NotificationContent.register() }
+    func requestPermissionIfNeeded() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard settings.authorizationStatus == .notDetermined, !Task.isCancelled else { return }
+        await requestPermission()
+    }
     func requestPermission() async {
         do { _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]); UIApplication.shared.registerForRemoteNotifications(); await register() }
         catch { Credentials.defaults.set(error.localizedDescription, forKey: "pushError") }

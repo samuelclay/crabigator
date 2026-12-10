@@ -33,8 +33,12 @@ import UserNotifications
     }
     private var rootView: some View {
         let connection = Credentials.shared.connection()
+        let pairedAndActive = model.paired && phase == .active
         // A new account gets new view state, including Conductor's conversation and draft.
         return RootView(model: model).id(model.paired ? connection.origin + "|" + connection.token : "unpaired")
+            .task(id: pairedAndActive) {
+                if pairedAndActive { await Notifications.shared.requestPermissionIfNeeded() }
+            }
     }
     @ViewBuilder private var content: some View {
         #if DEBUG
