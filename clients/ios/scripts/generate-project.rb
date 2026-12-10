@@ -32,7 +32,7 @@ apply_base = lambda do |target|
       'IPHONEOS_DEPLOYMENT_TARGET' => '17.0',
       'IPHONEOS_DEPLOYMENT_TARGET[sdk=macosx*]' => '18.0',
       'MACOSX_DEPLOYMENT_TARGET' => '15.0',
-      'CURRENT_PROJECT_VERSION' => '6',
+      'CURRENT_PROJECT_VERSION' => '7',
       'MARKETING_VERSION' => '1.3', 'GENERATE_INFOPLIST_FILE' => 'NO',
       'ENABLE_USER_SCRIPT_SANDBOXING' => 'YES', 'SWIFT_EMIT_LOC_STRINGS' => 'YES',
       'ASSETCATALOG_COMPILER_APPICON_NAME' => target == app ? 'AppIcon' : '',
