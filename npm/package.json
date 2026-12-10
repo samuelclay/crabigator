@@ -1,6 +1,6 @@
 {
   "name": "crabigator",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "A TUI wrapper for Claude Code, Codex, opencode, Grok, and Google Antigravity with real-time status widgets",
   "bin": {
     "crabigator": "bin/crabigator.js"
