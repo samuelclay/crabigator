@@ -256,6 +256,8 @@ private struct MacWindowToolbar<Controls: View>: UIViewControllerRepresentable {
     final class Controller: UIViewController, NSToolbarDelegate {
         let controlsView: UIView & UIContentView
         private let toolbar = NSToolbar(identifier: "CrabigatorBoard")
+        private var windowGeometry: NSKeyValueObservation?
+        private let sizeKey = "macWindowSize"
         private let logoID = NSToolbarItem.Identifier("CrabigatorLogo")
         private let controlsID = NSToolbarItem.Identifier("BoardControls")
 
@@ -269,11 +271,34 @@ private struct MacWindowToolbar<Controls: View>: UIViewControllerRepresentable {
 
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
-            guard let titlebar = view.window?.windowScene?.titlebar else { return }
+            guard let scene = view.window?.windowScene, let titlebar = scene.titlebar else { return }
+            if windowGeometry == nil { restoreWindowSize(in: scene) }
             titlebar.titleVisibility = .hidden
             titlebar.toolbarStyle = .unified
             titlebar.toolbar = toolbar
         }
+        private func restoreWindowSize(in scene: UIWindowScene) {
+            let defaults = UserDefaults.standard
+            let frame = scene.effectiveGeometry.systemFrame
+            let stored = defaults.dictionary(forKey: sizeKey)
+            let size: CGSize
+            if let width = stored?["width"] as? Double, let height = stored?["height"] as? Double,
+               width > 0, height > 0 {
+                size = CGSize(width: width, height: height)
+            } else {
+                size = CGSize(width: max(frame.width, 1440), height: max(frame.height, 900))
+            }
+            // Observe only changes. The system first offers its default frame on each new scene.
+            windowGeometry = scene.observe(\.effectiveGeometry, options: [.old, .new]) { [sizeKey] scene, change in
+                guard let newSize = change.newValue?.systemFrame.size, change.oldValue?.systemFrame.size != newSize,
+                      newSize.width > 0, newSize.height > 0, !scene.isFullScreen else { return }
+                defaults.set(["width": newSize.width, "height": newSize.height], forKey: sizeKey)
+            }
+            if !scene.isFullScreen && frame.size != size {
+                scene.requestGeometryUpdate(.Mac(systemFrame: CGRect(origin: frame.origin, size: size)))
+            }
+        }
+
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
             [logoID, .flexibleSpace, controlsID]
         }
