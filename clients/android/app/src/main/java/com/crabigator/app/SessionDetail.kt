@@ -16,7 +16,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -43,11 +42,11 @@ import kotlinx.coroutines.delay
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Control(if (wide) R.drawable.ic_close else R.drawable.ic_back, if (wide) "Close session" else "Back to list", onClick = close)
                 Column(Modifier.weight(1f)) {
-                    Text(session.title, color = CrabColors.Title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SessionIdButton(session.shortId)
-                        Text(if (s.connected) "${session.machine} · Live" else if (!session.active) "${session.machine} · Ended" else if (s.desktopStatusKnown) "${session.machine} · Disconnected" else "Connecting…", fontSize = 11.sp, lineHeight = 15.sp, color = if (s.connected) Mint else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(session.title, modifier = Modifier.weight(1f, fill = false), color = CrabColors.Title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+                        SessionInfoButton(session.shortId)
                     }
+                    Text(if (s.connected) "${session.machine} · Live" else if (!session.active) "${session.machine} · Ended" else if (s.desktopStatusKnown) "${session.machine} · Disconnected" else "Connecting…", fontSize = 11.sp, lineHeight = 15.sp, color = if (s.connected) Mint else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Control(R.drawable.ic_follow_output, if (pinned) "Stop following output" else "Follow latest output", selected = pinned) { pinned = !pinned }
                 ViewButton(viewOpen, Modifier.padding(horizontal = 4.dp).onGloballyPositioned { viewAnchor = it.boundsInRoot() }) { view(viewAnchor) }
@@ -84,26 +83,28 @@ import kotlinx.coroutines.delay
     }
 }
 
-@Composable private fun SessionIdButton(id: String) {
+@Composable private fun SessionInfoButton(id: String) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, copied) {
-        if (copied) {
-            delay(2000)
-            copied = false
+    var showingInfo by remember(id) { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { showingInfo = true }, modifier = Modifier.size(28.dp)) {
+            Icon(painterResource(R.drawable.ic_info), "Session info", Modifier.size(16.dp), tint = Muted)
         }
-    }
-    val tint = if (copied) Mint else CrabColors.Cyan
-    Row(
-        Modifier.clickable(role = Role.Button, onClickLabel = "Copy session ID") {
-            clipboard.setText(AnnotatedString(id))
-            copied = true
-        }.padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(id, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp, color = tint, maxLines = 1, softWrap = false)
-        Icon(painterResource(if (copied) R.drawable.ic_check else R.drawable.ic_copy), null, Modifier.size(13.dp), tint = tint)
+        DropdownMenu(expanded = showingInfo, onDismissRequest = { showingInfo = false }) {
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Session ID", color = Muted)
+                        Text(id, fontFamily = FontFamily.Monospace, color = CrabColors.Cyan)
+                    }
+                },
+                trailingIcon = { Icon(painterResource(R.drawable.ic_copy), "Copy session ID", Modifier.size(16.dp), tint = CrabColors.Cyan) },
+                onClick = {
+                    clipboard.setText(AnnotatedString(id))
+                    showingInfo = false
+                },
+            )
+        }
     }
 }
 

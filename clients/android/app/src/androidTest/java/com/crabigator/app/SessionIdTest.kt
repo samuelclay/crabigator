@@ -32,6 +32,8 @@ class SessionIdTest {
             compose.onNodeWithText(session.title).assertDoesNotExist()
             search.performTextReplacement(" A1B2C3D4 ")
             compose.onNodeWithText(session.title).assertIsDisplayed().performClick()
+            compose.onNodeWithText("a1b2c3d4").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Session info").assertIsDisplayed().performClick()
             compose.onNodeWithText("a1b2c3d4").assertIsDisplayed().performClick()
             compose.runOnIdle {
                 assertEquals(session.id, model.state.value.selected?.id)
