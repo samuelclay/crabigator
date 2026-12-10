@@ -14,6 +14,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,7 +44,10 @@ import kotlinx.coroutines.delay
                 Control(if (wide) R.drawable.ic_close else R.drawable.ic_back, if (wide) "Close session" else "Back to list", onClick = close)
                 Column(Modifier.weight(1f)) {
                     Text(session.title, color = CrabColors.Title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-                    Text(if (s.connected) "${session.machine} · Live" else if (!session.active) "${session.machine} · Ended" else if (s.desktopStatusKnown) "${session.machine} · Disconnected" else "Connecting…", fontSize = 11.sp, lineHeight = 15.sp, color = if (s.connected) Mint else Muted)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SessionIdButton(session.shortId)
+                        Text(if (s.connected) "${session.machine} · Live" else if (!session.active) "${session.machine} · Ended" else if (s.desktopStatusKnown) "${session.machine} · Disconnected" else "Connecting…", fontSize = 11.sp, lineHeight = 15.sp, color = if (s.connected) Mint else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 Control(R.drawable.ic_follow_output, if (pinned) "Stop following output" else "Follow latest output", selected = pinned) { pinned = !pinned }
                 ViewButton(viewOpen, Modifier.padding(horizontal = 4.dp).onGloballyPositioned { viewAnchor = it.boundsInRoot() }) { view(viewAnchor) }
@@ -73,6 +81,29 @@ import kotlinx.coroutines.delay
             }
         }
         key(session.id) { SessionComposer(s, model, active) }
+    }
+}
+
+@Composable private fun SessionIdButton(id: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, copied) {
+        if (copied) {
+            delay(2000)
+            copied = false
+        }
+    }
+    val tint = if (copied) Mint else CrabColors.Cyan
+    Row(
+        Modifier.clickable(role = Role.Button, onClickLabel = "Copy session ID") {
+            clipboard.setText(AnnotatedString(id))
+            copied = true
+        }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(id, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp, color = tint, maxLines = 1, softWrap = false)
+        Icon(painterResource(if (copied) R.drawable.ic_check else R.drawable.ic_copy), null, Modifier.size(13.dp), tint = tint)
     }
 }
 

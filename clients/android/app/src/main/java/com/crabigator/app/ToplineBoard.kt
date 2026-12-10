@@ -131,6 +131,7 @@ internal fun buildToplineBands(
         val text = toplineDisplayText(session)
         if (needle.isNotEmpty()) {
             val hay = buildString {
+                append(session.shortId).append(' ')
                 append(text).append(' ')
                 append(session.title).append(' ')
                 append(session.repo).append(' ')

@@ -232,6 +232,8 @@ data class Session(val id: String, val title: String, val repo: String, val mach
     val uncommitted: Int = 0, val additions: Int = 0, val deletions: Int = 0,
     val flow: SessionFlow? = null, val deviceId: String = "", val projectFolder: String = cwd,
     val topline: SessionTopline? = null) {
+    val shortId get() = id.take(8)
+    fun matches(query: String) = "$shortId $title $repo $branch $machine".contains(query, ignoreCase = true)
     val computerKey get() = deviceId.ifEmpty { machineGroup }
     val attention get() = active && (state == "question" || state == "permission")
     val projectKey: String get() = repo.trim().ifEmpty { cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }

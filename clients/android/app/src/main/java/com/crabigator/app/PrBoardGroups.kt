@@ -53,7 +53,7 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
     val bySession = prs.flatMap { pr -> pr.sessions.map { it.id to pr } }.groupBy({ it.first }, { it.second })
     val rows = (roster + prs.flatMap { it.sessions }).distinctBy { it.id }.filter { showEnded || it.active }.mapNotNull { session ->
         val local = bySession[session.id].orEmpty().distinctBy { it.key }.sortedWith(prOrder)
-        if (!("${session.title} ${session.repo} ${session.branch} ${session.machine}".contains(query, true) ||
+        if (!(session.matches(query) ||
                 local.any { it.visibleOnBoard(session.id) && "${it.title} ${it.repo} ${it.number}".contains(query, true) })) return@mapNotNull null
         val working = session.active && session.state in listOf("thinking", "question", "permission")
         val activity = if (working) now else session.stats.promptAt.takeIf { it > 0 }

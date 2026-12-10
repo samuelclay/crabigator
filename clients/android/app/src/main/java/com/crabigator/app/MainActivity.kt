@@ -47,6 +47,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -249,6 +251,10 @@ class MainActivity : ComponentActivity() {
     var addMenu by remember { mutableStateOf(false) }
     val prefs by model.preferences.collectAsStateWithLifecycle()
     val all = prefs.showEnded
+    val idMatches = remember(roster, query) {
+        val id = query.trim()
+        if (id.length == 8) roster.filter { it.shortId.equals(id, ignoreCase = true) } else emptyList()
+    }
     var machineOrder by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var collapsedMachines by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val gridState = rememberLazyGridState()
@@ -285,10 +291,16 @@ class MainActivity : ComponentActivity() {
         val toolbarWidth by animateDpAsState(if (floating) floatingWidth else maxWidth, tween(360), label = "Board toolbar width")
         Column(Modifier.fillMaxSize()) {
             Spacer(Modifier.height(headerSpace))
-            if (searching) OutlinedTextField(query, { query = it }, placeholder = { Text("Search") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+            if (searching) OutlinedTextField(query, { query = it }, placeholder = { Text("Search by session ID or text") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
             BoardFilterBar(prefs, projects, computers, model::style, viewOpen, Modifier.padding(top = if (shareRow) 4.dp else if (searching) 8.dp else 0.dp, bottom = 8.dp), centerGap = if (shareRow) floatingWidth + 12.dp else 0.dp, view = view)
             CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * prefs.boardFontSize / 14f), LocalBoardSpacing provides spacing) {
-                if (roster.isEmpty() && pullRequests.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (idMatches.isNotEmpty()) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(idMatches, key = { it.id }) { session ->
+                            SessionCard(session, expanded != true && session.id == selectedId, now, prefs) { select(session, idMatches) }
+                        }
+                    }
+                } else if (roster.isEmpty() && pullRequests.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     RosterPlaceholder(rosterStatus, model::retryRoster) { EmptyPairing(model) }
                 }
                 else if (topline) ToplineBoard(
