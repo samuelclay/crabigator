@@ -58,7 +58,7 @@ struct AdaptiveLayoutFixture: View {
             session("sample-dark", "Add dark mode", "Laptop", "website", "dark-mode", "permission", minutes: 190, mark: ("¬‿¬", "#AFFFD7", "#243B35"), recap: "Dark colours are in place; the charts still need a pass.", uncommitted: 1, additions: 18, deletions: 2, context: 884_000, flow: ("surf", 88, 155, 4.0)),
             session("sample-search", "Improve search", "Studio Mac", "website", "main", "complete", minutes: 310, mark: ("⌬⌬", "#FFD7AF", "#443524"), recap: "Search now matches titles first and ignores accents.", flow: ("warp", 204, 60, 1.5)),
             session("sample-deps", "Upgrade dependencies", "Laptop", "app", "upgrade-deps", "complete", minutes: 500, mark: ("✦", "#FFD75F", "#3B3420"), recap: "Every package is current and the tests pass.", context: 301_000, flow: ("earthrise", 512, 95, 1.0)),
-            session("sample-notes", "Write the release notes", "Studio Mac", "app", "main", "complete", minutes: 640, mark: ("❖", "#FF87D7", "#3D2437"), recap: "Drafted notes for the next release.", active: false)]
+            session("a1b2c3d4-00ab-40cd-89ef-000000000001", "Write the release notes", "Studio Mac", "app", "main", "complete", minutes: 640, mark: ("❖", "#FF87D7", "#3D2437"), recap: "Drafted notes for the next release.", active: false)]
         func pr(_ repo: String, _ number: Int, _ title: String, _ session: Int, _ values: JSON) -> JSON {
             ["owner": "example", "repo": repo, "number": number, "sessions": [rows[session]],
              "pr": values.merging(["title": title, "url": "https://github.com/example/\(repo)/pull/\(number)", "primary": true, "branch": rows[session].text("branch"), "updated_at": rows[session].int("prompts_changed_at") * 1000]) { _, new in new }]

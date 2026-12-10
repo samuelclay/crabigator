@@ -51,6 +51,7 @@ struct SessionTopline: Equatable {
 
 struct Session: Identifiable, Equatable {
     var id, title, repo, machine, state, glyph, color, background, recap, platform, branch, cwd: String
+    var shortID: String { String(id.prefix(8)) }
     var deviceID, projectFolder: String
     var computerKey: String { deviceID.isEmpty ? machine : deviceID }
     var active: Bool
@@ -100,7 +101,7 @@ struct Session: Identifiable, Equatable {
         let end = active ? now : (endedAt > 0 ? endedAt : lastSeenAt)
         return startedAt > 0 && end > 0 ? max(0, end - startedAt) : workSeconds
     }
-    func matches(_ query: String) -> Bool { "\(title) \(topline?.text ?? "") \(repo) \(branch) \(machine)".localizedCaseInsensitiveContains(query) || query.isEmpty }
+    func matches(_ query: String) -> Bool { "\(shortID) \(title) \(topline?.text ?? "") \(repo) \(branch) \(machine)".localizedCaseInsensitiveContains(query) || query.isEmpty }
 }
 
 struct PullRequest: Identifiable, Equatable {

@@ -101,7 +101,10 @@ struct SessionDetail: View {
                 .keyboardShortcut("[", modifiers: .command)
             VStack(alignment: .leading, spacing: 3) {
                 Text(session.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Crab.title).lineLimit(2).accessibilityIdentifier("Selected session \(session.id)")
-                Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
+                HStack(spacing: 6) {
+                    SessionIDButton(id: session.shortID).id(session.id)
+                    Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             IconButton(icon: "arrow.down.to.line", label: pinned ? "Stop following output" : "Follow latest output", selected: pinned) { pinned.toggle() }
             ViewButton(open: style, identifier: "Session view") { style = true }.popover(isPresented: $style, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { SessionViewPanel(model: model, sessionID: session.id).panelPresentation() }
@@ -119,5 +122,35 @@ struct SessionDetail: View {
     func terminalHeight(_ available: CGFloat) -> CGFloat {
         let maxHeight = max(0, available - 44 - drawerHeight(available))
         return model.preferences.terminalHeight == 0 ? maxHeight : min(CGFloat(model.preferences.terminalHeight), maxHeight)
+    }
+}
+
+private struct SessionIDButton: View {
+    let id: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = id
+            copied = true
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: id).monospaced()
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+            }
+            .font(.caption)
+            .foregroundStyle(copied ? Crab.mint : Crab.cyan)
+            .fixedSize()
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Copy session ID \(id)")
+        .help("Copy session ID")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
     }
 }

@@ -8,6 +8,27 @@ final class ViewPanelTests: XCTestCase {
     private var app: XCUIApplication!
     private var tablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
+    func testFindHiddenSessionAndCopyItsShortID() throws {
+        launch(mode: "list")
+        let row = app.buttons["Session a1b2c3d4-00ab-40cd-89ef-000000000001"]
+        XCTAssertFalse(row.exists)
+        app.buttons["Search"].tap()
+        let search = app.textFields["Search sessions"]
+        search.tap()
+        search.typeText("A1B2C3D")
+        XCTAssertFalse(row.exists, "Partial searches respect the Ended sessions filter")
+        search.typeText("4")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let copy = app.buttons["Copy session ID a1b2c3d4"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        copy.tap()
+        let message = app.textViews["Message"]
+        message.tap()
+        message.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(message.value as? String, "a1b2c3d4")
+    }
+
     func testFilterChipsAndTheListViewPanel() throws {
         launch(mode: "list")
         capture("list")
@@ -98,7 +119,7 @@ final class ViewPanelTests: XCTestCase {
         // The board and the chips follow what the panel changed.
         expect(time, label: "24h")
         expect(project, label: "All projects")
-        XCTAssertTrue(app.buttons["Session sample-notes"].waitForExistence(timeout: 5), "Ended sessions switch reveals ended sessions")
+        XCTAssertTrue(app.buttons["Session a1b2c3d4-00ab-40cd-89ef-000000000001"].waitForExistence(timeout: 5), "Ended sessions switch reveals ended sessions")
         let row = app.buttons["Session sample-live"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertTrue(row.label.contains("3 files not committed"), row.label)

@@ -32,6 +32,8 @@ struct BoardView: View {
         GeometryReader { geometry in
             let controlWidth = controlRegionWidth(in: geometry)
             let tabletop = hasHorizontalFold(in: geometry)
+            let idQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let idMatches = idQuery.count == 8 ? model.sessions.filter { $0.shortID.caseInsensitiveCompare(idQuery) == .orderedSame } : []
             // Full width, the filters sit either side of the floating toolbar, on its row.
             #if targetEnvironment(macCatalyst)
             let sharedRow = false
@@ -46,7 +48,17 @@ struct BoardView: View {
                 BoardFilterBar(model: model, list: !toplineMode && listMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
                     .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
                 if searching && sharedRow { searchField(width: controlWidth) }
-                if model.sessions.isEmpty && model.prs.isEmpty {
+                if !idMatches.isEmpty {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(idMatches) { session in
+                                sessionButton(session, list: true, full: false, order: idMatches, showRepo: true)
+                            }
+                        }.padding(12).padding(.bottom, tabletop ? 148 : 88)
+                    }
+                    .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize))
+                    .environment(\.boardSpacing, spacing)
+                } else if model.sessions.isEmpty && model.prs.isEmpty {
                     Spacer()
                     switch model.rosterStatus {
                     case .loading: ProgressView().tint(Crab.orange).accessibilityLabel("Loading sessions")
@@ -141,7 +153,9 @@ struct BoardView: View {
     }
     private func searchField(width: CGFloat) -> some View {
         HStack(spacing: 6) {
-            TextField("Search", text: $query)
+            TextField("Search by session ID or text", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
                 .textFieldStyle(.roundedBorder)
                 .focused($searchFocused)
                 .onAppear { searchFocused = true }
