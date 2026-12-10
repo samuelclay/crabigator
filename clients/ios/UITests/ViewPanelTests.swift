@@ -20,13 +20,23 @@ final class ViewPanelTests: XCTestCase {
         search.typeText("4")
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
+        let info = app.buttons["Session info"]
+        XCTAssertTrue(info.waitForExistence(timeout: 5))
+        info.tap()
         let copy = app.buttons["Copy session ID a1b2c3d4"]
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         copy.tap()
-        let message = app.textViews["Message"]
-        message.tap()
-        message.typeKey("v", modifierFlags: .command)
-        XCTAssertEqual(message.value as? String, "a1b2c3d4")
+        app.buttons[tablet ? "Close session" : "Back to list"].tap()
+        if !search.exists { app.buttons["Search"].tap() }
+        if app.buttons["Clear search"].exists { app.buttons["Clear search"].tap() }
+        search.tap()
+        search.press(forDuration: 1)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Paste")).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+        paste.tap()
+        let pasted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "a1b2c3d4"), object: search)
+        XCTAssertEqual(XCTWaiter.wait(for: [pasted], timeout: 5), .completed)
+        XCTAssertTrue(row.exists)
     }
 
     func testFilterChipsAndTheListViewPanel() throws {

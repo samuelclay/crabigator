@@ -100,11 +100,11 @@ struct SessionDetail: View {
             IconButton(icon: wide ? "xmark" : "chevron.left", label: wide ? "Close session" : "Back to list", action: close)
                 .keyboardShortcut("[", modifiers: .command)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Crab.title).lineLimit(2).accessibilityIdentifier("Selected session \(session.id)")
-                HStack(spacing: 6) {
-                    SessionIDButton(id: session.shortID).id(session.id)
-                    Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(session.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Crab.title).lineLimit(2).accessibilityIdentifier("Selected session \(session.id)")
+                    SessionInfoButton(id: session.shortID).id(session.id)
                 }
+                Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             IconButton(icon: "arrow.down.to.line", label: pinned ? "Stop following output" : "Follow latest output", selected: pinned) { pinned.toggle() }
             ViewButton(open: style, identifier: "Session view") { style = true }.popover(isPresented: $style, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { SessionViewPanel(model: model, sessionID: session.id).panelPresentation() }
@@ -125,32 +125,42 @@ struct SessionDetail: View {
     }
 }
 
-private struct SessionIDButton: View {
+private struct SessionInfoButton: View {
     let id: String
-    @State private var copied = false
+    @State private var showingInfo = false
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = id
-            copied = true
+            showingInfo.toggle()
         } label: {
-            HStack(spacing: 4) {
-                Text(verbatim: id).monospaced()
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-            }
-            .font(.caption)
-            .foregroundStyle(copied ? Crab.mint : Crab.cyan)
-            .fixedSize()
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            Image(systemName: "info.circle")
+                .font(.system(size: 14))
+                .foregroundStyle(Crab.muted)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle().inset(by: -4))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Copy session ID \(id)")
-        .help("Copy session ID")
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(2))
-            copied = false
+        .accessibilityLabel("Session info")
+        .help("Session info")
+        .popover(isPresented: $showingInfo) {
+            Button {
+                UIPasteboard.general.string = id
+                showingInfo = false
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Session ID").foregroundStyle(Crab.muted)
+                    Text(verbatim: id).monospaced()
+                    Image(systemName: "doc.on.doc")
+                }
+                .font(.callout)
+                .foregroundStyle(Crab.cyan)
+                .padding(12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copy session ID \(id)")
+            .help("Copy session ID")
+            .presentationCompactAdaptation(.popover)
         }
     }
 }
