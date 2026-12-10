@@ -35,6 +35,10 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+#if CRABIGATOR_MAC
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+#endif
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record a message to transcribe and send to your session.</string>
 	<key>SharedKeychainGroup</key>
@@ -46,7 +50,11 @@
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
+#if CRABIGATOR_MAC
+		<true/>
+#else
 		<false/>
+#endif
 	</dict>
 	<key>UIBackgroundModes</key>
 	<array>

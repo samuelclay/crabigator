@@ -80,6 +80,8 @@ app.build_configurations.each { |c| c.build_settings['ENABLE_USER_SCRIPT_SANDBOX
 app.build_configurations.each do |c|
   c.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.newsblur.crabigator'
   c.build_settings['INFOPLIST_FILE'] = 'Crabigator/Resources/Info.plist'
+  c.build_settings['INFOPLIST_PREPROCESS'] = 'YES'
+  c.build_settings['INFOPLIST_PREPROCESSOR_DEFINITIONS[sdk=macosx*]'] = 'CRABIGATOR_MAC=1'
   c.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Crabigator/Crabigator.entitlements'
   c.build_settings['CODE_SIGN_ENTITLEMENTS[sdk=macosx*]'] = 'Crabigator/Crabigator.mac.entitlements'
 end
