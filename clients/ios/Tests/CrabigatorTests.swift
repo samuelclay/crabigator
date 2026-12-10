@@ -818,19 +818,22 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(text.contentOffset.y, terminal.bottomOffset.y, accuracy: 2)
         XCTAssertTrue(terminal.follow)
     }
-    func testAddingBoardTextSizePreservesSavedTerminalSettings() throws {
+    func testIndependentTextSizesPreserveSavedTerminalSettings() throws {
         let legacy = Data(#"{"fontSize":19,"lineSpacing":170,"columns":2,"terminalHeight":350,"wrap":false,"widgets":true,"sidebarRight":true,"showEnded":true,"grouping":"project","order":"alpha","density":"compact","hidden":["tools"]}"#.utf8)
         var prefs = try JSONDecoder().decode(Preferences.self, from: legacy)
         XCTAssertEqual(prefs.boardTextSize, 14)
+        XCTAssertEqual(prefs.questionTextSize, 14)
         XCTAssertEqual(prefs.fontSize, 19)
         XCTAssertEqual(prefs.lineSpacing, 170)
         XCTAssertTrue(prefs.sidebarRight)
         XCTAssertTrue(prefs.groupByComputer)
         prefs.groupByComputer = false
         prefs.boardTextSize = 20
+        prefs.questionTextSize = 22
         let restored = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
         XCTAssertEqual(restored, prefs)
         XCTAssertEqual(restored.boardTextSize, 20)
+        XCTAssertEqual(restored.questionTextSize, 22)
         XCTAssertFalse(restored.groupByComputer)
         XCTAssertEqual(restored.fontSize, 19)
     }

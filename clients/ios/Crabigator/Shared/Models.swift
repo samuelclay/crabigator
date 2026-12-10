@@ -390,6 +390,7 @@ enum BoardProjects {
 struct Preferences: Codable, Equatable {
     // Optional storage lets older saved preferences keep their existing values.
     private var boardFontSize: Int?
+    private var questionFontSize: Int?
     private var savedBoardAgeHours: Int?
     private var savedBoardComputer: String?
     private var savedBoardProjects: [String]?
@@ -423,6 +424,10 @@ struct Preferences: Codable, Equatable {
     var boardTextSize: Int {
         get { boardFontSize ?? 14 }
         set { boardFontSize = newValue }
+    }
+    var questionTextSize: Int {
+        get { questionFontSize ?? 14 }
+        set { questionFontSize = newValue }
     }
     var fontSize = 13, lineSpacing = 145, columns = 0, terminalHeight = 0
     // Older builds hid modules by default. Start the visible module panel once on upgrade.

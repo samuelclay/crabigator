@@ -237,6 +237,7 @@ struct MessageField: View {
     @Binding var text: String
     @Binding var focused: Bool
     var maxLines = 6
+    var fontSize: CGFloat?
     var allowEmptyReturn = false
     var onTab: (() -> Bool)? = nil
     var onReturn: () -> Void
@@ -247,6 +248,7 @@ struct MessageField: View {
             text: $text,
             focused: $focused,
             maxLines: maxLines,
+            fontSize: fontSize,
             allowEmptyReturn: allowEmptyReturn,
             onTab: onTab,
             onReturn: onReturn
@@ -254,6 +256,7 @@ struct MessageField: View {
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder)
+                        .font(fontSize.map { .system(size: $0) } ?? .body)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .foregroundStyle(Color(uiColor: .placeholderText))
@@ -269,6 +272,7 @@ private struct ReturnTextField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     var maxLines: Int
+    var fontSize: CGFloat?
     var allowEmptyReturn: Bool
     var onTab: (() -> Bool)?
     var onReturn: () -> Void
@@ -276,7 +280,6 @@ private struct ReturnTextField: UIViewRepresentable {
     func makeUIView(context: Context) -> ReturnTextView {
         let view = ReturnTextView()
         view.delegate = context.coordinator
-        view.font = .preferredFont(forTextStyle: .body); view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear; view.textColor = .label
         view.textContainerInset = .zero; view.textContainer.lineFragmentPadding = 0
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -286,6 +289,9 @@ private struct ReturnTextField: UIViewRepresentable {
     }
     func updateUIView(_ view: ReturnTextView, context: Context) {
         context.coordinator.parent = self
+        let font = fontSize.map { UIFont.systemFont(ofSize: $0) } ?? .preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
+        if view.font != font { view.font = font }
+        view.adjustsFontForContentSizeCategory = fontSize == nil
         view.onReturn = onReturn
         view.onTab = onTab
         view.accessibilityHint = placeholder == accessibilityName ? "" : placeholder

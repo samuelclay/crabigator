@@ -223,11 +223,12 @@ struct TextSizeStepper: View {
     var name: String
     @Binding var value: Int
     var range: ClosedRange<Int>
+    var subject = "text"
     var body: some View {
         HStack(spacing: 8) {
-            step("Smaller text", size: 13, to: value - 1)
+            step("Smaller \(subject)", size: 13, to: value - 1)
             Text("\(value) pt").font(.system(size: 14, weight: .semibold)).monospacedDigit().foregroundStyle(Crab.cyan).frame(width: 42).accessibilityIdentifier(name)
-            step("Larger text", size: 19, to: value + 1)
+            step("Larger \(subject)", size: 19, to: value + 1)
         }
     }
     private func step(_ label: String, size: CGFloat, to next: Int) -> some View {
@@ -235,6 +236,17 @@ struct TextSizeStepper: View {
         return Button { value = next } label: {
             Text("A").font(.system(size: size, weight: .semibold)).foregroundStyle(Crab.text).frame(width: panelTouch, height: panelTouch).background(Crab.tile, in: shape).overlay { shape.strokeBorder(Crab.line) }
         }.buttonStyle(.plain).disabled(!range.contains(next)).opacity(range.contains(next) ? 1 : 0.4).accessibilityLabel(label).accessibilityIdentifier(label)
+    }
+}
+
+struct QuestionTextSizePicker: View {
+    @Binding var size: Int
+    var body: some View {
+        HStack {
+            Text("Question text").font(.system(size: CGFloat(size), weight: .semibold)).foregroundStyle(Crab.orange)
+            Spacer()
+            TextSizeStepper(name: "Question text size", value: $size, range: 9...24, subject: "question text")
+        }
     }
 }
 

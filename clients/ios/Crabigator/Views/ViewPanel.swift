@@ -358,6 +358,7 @@ struct SessionViewPanel: View {
                             TextSizeStepper(name: "Terminal text size", value: $model.preferences.fontSize, range: 9...24)
                             Segments(name: "Line spacing", options: [(120, "Tight"), (145, "Normal"), (170, "Relaxed")], selection: $model.preferences.lineSpacing)
                         }
+                        QuestionTextSizePicker(size: $model.preferences.questionTextSize)
                     }
                     PanelSection(title: "Long lines") {
                         HStack(alignment: .top, spacing: 10) {

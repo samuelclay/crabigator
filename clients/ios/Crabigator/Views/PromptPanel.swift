@@ -5,6 +5,7 @@ import SwiftUI
 struct PromptTransition: View {
     var prompt: JSON?
     var revision: Int?
+    var textSize: CGFloat
     var disabled: Bool
     var send: (TerminalAction, Int?) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,7 +19,7 @@ struct PromptTransition: View {
         ZStack {
             if let displayed {
                 let page = PromptActions.pageID(displayed)
-                PromptPanel(prompt: displayed, revision: revision,
+                PromptPanel(prompt: displayed, revision: revision, textSize: textSize,
                             disabled: disabled || prompt.map(PromptActions.pageID) != page, send: send)
                     .id(page)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
@@ -38,11 +39,15 @@ struct PromptTransition: View {
 struct PromptPanel: View {
     var prompt: JSON
     var revision: Int?
+    var textSize: CGFloat
     var disabled: Bool
     var send: (TerminalAction, Int?) -> Void
     @State private var text = ""
     @State private var error: String?
     @State private var focused = false
+    private func font(_ points: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: textSize * points / 14, weight: weight, design: design)
+    }
     var body: some View {
         let isQuestion = prompt.text("prompt_type") == "question"
         let multi = PromptActions.question(prompt)?.bool("multi_select") == true
@@ -58,7 +63,7 @@ struct PromptPanel: View {
                                 Image(systemName: "chevron.left")
                                 Text("Back")
                             }
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(font(13, weight: .semibold))
                             .padding(.vertical, 4).padding(.horizontal, 8)
                             .background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
@@ -68,7 +73,7 @@ struct PromptPanel: View {
                         .disabled(disabled || !canBack)
                         .accessibilityIdentifier("Prompt back")
                         Spacer()
-                        Text(counter).font(.system(size: 12, weight: .semibold)).foregroundStyle(Crab.muted)
+                        Text(counter).font(font(12, weight: .semibold)).foregroundStyle(Crab.muted)
                             .accessibilityIdentifier("Prompt page counter")
                         Spacer()
                         Button { act(navigate: 1) } label: {
@@ -76,7 +81,7 @@ struct PromptPanel: View {
                                 Text(PromptActions.forwardLabel(prompt))
                                 Image(systemName: "chevron.right")
                             }
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(font(13, weight: .semibold))
                             .padding(.vertical, 4).padding(.horizontal, 8)
                             .background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
@@ -87,11 +92,11 @@ struct PromptPanel: View {
                         .accessibilityIdentifier("Prompt next")
                     }
                 }
-                Text(PromptActions.title(prompt)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Crab.orange)
+                Text(PromptActions.title(prompt)).font(font(14, weight: .semibold)).foregroundStyle(Crab.orange)
                 let details = PromptActions.details(prompt)
-                if !details.isEmpty { Text(details).font(.system(size: 12, design: .monospaced)).textSelection(.enabled) }
+                if !details.isEmpty { Text(details).font(font(12, design: .monospaced)).textSelection(.enabled) }
                 ForEach(Array(prompt.array("review").enumerated()), id: \.offset) { _, answer in
-                    Text(answer.text("question") + "\n" + answer.text("answer")).font(.system(size: 13)).foregroundStyle(Crab.muted)
+                    Text(answer.text("question") + "\n" + answer.text("answer")).font(font(13)).foregroundStyle(Crab.muted)
                 }
                 ForEach(Array(PromptActions.options(prompt).enumerated()), id: \.offset) { i, option in
                     let selected = isQuestion && prompt["review"] == nil && PromptActions.isSelected(prompt, option: i)
@@ -108,23 +113,23 @@ struct PromptPanel: View {
                                     .padding(.top, 10)
                             }
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(option.text("label")).font(.system(size: 14, weight: selected ? .semibold : .regular))
-                                if !option.text("description").isEmpty { Text(option.text("description")).font(.system(size: 12)).foregroundStyle(Crab.muted) }
+                                Text(option.text("label")).font(font(14, weight: selected ? .semibold : .regular))
+                                if !option.text("description").isEmpty { Text(option.text("description")).font(font(12)).foregroundStyle(Crab.muted) }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                             .background(selected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 8))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Crab.orange.opacity(0.75) : .clear, lineWidth: 1))
-                        }.contentShape(Rectangle())
+                        }.font(font(14)).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(disabled).accessibilityIdentifier("Prompt option \(i + 1)")
                         .accessibilityValue(selected ? "Selected" : "")
                     if let preview = option["preview"] as? String {
-                        ScrollView(.horizontal) { Text(preview).font(.system(size: 11, design: .monospaced)).fixedSize().padding(8) }
+                        ScrollView(.horizontal) { Text(preview).font(font(11, design: .monospaced)).fixedSize().padding(8) }
                             .background(Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                     }
                 }
                 if PromptActions.allowsText(prompt) {
                     HStack {
-                        MessageField(placeholder: "Your answer", text: $text, focused: $focused, maxLines: 4) { if !disabled && !text.isEmpty { act(text: text) } }
+                        MessageField(placeholder: "Your answer", text: $text, focused: $focused, maxLines: 4, fontSize: textSize) { if !disabled && !text.isEmpty { act(text: text) } }
                             .padding(.horizontal, 8).padding(.vertical, 7)
                             .background(customSelected ? Crab.orange.opacity(0.14) : Crab.panel, in: RoundedRectangle(cornerRadius: 6))
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(customSelected ? Crab.orange.opacity(0.75) : .clear, lineWidth: 1))
@@ -135,12 +140,12 @@ struct PromptPanel: View {
                 }
                 if multi && prompt["review"] == nil {
                     Button { act(submit: true) } label: {
-                        Text("Continue").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 16).padding(.vertical, 8)
+                        Text("Continue").font(font(14, weight: .semibold)).padding(.horizontal, 16).padding(.vertical, 8)
                             .foregroundStyle(Crab.ink).background(Crab.orange, in: RoundedRectangle(cornerRadius: 8))
                             .contentShape(RoundedRectangle(cornerRadius: 8))
                     }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.45 : 1)
                 }
-                if let error { Text(error).font(.caption).foregroundStyle(Crab.red) }
+                if let error { Text(error).font(font(12)).foregroundStyle(Crab.red) }
             }.padding(12)
         }.frame(maxHeight: 280).background(Crab.orange.opacity(0.06))
             .onAppear { text = prompt.text("custom_text") }
@@ -174,7 +179,7 @@ struct QuestionTransitionFixture: View {
             Text(sent).accessibilityIdentifier("last-question-action")
             Button("Refresh cursor") { cursor = cursor == 1 ? 2 : 1 }
             Spacer()
-            PromptTransition(prompt: hidden ? nil : prompt, revision: hidden ? nil : page * 10 + cursor + chosen.count,
+            PromptTransition(prompt: hidden ? nil : prompt, revision: hidden ? nil : page * 10 + cursor + chosen.count, textSize: 14,
                              disabled: hidden) { action, _ in
                 let keys = action.body.array("steps").map { $0.text("text", $0.text("key")) }
                 sent = keys.joined(separator: ",")

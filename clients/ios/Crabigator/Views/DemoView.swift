@@ -507,7 +507,7 @@ struct DemoView: View {
             }
 
             if showPrompt {
-                PromptTransition(prompt: prompt, revision: 1, disabled: false) { action, _ in
+                PromptTransition(prompt: prompt, revision: 1, textSize: CGFloat(workspace.preferences.questionTextSize), disabled: false) { action, _ in
                     workspace.handlePromptAction(action, for: session.id)
                     pinned = true
                 }
@@ -581,6 +581,7 @@ struct DemoView: View {
                         }
                         .pickerStyle(.segmented)
                     }
+                    QuestionTextSizePicker(size: $workspace.preferences.questionTextSize)
                     PanelNote("Changes here apply only to this offline demo and do not alter your saved preferences.")
                 }
                 .padding(.horizontal, 16)
