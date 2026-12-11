@@ -1,5 +1,5 @@
-import { env } from 'cloudflare:test';
-import { expect, it } from 'vitest';
+import { env, evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { expect, it, vi } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
 import { listSessions } from '../src/handlers/sessions';
 import { registerDevice } from '../src/handlers/devices';
@@ -184,4 +184,48 @@ it('offers historical folders only on their own desktop and groups linked worktr
     const folders = async (group: string) => (await (await desktopProjectFolders(db, group, 'desk-a')).json() as { folders: { cwd: string }[] }).folders;
     expect((await folders('folders')).map(f => f.cwd).sort()).toEqual(['/archive/older project', '/src/app']);
     expect(await folders('another-account')).toEqual([]);
+});
+
+it('advances the completion clock only for new questions and real completions', async () => {
+    const testEnv = env as Env, id = 'interview-clock';
+    await ensureAccountSchema(testEnv);
+    await testEnv.DB.prepare(`INSERT INTO sessions
+        (id, device_id, client_session_id, cwd, platform, completions, completions_changed_at)
+        VALUES (?, 'desktop', 'local', '/project', 'codex', 4, 100)`).bind(id).run();
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const snapshot = async () => (await stub.fetch('https://internal/snapshot?sessionId=' + id))
+        .json<{ stats: { completions: number; completions_changed_at: number } }>();
+    await snapshot();
+    const event = (at: number, value: unknown) => runInDurableObject(stub, async instance => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at * 1000);
+        try { await (instance as unknown as { handleEvent(event: unknown): Promise<void> }).handleEvent(value); }
+        finally { clock.mockRestore(); }
+    });
+    const stats = { type: 'stats', prompts: 8, completions: 4, completions_changed_at: 100 };
+    const prompt = { prompt_type: 'question', questions: [{ question: 'One?', options: [] }, { question: 'Two?', options: [] }] };
+    const check = async (at: number, count = 4) => {
+        expect((await snapshot()).stats).toMatchObject({ completions_changed_at: at, completions: count });
+        expect(await testEnv.DB.prepare('SELECT completions_changed_at, completions FROM sessions WHERE id = ?')
+            .bind(id).first()).toEqual({ completions_changed_at: at, completions: 4 });
+    };
+    await event(101, stats);
+    await event(102, { type: 'state', state: 'permission' });
+    await check(100);
+    await event(200, { type: 'state', state: 'question' });
+    await event(210, { type: 'prompt', prompt });
+    await event(220, { type: 'prompt', prompt: { ...prompt, cursor_row: 2, checked: [1] } });
+    await check(200);
+    await event(300, { type: 'prompt', prompt: { ...prompt, current_question: 1 } });
+    await event(310, { type: 'prompt', prompt: { ...prompt, review: [] } });
+    await event(320, { type: 'prompt', prompt: { ...prompt, current_question: 0 } });
+    await evictDurableObject(stub);
+    await event(330, { type: 'prompt', prompt: { ...prompt, current_question: 1, custom_text: 'edited' } });
+    await event(340, stats);
+    await check(300);
+    await event(400, { type: 'prompt', prompt: { ...prompt, questions: [{ question: 'Three?', options: [] }] } });
+    await event(410, { type: 'state', state: 'thinking' });
+    await event(420, stats);
+    await check(400);
+    await event(500, { ...stats, completions: 5, completions_changed_at: 490 });
+    await check(490, 5);
 });

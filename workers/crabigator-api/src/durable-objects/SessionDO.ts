@@ -90,6 +90,8 @@ interface PersistentState {
     notificationPrompt?: string;
     notificationTurn?: number;
     notificationKind?: string;
+    /** First display of each page in the current question request, across reconnects. */
+    questionClock?: { requestId: string; pages: number[]; at: number };
     /** The request behind notificationId was answered or closed. */
     notificationLapsed?: boolean;
     lastTitle: string | null;
@@ -279,6 +281,7 @@ export class SessionDO implements DurableObject {
     private lastD1ContextUpdate: number = 0;
     /** Serializes stats persistence so external D1 I/O cannot reorder updates. */
     private statsUpdateQueue: Promise<void> = Promise.resolve();
+    private lastD1QuestionTime = 0;
 
     private archive: SessionArchive;
     private archiveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -321,6 +324,19 @@ export class SessionDO implements DurableObject {
                 // Existing accepted prompts also need the latch after an upgrade.
                 this.persistentState.unstructuredAttentionBlocked ??=
                     stored.currentPrompt !== null || stored.answeredRevision !== undefined;
+            }
+            // Restore the actual arrival time for questions already open during the upgrade.
+            if (stored?.notificationId && !stored.questionClock && stored.sessionId
+                && this.hasPendingAttention() && this.questionPage() !== null) {
+                const receipt = await this.env.DB.prepare(`
+                    SELECT MIN(created_at) AS at FROM notification_deliveries
+                    WHERE session_id = ? AND notification_key = ? AND kind = 'alert'
+                `).bind(stored.sessionId, stored.notificationId).first<{ at: number | null }>();
+                const at = receipt?.at ? Math.floor(receipt.at / 1000)
+                    : Math.floor(this.archive.getJson<StatsEvent>('lastStats')?.idle_since || 0);
+                this.recordQuestionPage(at);
+                await this.persistQuestionTime();
+                await state.storage.put('persistentState', this.persistentState);
             }
             if (this.persistentState.lastRecap) {
                 this.persistentState.lastRecap = cleanRecap(this.persistentState.lastRecap);
@@ -954,6 +970,7 @@ export class SessionDO implements DurableObject {
             : null;
         let persistentChanged = false;
         let attentionTurnChanged = false;
+        let newQuestion = false;
         const postBroadcastEvents: SessionEvent[] = [];
 
         // Update local state based on event type
@@ -1170,6 +1187,8 @@ export class SessionDO implements DurableObject {
                     if ((promptTimestampChanged || completionTimestampChanged)
                         && this.persistentState.sessionId) {
                         try {
+                            const completionAt = stats.completions_changed_at === undefined
+                                ? null : this.withQuestionTime(stats).completions_changed_at!;
                             await this.env.DB.prepare(`
                                 UPDATE sessions
                                 SET prompts_changed_at = COALESCE(?, prompts_changed_at),
@@ -1177,7 +1196,7 @@ export class SessionDO implements DurableObject {
                                 WHERE id = ?
                             `).bind(
                                 stats.prompts_changed_at ?? null,
-                                stats.completions_changed_at ?? null,
+                                completionAt,
                                 this.persistentState.sessionId,
                             ).run();
                         } catch (error) {
@@ -1189,6 +1208,7 @@ export class SessionDO implements DurableObject {
                         }
                     }
 
+                    await this.persistQuestionTime();
                     await this.persistContextToD1(stats, completionTimestampChanged);
 
                     this.ephemeralState.lastStats = recencyPersisted
@@ -1241,6 +1261,10 @@ export class SessionDO implements DurableObject {
             const previousId = this.persistentState.notificationId;
             const previousKind = this.persistentState.notificationKind;
             if (this.updateNotificationIdentity()) persistentChanged = true;
+            if (attentionChanged || attentionTurnChanged) {
+                newQuestion = this.recordQuestionPage(Math.floor(Date.now() / 1000));
+                if (newQuestion) persistentChanged = true;
+            }
             if (this.sessionInfo && this.persistentState.state === 'question'
                 && (previousKind !== 'question' || previousId !== this.persistentState.notificationId)) {
                 const { id, group_id, device_name } = this.sessionInfo;
@@ -1262,7 +1286,13 @@ export class SessionDO implements DurableObject {
 
         // Broadcast to all dashboard viewers (still immediate for real-time feel)
         if ((attentionChanged || attentionTurnChanged) && (hadPendingAttention || this.hasPendingAttention())) this.notifyMobileAttention();
-        this.broadcast(event);
+        this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
+        if (newQuestion) {
+            const stats = this.latestStats();
+            if (stats) this.broadcast(stats);
+            this.statsUpdateQueue = this.statsUpdateQueue.then(() => this.persistQuestionTime());
+            await this.statsUpdateQueue;
+        }
         for (const followupEvent of postBroadcastEvents) {
             this.broadcast(followupEvent);
         }
@@ -1423,8 +1453,9 @@ export class SessionDO implements DurableObject {
         }
 
         // Send stats if available (ephemeral - cached from last desktop push)
-        if (this.ephemeralState.lastStats) {
-            this.sendViewerEvent(viewer, this.ephemeralState.lastStats);
+        const stats = this.latestStats();
+        if (stats) {
+            this.sendViewerEvent(viewer, stats);
         }
 
         if (this.persistentState.lastFlow) {
@@ -1472,6 +1503,49 @@ export class SessionDO implements DurableObject {
             timestamp: Date.now(),
         };
         this.broadcast(event);
+    }
+
+    private questionPage(): number | null {
+        const { state, currentPrompt: prompt } = this.persistentState;
+        if (!prompt) return state === 'question' ? 0 : null;
+        if (prompt.prompt_type !== 'question' || prompt.review || prompt.ui === 'codex_confirm') return null;
+        const page = prompt.current_question ?? 0;
+        return Number.isInteger(page) && page >= 0 && page < prompt.questions.length ? page : null;
+    }
+
+    private recordQuestionPage(at: number): boolean {
+        const page = this.questionPage();
+        const { notificationId: requestId, questionClock: previous } = this.persistentState;
+        if (page === null || !requestId) return false;
+        const pages = previous?.requestId === requestId ? previous.pages : [];
+        if (pages.includes(page)) return false;
+        this.persistentState.questionClock = { requestId, pages: [...pages, page], at };
+        return true;
+    }
+
+    private withQuestionTime(stats: StatsEvent): StatsEvent {
+        const at = this.persistentState.questionClock?.at ?? 0;
+        return at > (stats.completions_changed_at ?? 0) ? { ...stats, completions_changed_at: at } : stats;
+    }
+
+    private latestStats(): StatsEvent | null {
+        const stats = this.ephemeralState.lastStats ?? this.archive.getJson<StatsEvent>('lastStats');
+        return stats && this.withQuestionTime(stats);
+    }
+
+    private async persistQuestionTime(): Promise<void> {
+        const { sessionId, questionClock } = this.persistentState;
+        if (!sessionId || !questionClock?.at || this.lastD1QuestionTime === questionClock.at) return;
+        try {
+            await this.env.DB.prepare(`
+                UPDATE sessions SET completions_changed_at = ?
+                WHERE id = ? AND COALESCE(completions_changed_at, 0) < ?
+            `).bind(questionClock.at, sessionId, questionClock.at).run();
+            this.lastD1QuestionTime = questionClock.at;
+        } catch (error) {
+            // The durable clock is retained. Retry on the next desktop stats update.
+            console.error('Failed to persist question recency', error);
+        }
     }
 
     private hasPendingAttention(): boolean {
@@ -1897,9 +1971,9 @@ export class SessionDO implements DurableObject {
         }
         const saved = this.persistentState;
         const live = this.ephemeralState;
-        const cached = <K extends 'lastScreen' | 'lastGit' | 'lastChanges' | 'lastStats'>(field: K) =>
+        const cached = <K extends 'lastScreen' | 'lastGit' | 'lastChanges'>(field: K) =>
             live[field] ?? this.archive.getJson<typeof live[K]>(field);
-        const stats = cached('lastStats');
+        const stats = this.latestStats();
         const history = this.archive.page(url.searchParams.get('generation'), Number(url.searchParams.get('cursor')));
         return Response.json({
             title: saved.lastTitle, titles: saved.lastTitleHistory,
@@ -1960,7 +2034,7 @@ export class SessionDO implements DurableObject {
                 commit_history: this.persistentState.lastCommitHistory,
                 git: this.ephemeralState.lastGit,
                 changes: this.ephemeralState.lastChanges,
-                stats: this.ephemeralState.lastStats,
+                stats: this.latestStats(),
                 flow: this.persistentState.lastFlow ?? null,
                 screen: this.ephemeralState.lastScreen,
                 scrollback: this.ephemeralState.scrollbackContent,

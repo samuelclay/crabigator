@@ -734,3 +734,24 @@ it('shows the next page after a phone ticks boxes and continues', async () => {
         expect((await snapshot()).attention_pending).toBe(true);
     } finally { desktop.close(); }
 });
+
+it('restores an open question clock from its original alert on upgrade', async () => {
+    const id = 'old-question-clock', key = 'open-question';
+    await testEnv.DB.prepare(`INSERT INTO sessions
+        (id, device_id, client_session_id, cwd, platform, state, completions, completions_changed_at)
+        VALUES (?, 'desktop', 'local', '/sample', 'codex', 'question', 3, 100)`).bind(id).run();
+    for (const [device, milliseconds] of [['phone', 200000], ['mac', 240000]] as const) {
+        await testEnv.DB.prepare(`INSERT INTO notification_deliveries
+            (id, group_id, session_id, mobile_id, platform, environment, notification_key, kind, prompt_revision, created_at)
+            VALUES (?, 'g', ?, ?, 'ios', 'sandbox', ?, 'alert', 1, ?)`).bind(id + device, id, device, key, milliseconds).run();
+    }
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('persistentState', { sessionId: id, state: 'question', notificationId: key,
+            notificationKind: 'question', currentPrompt: { prompt_type: 'question', questions: [{ question: 'Continue?', options: [] }] } });
+    });
+    await evictDurableObject(stub);
+    await stub.fetch('https://internal/snapshot');
+    expect(await testEnv.DB.prepare('SELECT completions_changed_at, completions FROM sessions WHERE id = ?').bind(id).first())
+        .toEqual({ completions_changed_at: 200, completions: 3 });
+});
