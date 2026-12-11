@@ -346,6 +346,8 @@ pub struct App {
     cloud_stats_sent: bool,
     /// The prompt count in the last stats event sent to the cloud.
     last_cloud_stats_prompts: Option<u32>,
+    /// The completion timestamp (whole seconds) in the last stats event sent to the cloud.
+    last_cloud_stats_completions_at: Option<u64>,
     /// The flow scene last sent to the cloud, and when (see `send_cloud_flow`).
     last_cloud_flow: Option<crate::cloud::FlowEvent>,
     last_cloud_flow_at: Instant,
@@ -874,6 +876,7 @@ impl App {
             last_cloud_pr_slack_threads: Vec::new(),
             cloud_stats_sent: false,
             last_cloud_stats_prompts: None,
+            last_cloud_stats_completions_at: None,
             last_cloud_flow: None,
             last_cloud_flow_at: Instant::now(),
             last_cloud_prompt_sent: false,
@@ -2355,8 +2358,16 @@ impl App {
             self.session_stats.thinking_seconds().hash(&mut hasher);
             self.session_stats.platform_stats.prompts.hash(&mut hasher);
             self.session_stats
+                .prompts_changed_at
+                .map(|t| t as u64)
+                .hash(&mut hasher);
+            self.session_stats
                 .platform_stats
                 .completions
+                .hash(&mut hasher);
+            self.session_stats
+                .completions_changed_at
+                .map(|t| t as u64)
                 .hash(&mut hasher);
             self.session_stats
                 .platform_stats
@@ -2784,25 +2795,40 @@ impl App {
             // question card, Antigravity's question dialog, and Codex's question
             // views turn pages and move the cursor without a log event, so mirror
             // the page on screen to the dashboard as it changes.
-            let question_screen_changed = if self.question_screen_open() {
-                let parsed_question_screen = crate::parsers::QuestionScreen::parse(&screen);
-                // Antigravity paints onto a stripped alternate screen without
-                // synchronized updates, so mid-repaint frames can briefly clear
-                // the dialog. Keep the previous parsed page until the next
-                // frame paints a dialog or the question state ends.
-                if self.platform.kind() == PlatformKind::Antigravity
-                    && parsed_question_screen.is_none()
-                    && self.last_question_screen.is_some()
-                {
-                    false
+            let (parsed_question_screen, current_question_ui, question_screen_changed) =
+                if self.question_screen_open() {
+                    let parsed_question_screen = crate::parsers::QuestionScreen::parse(&screen);
+                    // Antigravity paints onto a stripped alternate screen without
+                    // synchronized updates, so mid-repaint frames can briefly clear
+                    // the dialog. Keep the previous parsed page until the next
+                    // frame paints a dialog or the question state ends.
+                    if self.platform.kind() == PlatformKind::Antigravity
+                        && parsed_question_screen.is_none()
+                        && self.last_question_screen.is_some()
+                    {
+                        (
+                            self.last_question_screen.clone(),
+                            self.last_question_ui,
+                            false,
+                        )
+                    } else {
+                        let ui = question_ui_for_screen(self.platform.kind(), &screen);
+                        let changed = parsed_question_screen != self.last_question_screen
+                            || ui != self.last_question_ui
+                            || (self.platform.kind() == PlatformKind::Codex
+                                && crate::parsers::question_prompt::codex_sync_unanswered(&screen)
+                                    != self.last_codex_unanswered);
+                        (parsed_question_screen, ui, changed)
+                    }
                 } else {
-                    parsed_question_screen != self.last_question_screen
-                        || question_ui_for_screen(self.platform.kind(), &screen)
-                            != self.last_question_ui
-                        || (self.platform.kind() == PlatformKind::Codex
-                            && crate::parsers::question_prompt::codex_sync_unanswered(&screen)
-                                != self.last_codex_unanswered)
-                }
+                    (None, None, false)
+                };
+
+            let question_clock_changed = if !(self.question_screen_open()
+                && self.output_boundary.in_synchronized_update())
+            {
+                self.session_stats
+                    .observe_question_clock(parsed_question_screen.as_ref(), current_question_ui)
             } else {
                 false
             };
@@ -2822,11 +2848,25 @@ impl App {
                 if is_interactive || (was_interactive && self.last_cloud_prompt_sent) {
                     self.send_cloud_prompt_event();
                 }
+                if question_clock_changed {
+                    self.send_cloud_stats_event();
+                }
                 self.draw_status_bar().ok();
             } else if (screen_prompt_changed && old_active_prompt != new_active_prompt)
                 || question_screen_changed
             {
                 self.send_cloud_prompt_event();
+                if question_clock_changed {
+                    self.send_cloud_stats_event();
+                    self.draw_status_bar().ok();
+                }
+            } else if question_clock_changed {
+                self.send_cloud_stats_event();
+                self.draw_status_bar().ok();
+            }
+            if self.cloud_client.is_none() && question_screen_changed {
+                self.last_question_screen = parsed_question_screen;
+                self.last_question_ui = current_question_ui;
             }
 
             // Sync suggestion state from Claude Code's vt100 screen.
@@ -2988,8 +3028,30 @@ impl App {
             .as_ref()
             .map(|u| u.content_hash());
         let old_transcript = self.session_stats.platform_stats.transcript_path.clone();
+        let old_completions_changed_at = self.session_stats.completions_changed_at;
         self.session_stats
             .refresh_platform_stats(self.platform.as_ref(), &self.stats_cwd.to_string_lossy());
+        if self.question_screen_open() {
+            if !self.output_boundary.in_synchronized_update() {
+                let screen = screen_to_string(self.platform_pty.screen());
+                let parsed = crate::parsers::QuestionScreen::parse(&screen);
+                let transient_blank = self.platform.kind() == PlatformKind::Antigravity
+                    && parsed.is_none()
+                    && self.last_question_screen.is_some()
+                    && crate::parsers::strip_ansi_for_debug(&screen).trim().is_empty();
+                let (question_screen, question_ui) = if transient_blank {
+                    (self.last_question_screen.clone(), self.last_question_ui)
+                } else {
+                    (parsed, question_ui_for_screen(self.platform.kind(), &screen))
+                };
+                self.session_stats
+                    .observe_question_clock(question_screen.as_ref(), question_ui);
+            }
+        } else {
+            self.session_stats.observe_question_clock(None, None);
+        }
+        let completions_time_changed =
+            self.session_stats.completions_changed_at != old_completions_changed_at;
         self.herdr.sync(&self.session_stats, self.platform.kind());
         self.flow.observe_stats(&self.session_stats.platform_stats);
         let new_effective_state = self.session_stats.effective_state();
@@ -3119,7 +3181,8 @@ impl App {
             || usage_changed
             || issues_changed
             || ports_changed
-            || title_changed)
+            || title_changed
+            || completions_time_changed)
             && self.can_draw_status(last_pty_output)
         {
             self.draw_status_bar()?;
@@ -3186,12 +3249,14 @@ impl App {
         // The context window alone changing (Claude Code's statusline) reaches
         // viewers but leaves the session record alone.
         let stats_changed = new_last_updated != old_last_updated || !self.cloud_stats_sent;
-        if stats_changed || context_changed || suggestion_changed {
+        if stats_changed || context_changed || suggestion_changed || completions_time_changed {
             self.cloud_stats_sent = true;
             self.session_stats.tick();
             let prompts = self.session_stats.platform_stats.prompts;
+            let completions_at = self.session_stats.completions_changed_at.map(|t| t as u64);
             if self.cloud_viewers_active
                 || self.last_cloud_stats_prompts != Some(prompts)
+                || self.last_cloud_stats_completions_at != completions_at
                 || suggestion_changed
             {
                 self.send_cloud_stats_event();
@@ -3731,6 +3796,8 @@ impl App {
             );
             client.send_event(event);
             self.last_cloud_stats_prompts = Some(self.session_stats.platform_stats.prompts);
+            self.last_cloud_stats_completions_at =
+                self.session_stats.completions_changed_at.map(|t| t as u64);
         }
     }
 

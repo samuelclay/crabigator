@@ -1001,6 +1001,12 @@ fn hook_activity_from_stats(stats: &serde_json::Value) -> ActivityTimes {
         match event.get("event").and_then(|value| value.as_str()) {
             Some("UserPromptSubmit") => activity.prompted_at = activity.prompted_at.max(timestamp),
             Some("Stop") => activity.completed_at = activity.completed_at.max(timestamp),
+            Some("PermissionRequest")
+                if event.pointer("/details/tool").and_then(|value| value.as_str())
+                    == Some("AskUserQuestion") =>
+            {
+                activity.completed_at = activity.completed_at.max(timestamp);
+            }
             _ => {}
         }
     }
@@ -1196,6 +1202,8 @@ fn update_activity_from_jsonl(line: &[u8], activity: &mut ActivityTimes) {
         && !line.contains("response_item")
         && !line.contains("\"type\":\"user\"")
         && !line.contains("\"type\":\"assistant\"")
+        && !line.contains("USER_INPUT")
+        && !line.contains("PLANNER_RESPONSE")
     {
         return;
     }
@@ -1204,6 +1212,7 @@ fn update_activity_from_jsonl(line: &[u8], activity: &mut ActivityTimes) {
     };
     let timestamp = value
         .get("timestamp")
+        .or_else(|| value.get("created_at"))
         .and_then(|value| value.as_str())
         .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
         .and_then(|timestamp| u64::try_from(timestamp.timestamp()).ok())
@@ -1227,10 +1236,11 @@ fn update_activity_from_jsonl(line: &[u8], activity: &mut ActivityTimes) {
             Some("task_complete") => activity.completed_at = activity.completed_at.max(timestamp),
             _ => {}
         },
-        Some("response_item")
-            if value.pointer("/payload/type").and_then(|v| v.as_str()) == Some("message") =>
+        Some("response_item") => match value
+            .pointer("/payload/type")
+            .and_then(|v| v.as_str())
         {
-            match value.pointer("/payload/role").and_then(|v| v.as_str()) {
+            Some("message") => match value.pointer("/payload/role").and_then(|v| v.as_str()) {
                 Some("user")
                     if value
                         .pointer("/payload/content")
@@ -1253,8 +1263,26 @@ fn update_activity_from_jsonl(line: &[u8], activity: &mut ActivityTimes) {
                     activity.completed_at = activity.completed_at.max(timestamp)
                 }
                 _ => {}
+            },
+            Some("function_call" | "custom_tool_call")
+                if value
+                    .pointer("/payload/name")
+                    .and_then(|v| v.as_str())
+                    .map(|name| name.rsplit('.').next().unwrap_or(name))
+                    .is_some_and(|tool| {
+                        matches!(
+                            tool,
+                            "AskUserQuestion"
+                                | "ask_user"
+                                | "request_user_input"
+                                | "request_user_input_async"
+                        )
+                    }) =>
+            {
+                activity.completed_at = activity.completed_at.max(timestamp);
             }
-        }
+            _ => {}
+        },
         Some("user")
             if value
                 .pointer("/message/content")
@@ -1266,7 +1294,45 @@ fn update_activity_from_jsonl(line: &[u8], activity: &mut ActivityTimes) {
             if value
                 .pointer("/message/stop_reason")
                 .and_then(|value| value.as_str())
-                == Some("end_turn") =>
+                == Some("end_turn")
+                || value
+                    .pointer("/message/content")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block.get("type").and_then(|v| v.as_str()) == Some("tool_use")
+                                && block.get("name").and_then(|v| v.as_str())
+                                    == Some("AskUserQuestion")
+                        })
+                    }) =>
+        {
+            activity.completed_at = activity.completed_at.max(timestamp);
+        }
+        Some("USER_INPUT")
+            if value
+                .get("content")
+                .and_then(|v| v.as_str())
+                .is_some_and(|text| !text.trim().is_empty()) =>
+        {
+            activity.prompted_at = activity.prompted_at.max(timestamp);
+        }
+        Some("PLANNER_RESPONSE")
+            if value
+                .get("tool_calls")
+                .and_then(|v| v.as_array())
+                .is_some_and(|calls| {
+                    calls
+                        .iter()
+                        .any(|call| call.get("name").and_then(|v| v.as_str()) == Some("ask_question"))
+                })
+                || (value
+                    .get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .is_none_or(|calls| calls.is_empty())
+                    && value
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|text| !text.trim().is_empty())) =>
         {
             activity.completed_at = activity.completed_at.max(timestamp);
         }
@@ -10882,6 +10948,58 @@ mod tests {
         assert_eq!(
             activity.completed_at,
             chrono::DateTime::parse_from_rfc3339("2026-08-06T12:03:00Z")
+                .unwrap()
+                .timestamp() as u64
+        );
+    }
+
+    #[test]
+    fn activity_scanners_advance_completed_at_on_questions_across_platforms() {
+        let hook_stats = serde_json::json!({
+            "event_history": [
+                {"event": "Stop", "ts": 100.0},
+                {"event": "PermissionRequest", "details": {"tool": "Bash"}, "ts": 150.0},
+                {"event": "PermissionRequest", "details": {"tool": "AskUserQuestion"}, "ts": 200.0}
+            ]
+        });
+        assert_eq!(hook_activity_from_stats(&hook_stats).completed_at, 200);
+
+        let mut antigravity = ActivityTimes::default();
+        update_activity_from_jsonl(
+            br#"{"created_at":"2026-12-10T02:18:28Z","type":"PLANNER_RESPONSE","content":"Done."}"#,
+            &mut antigravity,
+        );
+        update_activity_from_jsonl(
+            br#"{"created_at":"2026-12-11T22:46:31Z","type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question"}]}"#,
+            &mut antigravity,
+        );
+        assert_eq!(
+            antigravity.completed_at,
+            chrono::DateTime::parse_from_rfc3339("2026-12-11T22:46:31Z")
+                .unwrap()
+                .timestamp() as u64
+        );
+
+        let mut codex = ActivityTimes::default();
+        update_activity_from_jsonl(
+            br#"{"timestamp":"2026-12-11T22:45:00Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input"}}"#,
+            &mut codex,
+        );
+        assert_eq!(
+            codex.completed_at,
+            chrono::DateTime::parse_from_rfc3339("2026-12-11T22:45:00Z")
+                .unwrap()
+                .timestamp() as u64
+        );
+
+        let mut claude = ActivityTimes::default();
+        update_activity_from_jsonl(
+            br#"{"timestamp":"2026-12-11T22:44:00Z","type":"assistant","message":{"content":[{"type":"tool_use","name":"AskUserQuestion"}]}}"#,
+            &mut claude,
+        );
+        assert_eq!(
+            claude.completed_at,
+            chrono::DateTime::parse_from_rfc3339("2026-12-11T22:44:00Z")
                 .unwrap()
                 .timestamp() as u64
         );

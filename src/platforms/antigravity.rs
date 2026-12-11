@@ -38,6 +38,7 @@ struct DbStamp {
 struct PendingTool {
     index: usize,
     call: Value,
+    time: Option<f64>,
 }
 
 #[derive(Default)]
@@ -366,6 +367,7 @@ impl History {
         self.cwd.set_base(snapshot_base_cwd(snapshot, launch_cwd));
         let old_prompts = self.stats.prompts;
         let old_completions = self.stats.completions;
+        let old_completions_changed_at = self.stats.completions_changed_at;
         let old_compressions = self.stats.compressions;
         let old_tools = self.stats.total_tool_calls();
         let old_mode = self.stats.mode;
@@ -436,6 +438,7 @@ impl History {
             _ => ClaudeMode::Normal,
         };
         stats.active_prompt = None;
+        stats.active_question_at = None;
         let state = if snapshot["tool_confirmation_pending"] == true {
             let call = self
                 .pending_tools
@@ -457,12 +460,12 @@ impl History {
                 .iter()
                 .any(|p| p.call["name"] == "ask_question")
         {
-            let call = self
+            let pending = self
                 .pending_tools
                 .iter()
-                .find(|p| p.call["name"] == "ask_question")
-                .map(|p| &p.call);
-            stats.active_prompt = call.and_then(question_prompt);
+                .find(|p| p.call["name"] == "ask_question");
+            stats.active_prompt = pending.and_then(|p| question_prompt(&p.call));
+            stats.active_question_at = pending.and_then(|p| p.time);
             SessionState::Question
         } else {
             match snapshot["agent_state"].as_str() {
@@ -474,6 +477,7 @@ impl History {
         if stats.state != state
             || stats.prompts != old_prompts
             || stats.completions != old_completions
+            || stats.completions_changed_at != old_completions_changed_at
             || stats.compressions != old_compressions
             || stats.total_tool_calls() != old_tools
             || stats.mode != old_mode
@@ -577,6 +581,7 @@ impl History {
             .map(|(index, call)| PendingTool {
                 index,
                 call: call.clone(),
+                time,
             })
             .collect();
         self.pending_step_index = entry["step_index"].as_u64();
@@ -594,6 +599,12 @@ impl History {
             }
             self.cwd.observe_tool_call(call);
         }
+        if calls.iter().any(|c| c["name"] == "ask_question") {
+            if let Some(t) = time {
+                self.stats.completions_changed_at =
+                    Some(self.stats.completions_changed_at.map_or(t, |cur| cur.max(t)));
+            }
+        }
         if self.awaiting_reply
             && calls.is_empty()
             && entry["content"]
@@ -601,7 +612,10 @@ impl History {
                 .is_some_and(|s| !s.trim().is_empty())
         {
             self.stats.completions += 1;
-            self.stats.completions_changed_at = time;
+            if let Some(t) = time {
+                self.stats.completions_changed_at =
+                    Some(self.stats.completions_changed_at.map_or(t, |cur| cur.max(t)));
+            }
             self.awaiting_reply = false;
         }
     }
@@ -1767,6 +1781,131 @@ mod tests {
         history.update(&status, "").unwrap();
         assert_eq!(history.stats.compressions, 0);
         assert_eq!(history.stats.compressions_changed_at, None);
+    }
+
+    #[test]
+    fn ask_question_advances_completion_time_without_incrementing_completions() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let mut log = fs::File::create(&path).unwrap();
+        let status = json!({
+            "conversation_id": uuid::Uuid::new_v4().to_string(),
+            "agent_state": "tool_use",
+            "transcript_path": path,
+        });
+
+        let ts = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_millis() as f64
+                / 1000.0
+        };
+
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-10T02:00:00Z", "content": "Start"})
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 2, "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T02:18:28Z", "content": "Done."})
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 3, "type": "USER_INPUT", "created_at": "2026-12-11T22:43:09Z", "content": "ok re-ask please"})
+        )
+        .unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-11T22:43:11Z",
+                "tool_calls": [{
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [{
+                            "question": "Which option?",
+                            "options": ["One", "Two"]
+                        }]
+                    }
+                }]
+            })
+        )
+        .unwrap();
+
+        // Replaying a resumed session picks up the ask_question timestamp while
+        // keeping the completion count at 1.
+        let mut history = History::default();
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.completions, 1);
+        assert_eq!(history.stats.state, SessionState::Question);
+        assert_eq!(
+            history.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:43:11Z"))
+        );
+        assert_eq!(
+            history.stats.active_question_at,
+            Some(ts("2026-12-11T22:43:11Z"))
+        );
+
+        // Answering the question clears active_question_at but preserves completions_changed_at.
+        writeln!(
+            log,
+            "{}",
+            json!({"step_index": 5, "type": "GENERIC", "created_at": "2026-12-11T22:44:00Z", "content": "A1: One"})
+        )
+        .unwrap();
+        let working = json!({
+            "conversation_id": status["conversation_id"],
+            "agent_state": "working",
+            "transcript_path": path,
+        });
+        history.update(&working, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert_eq!(history.stats.completions, 1);
+        assert_eq!(history.stats.active_question_at, None);
+        assert_eq!(
+            history.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:43:11Z"))
+        );
+
+        // A follow-up question in the same turn advances the clock again without incrementing completions.
+        writeln!(
+            log,
+            "{}",
+            json!({
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-12-11T22:46:31Z",
+                "tool_calls": [{
+                    "name": "ask_question",
+                    "args": {
+                        "questions": [{
+                            "question": "Next question?",
+                            "options": ["Yes", "No"]
+                        }]
+                    }
+                }]
+            })
+        )
+        .unwrap();
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.completions, 1);
+        assert_eq!(
+            history.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:46:31Z"))
+        );
+        assert_eq!(
+            history.stats.active_question_at,
+            Some(ts("2026-12-11T22:46:31Z"))
+        );
     }
 
     #[test]

@@ -89,6 +89,7 @@ struct AsyncQuestion {
     call_id: String,
     index: usize,
     question: Question,
+    asked_at: Option<f64>,
 }
 
 impl Default for CodexState {
@@ -405,11 +406,17 @@ fn record_prompt(state: &mut CodexState, source: MessageSource) {
     }
 }
 
+fn advance_completion_time(target: &mut Option<f64>, candidate: Option<f64>) {
+    if let Some(ts) = candidate {
+        *target = Some(target.map_or(ts, |cur| cur.max(ts)));
+    }
+}
+
 /// Record an assistant completion
 fn record_completion(state: &mut CodexState, source: MessageSource) {
     state.completion_counts.record(source);
     state.stats.completions = state.completion_counts.effective();
-    state.stats.completions_changed_at = state.event_timestamp;
+    advance_completion_time(&mut state.stats.completions_changed_at, state.event_timestamp);
     end_turn_prompts(state);
     set_state(state, SessionState::Complete);
 }
@@ -434,6 +441,8 @@ fn record_tool_call(
         // answers arrive later as a reply message.
         let call_id = call_id.unwrap_or_default();
         let questions = parse_questions(tool_input.as_ref(), true);
+        let asked_at = state.event_timestamp;
+        let had_questions = !questions.is_empty();
         let pending = questions
             .into_iter()
             .enumerate()
@@ -441,12 +450,18 @@ fn record_tool_call(
                 call_id: call_id.to_string(),
                 index,
                 question,
+                asked_at,
             });
         state.async_questions.extend(pending);
         state.questions_absent_since = None;
+        if had_questions {
+            advance_completion_time(&mut state.stats.completions_changed_at, asked_at);
+        }
         show_async_questions(state);
     } else if is_question_tool(tool) {
         set_question_prompt(state, call_id, tool_input.as_ref());
+        state.stats.active_question_at = state.event_timestamp;
+        advance_completion_time(&mut state.stats.completions_changed_at, state.event_timestamp);
         set_state(state, SessionState::Question);
     } else if is_permission_tool_call(tool_input.as_ref()) {
         set_permission_prompt(state, name, call_id, tool_input);
@@ -474,6 +489,12 @@ fn record_question_replies(state: &mut CodexState, replies: &[QuestionReply]) {
         })
     });
     if state.async_questions.len() != before {
+        if !state.async_questions.is_empty() {
+            advance_completion_time(&mut state.stats.completions_changed_at, state.event_timestamp);
+            if let Some(first) = state.async_questions.first_mut() {
+                first.asked_at = state.event_timestamp.or(first.asked_at);
+            }
+        }
         show_async_questions(state);
     }
 }
@@ -721,6 +742,7 @@ fn set_permission_prompt(
 fn clear_active_prompt(state: &mut CodexState) {
     state.active_prompt_call_id = None;
     state.stats.active_prompt = None;
+    state.stats.active_question_at = None;
     state.stats.permission = None;
 }
 
@@ -738,6 +760,11 @@ fn settle_prompt(state: &mut CodexState, next: SessionState) {
         .map(|pending| pending.question.clone())
         .collect();
     state.stats.active_prompt = Some(ActivePrompt::Question { questions });
+    state.stats.active_question_at = state
+        .async_questions
+        .iter()
+        .filter_map(|pending| pending.asked_at)
+        .reduce(f64::max);
     // Keep the idle time from when the first question arrived.
     if state.stats.state != SessionState::Question {
         set_state(state, SessionState::Question);
@@ -1306,6 +1333,110 @@ mod tests {
         assert_eq!(replies[0].answer, "Pesto");
         assert_eq!(replies[0].item, Some(("call_5e11".to_string(), 0)));
         assert!(question_replies("Pesto, please").is_none());
+    }
+
+    #[test]
+    fn question_tools_advance_completion_time_without_incrementing_completions() {
+        let mut state = CodexState::default();
+        let ts = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .timestamp_millis() as f64
+                / 1000.0
+        };
+
+        for line in [
+            json!({"timestamp": "2026-12-10T02:00:00Z", "type": "event_msg", "payload": {"type": "task_started"}}).to_string(),
+            json!({"timestamp": "2026-12-10T02:10:00Z", "type": "event_msg", "payload": {"type": "task_complete"}}).to_string(),
+            json!({"timestamp": "2026-12-11T22:40:00Z", "type": "event_msg", "payload": {"type": "task_started"}}).to_string(),
+            json!({
+                "timestamp": "2026-12-11T22:41:00Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "request_user_input",
+                    "call_id": "call_1",
+                    "arguments": "{\"questions\":[{\"question\":\"Pick one\",\"options\":[\"A\",\"B\"]}]}"
+                }
+            })
+            .to_string(),
+        ] {
+            update_from_log(&mut state, &line);
+        }
+
+        assert_eq!(state.stats.completions, 1);
+        assert_eq!(
+            state.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:41:00Z"))
+        );
+        assert_eq!(
+            state.stats.active_question_at,
+            Some(ts("2026-12-11T22:41:00Z"))
+        );
+
+        // Answering the sync question clears active_question_at and keeps the advanced clock.
+        update_from_log(
+            &mut state,
+            &json!({
+                "timestamp": "2026-12-11T22:41:30Z",
+                "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": "call_1", "output": "A"}
+            })
+            .to_string(),
+        );
+        assert_eq!(state.stats.completions, 1);
+        assert_eq!(state.stats.active_question_at, None);
+        assert_eq!(
+            state.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:41:00Z"))
+        );
+
+        // Async questions advance on arrival and again when answering one reveals the next.
+        update_from_log(
+            &mut state,
+            &json!({
+                "timestamp": "2026-12-11T22:42:00Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call",
+                    "name": "request_user_input_async",
+                    "call_id": "call_a",
+                    "arguments": "{\"questions\":[{\"title\":\"First?\",\"options\":[\"Yes\"]},{\"title\":\"Second?\",\"options\":[\"No\"]}]}"
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(state.stats.completions, 1);
+        assert_eq!(
+            state.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:42:00Z"))
+        );
+
+        update_from_log(
+            &mut state,
+            &json!({
+                "timestamp": "2026-12-11T22:43:00Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "<send_user_message_question_reply>\n[{\"answer\":\"Yes\",\"question\":\"First?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_a\\\",0]\"}]\n</send_user_message_question_reply>"
+                    }]
+                }
+            })
+            .to_string(),
+        );
+        assert_eq!(state.stats.completions, 1);
+        assert_eq!(
+            state.stats.completions_changed_at,
+            Some(ts("2026-12-11T22:43:00Z"))
+        );
+        assert_eq!(
+            state.stats.active_question_at,
+            Some(ts("2026-12-11T22:43:00Z"))
+        );
     }
 
     #[test]

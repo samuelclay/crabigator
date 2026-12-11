@@ -3,6 +3,21 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::platforms::{ActivePrompt, Platform, PlatformKind, PlatformStats, SessionState};
 use crate::ui::sparkline::bin_timestamps;
 
+#[derive(Clone, Debug, PartialEq)]
+struct QuestionClock {
+    /// Structured questions of the active prompt, or `None` for an unstructured
+    /// `SessionState::Question` (before structured prompt metadata arrives).
+    request: Option<Vec<crate::platforms::Question>>,
+    /// Prompt count when this question request opened.
+    prompt_count: u32,
+    /// True after state leaves Question (or switches to Permission/ExitPlan).
+    lapsed: bool,
+    /// Question page indices already shown in this request.
+    pages: Vec<usize>,
+    /// Unix timestamp (seconds) of the newest unseen page shown in this request.
+    at: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionStats {
     pub work_seconds: u64,
@@ -25,6 +40,8 @@ pub struct SessionStats {
     last_completions: u32,
     /// Unix timestamp when completions last changed
     pub completions_changed_at: Option<f64>,
+    /// Tracks which question pages have already advanced the completion clock.
+    question_clock: Option<QuestionClock>,
     /// Previous compressions count (for change detection)
     last_compressions: u32,
     /// Unix timestamp when compressions last changed
@@ -91,6 +108,7 @@ impl SessionStats {
             prompts_changed_at: None,
             last_completions: 0,
             completions_changed_at: None,
+            question_clock: None,
             last_compressions: 0,
             compressions_changed_at: None,
             interrupted: false,
@@ -242,6 +260,127 @@ impl SessionStats {
                 .unwrap_or(0)
     }
 
+    /// Advance `completions_changed_at` when a new question request or an
+    /// unseen question page is shown, without incrementing `completions`.
+    /// Returns true when `completions_changed_at` changed.
+    pub fn observe_question_clock(
+        &mut self,
+        question_screen: Option<&crate::parsers::QuestionScreen>,
+        question_ui: Option<&str>,
+    ) -> bool {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        self.observe_question_clock_at(question_screen, question_ui, now)
+    }
+
+    pub(crate) fn observe_question_clock_at(
+        &mut self,
+        question_screen: Option<&crate::parsers::QuestionScreen>,
+        question_ui: Option<&str>,
+        now: f64,
+    ) -> bool {
+        if self.effective_state() != SessionState::Question {
+            if let Some(clock) = self.question_clock.as_mut() {
+                clock.lapsed = true;
+            }
+            return false;
+        }
+
+        let (request, page) = match self.active_prompt().cloned() {
+            Some(ActivePrompt::Permission { .. } | ActivePrompt::ExitPlan) => {
+                if let Some(clock) = self.question_clock.as_mut() {
+                    clock.lapsed = true;
+                }
+                return false;
+            }
+            Some(ActivePrompt::Question { questions }) => {
+                if questions.is_empty()
+                    || question_ui == Some("codex_confirm")
+                    || matches!(
+                        question_screen,
+                        Some(crate::parsers::QuestionScreen::Review { .. })
+                    )
+                {
+                    return false;
+                }
+                let page = crate::cloud::shown_question(&questions, question_screen).unwrap_or(0);
+                if page >= questions.len() {
+                    return false;
+                }
+                (Some(questions), page)
+            }
+            None => {
+                if question_ui == Some("codex_confirm")
+                    || matches!(
+                        question_screen,
+                        Some(crate::parsers::QuestionScreen::Review { .. })
+                    )
+                {
+                    return false;
+                }
+                (None, 0)
+            }
+        };
+
+        let turn = self.platform_stats.prompts;
+        let is_fresh = match self.question_clock.as_ref() {
+            None => true,
+            Some(prev) => {
+                let same_open_upgrade =
+                    prev.request.is_none() && !prev.lapsed && request.is_some();
+                prev.prompt_count != turn
+                    || (prev.lapsed && (prev.request.is_none() || request.is_none()))
+                    || (!same_open_upgrade
+                        && prev.request.is_some()
+                        && request.is_some()
+                        && prev.request != request)
+            }
+        };
+
+        let at = if is_fresh {
+            // Transcript-backed platforms supply the question's real log timestamp
+            // so resuming an already-open question keeps its true age.
+            let from_transcript = matches!(
+                self.platform_stats.active_prompt,
+                Some(ActivePrompt::Question { .. })
+            )
+            .then_some(self.platform_stats.active_question_at)
+            .flatten();
+            let candidate = from_transcript.unwrap_or(now);
+            let prev_at = self.question_clock.as_ref().map(|c| c.at).unwrap_or(0.0);
+            let at = candidate.max(prev_at);
+            self.question_clock = Some(QuestionClock {
+                request,
+                prompt_count: turn,
+                lapsed: false,
+                pages: vec![page],
+                at,
+            });
+            at
+        } else {
+            let clock = self.question_clock.as_mut().unwrap();
+            if clock.request.is_none() && request.is_some() {
+                clock.request = request;
+            }
+            clock.lapsed = false;
+            if clock.pages.contains(&page) {
+                return false;
+            }
+            clock.pages.push(page);
+            clock.at = now.max(clock.at);
+            clock.at
+        };
+
+        if self.completions_changed_at.is_none_or(|cur| at > cur) {
+            self.completions_changed_at = Some(at);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Refresh platform stats from the platform's data source
     pub fn refresh_platform_stats(&mut self, platform: &dyn Platform, cwd: &str) {
         if let Ok(stats) = platform.load_stats(cwd) {
@@ -298,31 +437,62 @@ impl SessionStats {
                     .unwrap_or_default()
                     .as_secs_f64();
 
-                if stats.prompts != self.last_prompts {
+                let conversation_switched = (self.platform_stats.transcript_path.is_some()
+                    && stats.transcript_path.is_some()
+                    && self.platform_stats.transcript_path != stats.transcript_path)
+                    || (self.platform_stats.native_session_id.is_some()
+                        && stats.native_session_id.is_some()
+                        && self.platform_stats.native_session_id != stats.native_session_id);
+
+                if conversation_switched {
+                    self.question_clock = None;
                     self.last_prompts = stats.prompts;
-                    self.prompts_changed_at = Some(stats.prompts_changed_at.unwrap_or(now));
-                }
-
-                if stats.completions != self.last_completions {
+                    if stats.prompts_changed_at.is_some() || stats.prompts == 0 {
+                        self.prompts_changed_at = stats.prompts_changed_at;
+                    }
                     self.last_completions = stats.completions;
-                    self.completions_changed_at = Some(stats.completions_changed_at.unwrap_or(now));
-                }
-
-                // Resuming a different transcript can leave counts unchanged.
-                if stats.prompts_changed_at.is_some() {
-                    self.prompts_changed_at = stats.prompts_changed_at;
-                }
-                if stats.completions_changed_at.is_some() {
-                    self.completions_changed_at = stats.completions_changed_at;
-                }
-
-                if stats.compressions != self.last_compressions {
+                    if stats.completions_changed_at.is_some() || stats.completions == 0 {
+                        self.completions_changed_at = stats.completions_changed_at;
+                    }
                     self.last_compressions = stats.compressions;
-                    self.compressions_changed_at =
-                        Some(stats.compressions_changed_at.unwrap_or(now));
+                    if stats.compressions_changed_at.is_some() || stats.compressions == 0 {
+                        self.compressions_changed_at = stats.compressions_changed_at;
+                    }
+                } else {
+                    if stats.prompts != self.last_prompts {
+                        self.last_prompts = stats.prompts;
+                        self.prompts_changed_at = Some(stats.prompts_changed_at.unwrap_or(now));
+                    }
+
+                    if stats.completions != self.last_completions {
+                        self.last_completions = stats.completions;
+                        self.completions_changed_at =
+                            Some(stats.completions_changed_at.unwrap_or(now));
+                    }
+
+                    // Resuming a different transcript can leave counts unchanged.
+                    if stats.prompts_changed_at.is_some() {
+                        self.prompts_changed_at = stats.prompts_changed_at;
+                    }
+                    if let Some(ts) = stats.completions_changed_at {
+                        self.completions_changed_at =
+                            Some(self.completions_changed_at.map_or(ts, |cur| cur.max(ts)));
+                    }
+
+                    if stats.compressions != self.last_compressions {
+                        self.last_compressions = stats.compressions;
+                        self.compressions_changed_at =
+                            Some(stats.compressions_changed_at.unwrap_or(now));
+                    }
+                    if stats.compressions_changed_at.is_some() {
+                        self.compressions_changed_at = stats.compressions_changed_at;
+                    }
                 }
-                if stats.compressions_changed_at.is_some() {
-                    self.compressions_changed_at = stats.compressions_changed_at;
+
+                if let Some(at) = self.question_clock.as_ref().map(|clock| clock.at) {
+                    if self.completions_changed_at.is_none_or(|cur| at > cur) {
+                        self.completions_changed_at = Some(at);
+                    }
                 }
 
                 self.platform_stats = stats;
@@ -528,5 +698,131 @@ mod tests {
         assert!(stats.set_screen_updating(false));
         stats.clear_interrupted();
         assert_eq!(stats.effective_state(), SessionState::Ready);
+    }
+
+    #[test]
+    fn question_clock_advances_only_for_new_questions_and_unseen_pages() {
+        use crate::parsers::QuestionScreen;
+        use crate::platforms::Question;
+
+        struct StubPlatform(std::sync::Mutex<PlatformStats>);
+        impl Platform for StubPlatform {
+            fn kind(&self) -> PlatformKind {
+                PlatformKind::Antigravity
+            }
+            fn command(&self) -> &'static str {
+                "agy"
+            }
+            fn ensure_hooks_installed(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn load_stats(&self, _cwd: &str) -> anyhow::Result<PlatformStats> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+        }
+
+        let q = |text: &str| Question {
+            question: text.to_string(),
+            ..Default::default()
+        };
+        let two_questions = ActivePrompt::Question {
+            questions: vec![q("One?"), q("Two?")],
+        };
+        let page = |index: usize, text: &str| QuestionScreen::Page {
+            question: text.to_string(),
+            page_index: Some(index),
+            rows: vec![],
+            submit_row: None,
+        };
+        let review = QuestionScreen::Review { answers: vec![] };
+
+        let mut stats = SessionStats::new();
+        stats.platform_stats.prompts = 6;
+        stats.platform_stats.completions = 3;
+        stats.last_completions = 3;
+        stats.completions_changed_at = Some(100.0);
+
+        // Permission and ExitPlan do not reset the completion clock.
+        stats.platform_stats.state = SessionState::Permission;
+        stats.platform_stats.active_prompt = Some(ActivePrompt::Permission {
+            tool_name: "Bash".into(),
+            tool_input: None,
+        });
+        assert!(!stats.observe_question_clock_at(None, None, 150.0));
+        assert_eq!(stats.completions_changed_at, Some(100.0));
+
+        stats.platform_stats.state = SessionState::Question;
+        stats.platform_stats.active_prompt = Some(ActivePrompt::ExitPlan);
+        assert!(!stats.observe_question_clock_at(None, None, 160.0));
+        assert_eq!(stats.completions_changed_at, Some(100.0));
+
+        // Entering an unstructured question advances to `now`, then upgrading
+        // to its structured prompt on page 0 does not double-advance.
+        stats.platform_stats.state = SessionState::Question;
+        stats.platform_stats.active_prompt = None;
+        assert!(stats.observe_question_clock_at(None, None, 200.0));
+        assert_eq!(stats.completions_changed_at, Some(200.0));
+        assert_eq!(stats.platform_stats.completions, 3);
+
+        stats.platform_stats.active_prompt = Some(two_questions.clone());
+        assert!(!stats.observe_question_clock_at(Some(&page(0, "One?")), None, 210.0));
+        assert_eq!(stats.completions_changed_at, Some(200.0));
+
+        // Moving to unseen page 1 advances the clock.
+        assert!(stats.observe_question_clock_at(Some(&page(1, "Two?")), None, 300.0));
+        assert_eq!(stats.completions_changed_at, Some(300.0));
+
+        // Review page, codex_confirm, and revisiting seen pages do not advance.
+        assert!(!stats.observe_question_clock_at(Some(&review), None, 310.0));
+        assert!(!stats.observe_question_clock_at(
+            Some(&page(1, "Two?")),
+            Some("codex_confirm"),
+            315.0
+        ));
+        assert!(!stats.observe_question_clock_at(Some(&page(0, "One?")), None, 320.0));
+        assert!(!stats.observe_question_clock_at(Some(&page(1, "Two?")), None, 330.0));
+        assert_eq!(stats.completions_changed_at, Some(300.0));
+
+        // A subsequent platform stats refresh carrying an older transcript timestamp
+        // must not clobber the newer live question clock within the same conversation.
+        stats.platform_stats.transcript_path = Some("/tmp/conv-a.jsonl".into());
+        let stub = StubPlatform(std::sync::Mutex::new(PlatformStats {
+            state: SessionState::Question,
+            prompts: 6,
+            completions: 3,
+            completions_changed_at: Some(100.0),
+            active_prompt: Some(two_questions.clone()),
+            transcript_path: Some("/tmp/conv-a.jsonl".into()),
+            last_updated: Some(335.0),
+            ..Default::default()
+        }));
+        stats.refresh_platform_stats(&stub, "/tmp");
+        assert_eq!(stats.completions_changed_at, Some(300.0));
+
+        // Leaving question state keeps the advanced completion clock.
+        stats.platform_stats.state = SessionState::Thinking;
+        stats.platform_stats.active_prompt = None;
+        assert!(!stats.observe_question_clock_at(None, None, 350.0));
+        assert_eq!(stats.completions_changed_at, Some(300.0));
+
+        // A new question request in the same turn advances the clock again.
+        stats.platform_stats.state = SessionState::Question;
+        stats.platform_stats.active_prompt = Some(ActivePrompt::Question {
+            questions: vec![q("Three?")],
+        });
+        assert!(stats.observe_question_clock_at(Some(&page(0, "Three?")), None, 400.0));
+        assert_eq!(stats.completions_changed_at, Some(400.0));
+        assert_eq!(stats.platform_stats.completions, 3);
+
+        // Switching to a different transcript resets the clock and adopts its timestamp.
+        stub.0.lock().unwrap().transcript_path = Some("/tmp/conv-b.jsonl".into());
+        stub.0.lock().unwrap().completions_changed_at = Some(250.0);
+        stub.0.lock().unwrap().active_question_at = Some(250.0);
+        stub.0.lock().unwrap().last_updated = Some(410.0);
+        stats.refresh_platform_stats(&stub, "/tmp");
+        assert_eq!(stats.completions_changed_at, Some(250.0));
+        // Resuming an already-open question uses its transcript timestamp, not `now`.
+        assert!(!stats.observe_question_clock_at(Some(&page(0, "One?")), None, 500.0));
+        assert_eq!(stats.completions_changed_at, Some(250.0));
     }
 }

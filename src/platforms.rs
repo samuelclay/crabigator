@@ -320,6 +320,11 @@ pub struct PlatformStats {
     pub prompts_changed_at: Option<f64>,
     #[serde(default)]
     pub completions_changed_at: Option<f64>,
+    /// Unix timestamp of the currently pending question from the transcript
+    /// (Antigravity / Codex), so resuming an already-open question preserves
+    /// its real arrival time instead of resetting to `now`.
+    #[serde(default, skip_serializing)]
+    pub active_question_at: Option<f64>,
     #[serde(default)]
     pub compressions_changed_at: Option<f64>,
     /// Rolling log of hook events for debugging

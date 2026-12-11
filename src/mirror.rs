@@ -446,7 +446,12 @@ impl MirrorPublisher {
         stats.work_seconds.hash(&mut hasher);
         stats.thinking_seconds().hash(&mut hasher);
         stats.platform_stats.prompts.hash(&mut hasher);
+        stats.prompts_changed_at.map(|t| t as u64).hash(&mut hasher);
         stats.platform_stats.completions.hash(&mut hasher);
+        stats
+            .completions_changed_at
+            .map(|t| t as u64)
+            .hash(&mut hasher);
         stats.platform_stats.total_tool_calls().hash(&mut hasher);
         stats.platform_stats.compressions.hash(&mut hasher);
         stats.platform_stats.context.hash(&mut hasher);

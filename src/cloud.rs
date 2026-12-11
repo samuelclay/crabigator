@@ -25,5 +25,6 @@ pub use codex_answers::CodexSyncAnswers;
 pub use device::DeviceIdentity;
 pub use endpoints::{print_cloud_status, reset_cloud, set_cloud, CloudEndpoints};
 pub use events::{CloudEvent, FlowEvent, KeyStep, SessionEventBuilder, ToplineHistoryEntry};
+pub(crate) use events::shown_question;
 pub use hidden_ticks::HiddenTicks;
 pub use viewer::{trim_scrollback, SessionWatch, ViewerUpdate};

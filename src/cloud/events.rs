@@ -840,7 +840,7 @@ impl QuestionPageState {
 
 /// Which question the page on screen asks: the tab the strip highlights,
 /// else the question text, else the option rows.
-pub(super) fn shown_question(
+pub(crate) fn shown_question(
     questions: &[crate::platforms::Question],
     screen: Option<&crate::parsers::QuestionScreen>,
 ) -> Option<usize> {
