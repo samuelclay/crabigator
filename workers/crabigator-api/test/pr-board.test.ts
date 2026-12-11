@@ -229,3 +229,53 @@ it('advances the completion clock only for new questions and real completions', 
     await event(500, { ...stats, completions: 5, completions_changed_at: 490 });
     await check(490, 5);
 });
+
+it('pushes question completion recency updates to SessionListDO viewers', async () => {
+    const testEnv = env as Env, id = 'list-question-clock', groupId = 'group-question-clock';
+    await ensureAccountSchema(testEnv);
+    await testEnv.DB.prepare(`INSERT INTO devices (id, name, secret_hash, group_id, created_at)
+        VALUES ('desktop-q', 'Mac', 'hash', ?, 100)`).bind(groupId).run();
+    await testEnv.DB.prepare(`INSERT INTO sessions
+        (id, device_id, client_session_id, cwd, platform, completions, completions_changed_at, started_at, is_active)
+        VALUES (?, 'desktop-q', 'local-q', '/project', 'antigravity', 3, 100, 100, 1)`).bind(id).run();
+
+    const listStub = testEnv.SESSION_LIST.get(testEnv.SESSION_LIST.idFromName('global'));
+    const listResp = await listStub.fetch(`https://internal/subscribe?group_id=${groupId}`, {
+        headers: { Upgrade: 'websocket' },
+    });
+    const listWs = listResp.webSocket!;
+    listWs.accept();
+    const received: Array<{ type: string; session?: { id?: string; completions_changed_at?: number; stats?: { completions_changed_at?: number } } }> = [];
+    listWs.addEventListener('message', event => {
+        if (typeof event.data === 'string') received.push(JSON.parse(event.data));
+    });
+
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const connectResp = await stub.fetch(
+        `https://internal/connect?sessionId=${id}&cwd=/project&platform=antigravity&started_at=100&device_id=desktop-q&group_id=${groupId}`,
+        { headers: { Upgrade: 'websocket' } },
+    );
+    const desktop = connectResp.webSocket!;
+    desktop.accept();
+    try {
+        await runInDurableObject(stub, async instance => {
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(250 * 1000);
+            try {
+                const handle = instance as unknown as { handleEvent(event: unknown): Promise<void> };
+                await handle.handleEvent({ type: 'stats', prompts: 6, completions: 3, completions_changed_at: 100 });
+                await handle.handleEvent({ type: 'state', state: 'question' });
+            } finally {
+                clock.mockRestore();
+            }
+        });
+        await expect.poll(() =>
+            received.some(msg => msg.type === 'updated'
+                && msg.session?.id === id
+                && msg.session?.completions_changed_at === 250
+                && msg.session?.stats?.completions_changed_at === 250)
+        ).toBe(true);
+    } finally {
+        desktop.close();
+        listWs.close();
+    }
+});

@@ -617,6 +617,40 @@ export class SessionDO implements DurableObject {
         });
     }
 
+    private notifySessionRecencyUpdate(completionsChangedAt: number): void {
+        if (!this.sessionInfo) return;
+        const doId = this.env.SESSION_LIST.idFromName('global');
+        const stub = this.env.SESSION_LIST.get(doId);
+        const stats = this.latestStats();
+        this.state.waitUntil(
+            stub.fetch(new Request('https://internal/notify', {
+                method: 'POST',
+                body: JSON.stringify({
+                    type: 'updated',
+                    session: {
+                        id: this.sessionInfo.id,
+                        group_id: this.sessionInfo.group_id,
+                        device_name: this.sessionInfo.device_name,
+                        completions_changed_at: completionsChangedAt,
+                        stats: {
+                            ...(stats ? {
+                                prompts: stats.prompts,
+                                completions: stats.completions,
+                                tool_calls: stats.tools,
+                                thinking_seconds: stats.thinking_seconds,
+                                prompts_changed_at: stats.prompts_changed_at,
+                            } : {}),
+                            completions_changed_at: completionsChangedAt,
+                        },
+                    },
+                }),
+                headers: { 'Content-Type': 'application/json' },
+            })).catch((error) => {
+                console.error('Error notifying SessionListDO of completion recency:', error);
+            }),
+        );
+    }
+
     /**
      * Check if enough time has passed to send another last_seen update
      * Throttles to every 10 seconds to avoid excessive updates
@@ -1187,18 +1221,23 @@ export class SessionDO implements DurableObject {
                     if ((promptTimestampChanged || completionTimestampChanged)
                         && this.persistentState.sessionId) {
                         try {
+                            const promptAt = stats.prompts_changed_at === undefined
+                                ? null : Math.floor(stats.prompts_changed_at);
                             const completionAt = stats.completions_changed_at === undefined
-                                ? null : this.withQuestionTime(stats).completions_changed_at!;
+                                ? null : Math.floor(this.withQuestionTime(stats).completions_changed_at!);
                             await this.env.DB.prepare(`
                                 UPDATE sessions
                                 SET prompts_changed_at = COALESCE(?, prompts_changed_at),
                                     completions_changed_at = COALESCE(?, completions_changed_at)
                                 WHERE id = ?
                             `).bind(
-                                stats.prompts_changed_at ?? null,
+                                promptAt,
                                 completionAt,
                                 this.persistentState.sessionId,
                             ).run();
+                            if (completionTimestampChanged && completionAt !== null) {
+                                this.notifySessionRecencyUpdate(completionAt);
+                            }
                         } catch (error) {
                             recencyPersisted = false;
                             console.error('Failed to persist session recency timestamps', {
@@ -1542,6 +1581,7 @@ export class SessionDO implements DurableObject {
                 WHERE id = ? AND COALESCE(completions_changed_at, 0) < ?
             `).bind(questionClock.at, sessionId, questionClock.at).run();
             this.lastD1QuestionTime = questionClock.at;
+            this.notifySessionRecencyUpdate(questionClock.at);
         } catch (error) {
             // The durable clock is retained. Retry on the next desktop stats update.
             console.error('Failed to persist question recency', error);

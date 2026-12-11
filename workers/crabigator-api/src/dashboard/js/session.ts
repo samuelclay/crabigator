@@ -92,7 +92,13 @@ export const sessionJs = `
                 }
                 allSessions.push(sessionUpdate);
             } else {
-                allSessions[idx] = { ...allSessions[idx], ...sessionUpdate };
+                allSessions[idx] = {
+                    ...allSessions[idx],
+                    ...sessionUpdate,
+                    ...(sessionUpdate.stats
+                        ? { stats: { ...(allSessions[idx].stats || {}), ...sessionUpdate.stats } }
+                        : {}),
+                };
             }
         }
 
