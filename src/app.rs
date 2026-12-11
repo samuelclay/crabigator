@@ -206,6 +206,7 @@ fn question_ui_for_screen(platform: PlatformKind, screen: &str) -> Option<&'stat
                 },
             ),
             Some(crate::parsers::CodexQuestionView::Async) => Some("codex_async"),
+            Some(crate::parsers::CodexQuestionView::Update) => Some("codex_update"),
             None => None,
         },
         PlatformKind::Claude => None,
@@ -372,6 +373,12 @@ pub struct App {
     /// answers open waiting async questions first, and ctrl+] reaches
     /// Codex's "skip" while its async questions are open.
     codex_question_prompt: Option<crate::parsers::CodexQuestionPrompt>,
+    /// Tracks Codex's startup update prompt and in-progress self-update so
+    /// Crabigator can show Thinking while updating and respawn Codex in place.
+    codex_update: CodexUpdateTracker,
+    /// Normalized CLI arguments originally passed to the assistant process,
+    /// preserved when respawning Codex after a self-update.
+    platform_spawn_args: Vec<String>,
     /// Pairing state for mobile device linking
     pairing_state: PairingState,
     /// Automatic per-turn recap state
@@ -494,6 +501,236 @@ impl QuestionAlert {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum CodexUpdatePhase {
+    #[default]
+    Idle,
+    PromptVisible {
+        cursor_row: u32,
+    },
+    PromptDismissed,
+    Updating,
+}
+
+/// Follows Codex's startup update dialog from prompt -> updater -> respawn.
+///
+/// Only latches updater output after the update prompt has actually been shown
+/// in this child process, so normal sessions discussing update strings never
+/// trigger a respawn on exit.
+#[derive(Debug, Default)]
+struct CodexUpdateTracker {
+    phase: CodexUpdatePhase,
+}
+
+impl CodexUpdateTracker {
+    fn is_updating(&self) -> bool {
+        self.phase == CodexUpdatePhase::Updating
+    }
+
+    fn reset(&mut self) {
+        self.phase = CodexUpdatePhase::Idle;
+    }
+
+    fn next_row(row: u32) -> u32 {
+        match row {
+            1 => 2,
+            2 => 3,
+            _ => 1,
+        }
+    }
+
+    fn prev_row(row: u32) -> u32 {
+        match row {
+            1 => 3,
+            2 => 1,
+            _ => 2,
+        }
+    }
+
+    fn see_screen(&mut self, screen: &str, update_cursor: Option<u32>) {
+        if self.phase == CodexUpdatePhase::Updating {
+            if codex_composer_visible(screen) {
+                self.phase = CodexUpdatePhase::Idle;
+            }
+            return;
+        }
+        if let Some(cursor_row) = update_cursor {
+            self.phase = CodexUpdatePhase::PromptVisible { cursor_row };
+            return;
+        }
+        match self.phase {
+            CodexUpdatePhase::PromptVisible { .. } => {
+                if codex_update_running_text(screen) {
+                    self.phase = CodexUpdatePhase::Updating;
+                } else if codex_composer_visible(screen) {
+                    self.phase = CodexUpdatePhase::Idle;
+                } else {
+                    self.phase = CodexUpdatePhase::PromptDismissed;
+                }
+            }
+            CodexUpdatePhase::PromptDismissed => {
+                if codex_update_running_text(screen) {
+                    self.phase = CodexUpdatePhase::Updating;
+                } else if codex_composer_visible(screen) {
+                    self.phase = CodexUpdatePhase::Idle;
+                }
+            }
+            CodexUpdatePhase::Idle | CodexUpdatePhase::Updating => {}
+        }
+    }
+
+    fn see_drained_output(&mut self, screen: &str, chunk: &[u8]) {
+        if !matches!(
+            self.phase,
+            CodexUpdatePhase::PromptVisible { .. } | CodexUpdatePhase::PromptDismissed
+        ) {
+            return;
+        }
+        let chunk_text = String::from_utf8_lossy(chunk);
+        if codex_update_running_text(screen) || codex_update_running_text(&chunk_text) {
+            self.phase = CodexUpdatePhase::Updating;
+        }
+    }
+
+    fn note_key_event(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let CodexUpdatePhase::PromptVisible { cursor_row } = self.phase else {
+            return false;
+        };
+        let was_updating = self.is_updating();
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d'))
+        {
+            self.phase = CodexUpdatePhase::Idle;
+        } else if key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Char('1') => self.phase = CodexUpdatePhase::Updating,
+                KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Esc => {
+                    self.phase = CodexUpdatePhase::Idle;
+                }
+                KeyCode::Enter => {
+                    self.phase = if cursor_row == 1 {
+                        CodexUpdatePhase::Updating
+                    } else {
+                        CodexUpdatePhase::Idle
+                    };
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.phase = CodexUpdatePhase::PromptVisible {
+                        cursor_row: Self::next_row(cursor_row),
+                    };
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.phase = CodexUpdatePhase::PromptVisible {
+                        cursor_row: Self::prev_row(cursor_row),
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.is_updating() != was_updating
+    }
+
+    fn note_input_bytes(&mut self, bytes: &[u8]) -> bool {
+        let was_updating = self.is_updating();
+        let mut i = 0;
+        while i < bytes.len() {
+            let CodexUpdatePhase::PromptVisible { cursor_row } = self.phase else {
+                break;
+            };
+            let rest = &bytes[i..];
+            if rest.starts_with(b"\x1b[A") || rest.starts_with(b"\x1bOA") {
+                self.phase = CodexUpdatePhase::PromptVisible {
+                    cursor_row: Self::prev_row(cursor_row),
+                };
+                i += 3;
+                continue;
+            }
+            if rest.starts_with(b"\x1b[B") || rest.starts_with(b"\x1bOB") {
+                self.phase = CodexUpdatePhase::PromptVisible {
+                    cursor_row: Self::next_row(cursor_row),
+                };
+                i += 3;
+                continue;
+            }
+            match rest[0] {
+                b'1' => self.phase = CodexUpdatePhase::Updating,
+                b'2' | b'3' | 0x1b | 0x03 | 0x04 => self.phase = CodexUpdatePhase::Idle,
+                b'\r' | b'\n' => {
+                    self.phase = if cursor_row == 1 {
+                        CodexUpdatePhase::Updating
+                    } else {
+                        CodexUpdatePhase::Idle
+                    };
+                }
+                b'j' => {
+                    self.phase = CodexUpdatePhase::PromptVisible {
+                        cursor_row: Self::next_row(cursor_row),
+                    };
+                }
+                b'k' => {
+                    self.phase = CodexUpdatePhase::PromptVisible {
+                        cursor_row: Self::prev_row(cursor_row),
+                    };
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        self.is_updating() != was_updating
+    }
+}
+
+fn codex_update_cursor_row(screen: &str) -> Option<u32> {
+    if crate::parsers::detect_codex_question_prompt(screen)
+        != Some(crate::parsers::CodexQuestionPrompt::Update)
+    {
+        return None;
+    }
+    Some(
+        crate::parsers::QuestionScreen::parse(screen)
+            .and_then(|parsed| match parsed {
+                crate::parsers::QuestionScreen::Page { rows, .. } => {
+                    rows.iter().find(|r| r.cursor).map(|r| r.number)
+                }
+                _ => None,
+            })
+            .unwrap_or(1),
+    )
+}
+
+fn codex_update_running_text(text: &str) -> bool {
+    let stripped = crate::parsers::strip_ansi_for_debug(text);
+    stripped.contains("Updating Codex via `")
+        || stripped.contains("Updating the local background server")
+        || stripped.contains("Update ran successfully! Please restart Codex.")
+        || stripped.contains("Relaunch Codex to reconnect.")
+}
+
+fn codex_composer_visible(screen: &str) -> bool {
+    let stripped = crate::parsers::strip_ansi_for_debug(screen);
+    stripped.contains("Ask Codex to do anything")
+        || stripped.contains("? for shortcuts")
+        || stripped.contains("← for agents")
+        || stripped.contains("context left")
+}
+
+fn last_nonempty_row_count(screen: &vt100::Screen) -> u16 {
+    let (rows, cols) = screen.size();
+    let mut last_nonempty = 0u16;
+    for row in 0..rows {
+        let has_content = (0..cols).any(|col| {
+            screen
+                .cell(row, col)
+                .is_some_and(|cell| !cell.contents().trim().is_empty())
+        });
+        if has_content {
+            last_nonempty = row + 1;
+        }
+    }
+    last_nonempty
+}
+
 impl App {
     pub async fn new(
         cols: u16,
@@ -530,13 +767,13 @@ impl App {
         // Give the assistant CLI only the top portion. CRABIGATOR_FLOW tells
         // flow's Claude Code plugin (if installed) that crabigator draws the
         // scene (or, off, keeps it off), so it doesn't show twice.
-        let platform_args = platform.spawn_args(platform_args);
+        let platform_spawn_args = platform.spawn_args(platform_args);
         let platform_pty = PlatformPty::new(
             pty_tx,
             cols,
             pty_rows,
             platform.command(),
-            platform_args,
+            platform_spawn_args.clone(),
             &[("CRABIGATOR_FLOW", Some("1"))],
         )
         .await?;
@@ -649,6 +886,8 @@ impl App {
             hidden_ticks: Default::default(),
             codex_sync_answers: Default::default(),
             codex_question_prompt: None,
+            codex_update: CodexUpdateTracker::default(),
+            platform_spawn_args,
             pairing_state,
             recap_manager,
             pr_tracker,
@@ -1516,7 +1755,18 @@ impl App {
             self.flow.sync_state(self.session_stats.effective_state());
 
             // Check if the platform CLI has exited
-            if !self.running || !self.platform_pty.is_running() {
+            if !self.running {
+                break;
+            }
+            if !self.platform_pty.is_running() {
+                self.drain_exited_pty_output().await?;
+                if self.platform.kind() == PlatformKind::Codex && self.codex_update.is_updating() {
+                    self.respawn_after_codex_update().await?;
+                    last_pty_output = Instant::now();
+                    last_settled_screen_output = last_pty_output;
+                    sent_initial_screen = false;
+                    continue;
+                }
                 break;
             }
         }
@@ -1564,6 +1814,134 @@ impl App {
         stdout.flush()?;
 
         Ok(())
+    }
+
+    /// Drain any final PTY chunks already buffered after the child exits so
+    /// completion messages (like Codex's self-update result) reach the screen,
+    /// scrollback, and update detector before deciding whether to respawn.
+    async fn drain_exited_pty_output(&mut self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
+        loop {
+            match tokio::time::timeout_at(deadline, self.pty_rx.recv()).await {
+                Ok(Some(data)) => {
+                    self.write_pty_output(&data)?;
+                    if self.platform.kind() == PlatformKind::Codex {
+                        let screen = screen_to_string(self.platform_pty.screen());
+                        self.codex_update.see_drained_output(&screen, &data);
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Respawn Codex inside the same Crabigator session after its self-update
+    /// command exits (whether it succeeded or failed).
+    async fn respawn_after_codex_update(&mut self) -> Result<()> {
+        let notice = match self.platform_pty.exit_status() {
+            Some(status) if !status.success() => format!(
+                "\r\n{}↻ Codex update failed (status {}). Restarting Codex...{}\r\n",
+                escape::fg(escape::color::YELLOW),
+                status.exit_code(),
+                escape::RESET
+            ),
+            _ => format!("\r\n{}↻ Restarting Codex...{}\r\n", escape::DIM, escape::RESET),
+        };
+        self.write_pty_output(notice.as_bytes())?;
+
+        // Push the update output up into scrollback so the restarted Codex
+        // starts at (1, 1) without overwriting the update log in place.
+        let lines_to_scroll =
+            last_nonempty_row_count(self.platform_pty.screen()).min(self.pty_rows);
+        if lines_to_scroll > 0 {
+            let mut scroll_seq = escape::scroll_region(1, self.pty_rows);
+            scroll_seq.push_str(&escape::cursor_to(self.pty_rows, 1));
+            for _ in 0..lines_to_scroll {
+                scroll_seq.push_str("\r\n");
+            }
+            scroll_seq.push_str(escape::CURSOR_HOME);
+            self.write_pty_output(scroll_seq.as_bytes())?;
+        }
+        if let Ok(Some(update)) = self.capture_manager.update_scrollback() {
+            self.send_cloud_scrollback_event(update);
+        }
+
+        let (pty_tx, pty_rx) = mpsc::channel(256);
+        let new_pty = PlatformPty::new(
+            pty_tx,
+            self.total_cols,
+            self.pty_rows,
+            self.platform.command(),
+            self.platform_spawn_args.clone(),
+            &[("CRABIGATOR_FLOW", Some("1"))],
+        )
+        .await?;
+        self.platform_pty = new_pty;
+        self.pty_rx = pty_rx;
+
+        let platform_strips_alt_screen = self.platform.uses_alt_screen();
+        self.platform.note_child_restarted();
+        self.codex_update.reset();
+        self.session_stats.set_screen_updating(false);
+        self.session_stats.clear_interrupted();
+        self.session_stats.set_screen_question(false, None);
+        self.codex_question_prompt = None;
+        self.last_question_screen = None;
+        self.last_question_ui = None;
+        self.last_codex_unanswered = None;
+        self.codex_sync_answers = Default::default();
+        self.dsr_handler = DsrHandler::new();
+        self.query_responder = QueryResponder::new(platform_strips_alt_screen);
+        self.kitty_keyboard = KittyKeyboardTracker::new();
+        self.osc_scanner = OscScanner::new();
+        self.scroll_region_filter = ScrollRegionFilter::new(self.pty_rows)
+            .with_alt_screen_strip(platform_strips_alt_screen);
+        self.output_boundary = OutputBoundary::default();
+        self.last_cloud_screen_hash = None;
+
+        self.setup_scroll_region(false)?;
+        self.last_status_bar_hash = None;
+        self.status_bar_renderer.invalidate();
+        let new_state = self.session_stats.effective_state();
+        self.send_cloud_state_event(new_state);
+        if self.last_cloud_prompt_sent {
+            self.send_cloud_prompt_event();
+        }
+        self.draw_status_bar()?;
+        Ok(())
+    }
+
+    fn sync_codex_update_state(&mut self) {
+        let updating = self.codex_update.is_updating();
+        let old_state = self.session_stats.effective_state();
+        let changed = self.session_stats.set_screen_updating(updating);
+        if updating {
+            self.codex_question_prompt = None;
+            self.session_stats.set_screen_question(false, None);
+        }
+        let new_state = self.session_stats.effective_state();
+        if old_state != new_state || changed {
+            self.send_cloud_state_event(new_state);
+            if old_state == SessionState::Question && self.last_cloud_prompt_sent {
+                self.send_cloud_prompt_event();
+            }
+            let _ = self.draw_status_bar();
+        }
+    }
+
+    fn note_codex_update_key(&mut self, key: crossterm::event::KeyEvent) {
+        if self.platform.kind() != PlatformKind::Codex {
+            return;
+        }
+        if self.codex_update.phase == CodexUpdatePhase::Idle {
+            let screen = screen_to_string(self.platform_pty.screen());
+            self.codex_update
+                .see_screen(&screen, codex_update_cursor_row(&screen));
+        }
+        if self.codex_update.note_key_event(key) {
+            self.sync_codex_update_state();
+        }
     }
 
     /// Write PTY output directly to stdout - transparent passthrough
@@ -2351,11 +2729,23 @@ impl App {
             // written to the rollout. Detect it from the current viewport. The
             // question matches are a fallback for log timing or schema
             // changes; structured log data still wins when it is available.
-            let codex_prompt = if self.platform.kind() == crate::platforms::PlatformKind::Codex {
+            let mut codex_prompt = if self.platform.kind() == crate::platforms::PlatformKind::Codex
+            {
                 crate::parsers::detect_codex_question_prompt(&screen)
             } else {
                 None
             };
+            if self.platform.kind() == crate::platforms::PlatformKind::Codex {
+                let update_cursor = (codex_prompt
+                    == Some(crate::parsers::CodexQuestionPrompt::Update))
+                .then(|| codex_update_cursor_row(&screen).unwrap_or(1));
+                self.codex_update.see_screen(&screen, update_cursor);
+                let updating = self.codex_update.is_updating();
+                self.session_stats.set_screen_updating(updating);
+                if updating && codex_prompt == Some(crate::parsers::CodexQuestionPrompt::Update) {
+                    codex_prompt = None;
+                }
+            }
             self.codex_question_prompt = codex_prompt;
             if !self.output_boundary.in_synchronized_update() {
                 self.platform.note_terminal_screen(&screen);
@@ -2380,6 +2770,10 @@ impl App {
                     screen_question_prompt(crate::parsers::CodexQuestionView::Async),
                 ),
                 Some(crate::parsers::CodexQuestionPrompt::QuestionsWaiting) => (true, None),
+                Some(crate::parsers::CodexQuestionPrompt::Update) => (
+                    true,
+                    screen_question_prompt(crate::parsers::CodexQuestionView::Update),
+                ),
                 None => (false, None),
             };
             let screen_prompt_changed = self
@@ -3006,6 +3400,7 @@ impl App {
         }
 
         forward_key_to_pty(key, &mut self.platform_pty, self.kitty_keyboard.active())?;
+        self.note_codex_update_key(key);
         if let (KeyCode::Char(digit @ '1'..='9'), true) = (key.code, key.modifiers.is_empty()) {
             self.codex_sync_answers.key(&[digit as u8]);
             if self.hidden_ticks.key(&[digit as u8]) {
@@ -3716,17 +4111,32 @@ impl App {
                 CodexQuestionPrompt::Question
                     | CodexQuestionPrompt::AsyncQuestion
                     | CodexQuestionPrompt::QuestionsWaiting
+                    | CodexQuestionPrompt::Update
             )
         );
         let picks_by_digit = picks_by_digit || (platform_kind == PlatformKind::Antigravity && matches!(self.session_stats.effective_state(), SessionState::Question | SessionState::Permission));
         let mut questions_waiting = codex_question == Some(CodexQuestionPrompt::QuestionsWaiting);
         let mut hidden_tick_changed = false;
+        let mut codex_update_changed = false;
         let open_questions = |pty: &mut PlatformPty, waiting: &mut bool| -> Result<()> {
             if std::mem::take(waiting) {
                 pty.write(escape::key::SHIFT_LEFT)?;
                 std::thread::sleep(CODEX_QUESTIONS_OPEN_DELAY);
             }
             Ok(())
+        };
+        let note_codex_bytes = |tracker: &mut CodexUpdateTracker,
+                                pty: &PlatformPty,
+                                bytes: &[u8],
+                                changed: &mut bool| {
+            if platform_kind != PlatformKind::Codex {
+                return;
+            }
+            if tracker.phase == CodexUpdatePhase::Idle {
+                let screen = screen_to_string(pty.screen());
+                tracker.see_screen(&screen, codex_update_cursor_row(&screen));
+            }
+            *changed |= tracker.note_input_bytes(bytes);
         };
         if let Some(ref mut client) = self.cloud_client {
             while let Some((task_id, text)) = client.try_recv_conductor() {
@@ -3778,6 +4188,12 @@ impl App {
                     open_questions(&mut self.platform_pty, &mut questions_waiting)?;
                     self.platform_pty.write(&[digit])?;
                     self.codex_sync_answers.key(&[digit]);
+                    note_codex_bytes(
+                        &mut self.codex_update,
+                        &self.platform_pty,
+                        &[digit],
+                        &mut codex_update_changed,
+                    );
                     continue;
                 }
                 let bytes = encode_remote_answer(&answer, platform_kind);
@@ -3786,8 +4202,20 @@ impl App {
                 }
                 self.platform.note_user_input();
                 self.platform_pty.write(&bytes)?;
+                note_codex_bytes(
+                    &mut self.codex_update,
+                    &self.platform_pty,
+                    &bytes,
+                    &mut codex_update_changed,
+                );
                 std::thread::sleep(REMOTE_ANSWER_SUBMIT_DELAY);
                 self.platform_pty.write(&[escape::key::CR])?;
+                note_codex_bytes(
+                    &mut self.codex_update,
+                    &self.platform_pty,
+                    &[escape::key::CR],
+                    &mut codex_update_changed,
+                );
             }
 
             // Handle incoming key commands
@@ -3795,6 +4223,12 @@ impl App {
                 self.platform.note_user_input();
                 if let Some(bytes) = cloud_key_bytes(&key) {
                     self.platform_pty.write(bytes)?;
+                    note_codex_bytes(
+                        &mut self.codex_update,
+                        &self.platform_pty,
+                        bytes,
+                        &mut codex_update_changed,
+                    );
                 }
             }
 
@@ -3836,11 +4270,23 @@ impl App {
                             };
                             self.platform_pty.write(bytes)?;
                             self.codex_sync_answers.key(bytes);
+                            note_codex_bytes(
+                                &mut self.codex_update,
+                                &self.platform_pty,
+                                bytes,
+                                &mut codex_update_changed,
+                            );
                         }
                         crate::cloud::KeyStep::Text { text } => {
                             self.platform_pty.write(text.as_bytes())?;
                             self.codex_sync_answers.key(text.as_bytes());
                             hidden_tick_changed |= self.hidden_ticks.key(text.as_bytes());
+                            note_codex_bytes(
+                                &mut self.codex_update,
+                                &self.platform_pty,
+                                text.as_bytes(),
+                                &mut codex_update_changed,
+                            );
                         }
                         crate::cloud::KeyStep::Delay { ms } => {
                             std::thread::sleep(std::time::Duration::from_millis(ms as u64));
@@ -3850,6 +4296,9 @@ impl App {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
+        }
+        if codex_update_changed {
+            self.sync_codex_update_state();
         }
         // The screen will not change for a tick above it, so report it here.
         if hidden_tick_changed {
@@ -4208,5 +4657,80 @@ mod tests {
         assert_eq!(option_digit("0"), None);
         assert_eq!(option_digit("12"), None);
         assert_eq!(option_digit("2 more things"), None);
+    }
+
+    #[test]
+    fn codex_update_tracker_follows_local_and_remote_choices() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let update_screen = "\
+  Update available · 0.176.0 → 0.177.1
+  Release notes: https://github.com/openai/codex/releases/latest
+
+› 1. Update now (runs `sh -c 's=$(curl -fsSL https://chatgpt.com/codex/install.sh) && CODEX_NON_INTERACTIVE=1 eval
+     \"$s\"'`)
+  2. Skip
+  3. Skip until next version
+
+  enter continue · esc skip
+";
+        let composer_screen = "\
+  >_ OpenAI Codex (v0.176.0)
+› Ask Codex to do anything
+  ← for agents · ? for shortcuts
+";
+
+        assert_eq!(
+            question_ui_for_screen(PlatformKind::Codex, update_screen),
+            Some("codex_update")
+        );
+
+        // Local Enter on option 1 starts updating.
+        let mut tracker = CodexUpdateTracker::default();
+        tracker.see_screen(update_screen, codex_update_cursor_row(update_screen));
+        assert!(!tracker.is_updating());
+        assert!(tracker.note_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert!(tracker.is_updating());
+
+        // Down then Enter selects Skip and never triggers a respawn.
+        let mut skipped = CodexUpdateTracker::default();
+        skipped.see_screen(update_screen, codex_update_cursor_row(update_screen));
+        assert!(!skipped.note_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+        assert!(!skipped.note_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        assert!(!skipped.is_updating());
+
+        // Remote digit "1" starts updating, while CSI Down + Enter selects Skip.
+        let mut remote_update = CodexUpdateTracker::default();
+        remote_update.see_screen(update_screen, Some(1));
+        assert!(remote_update.note_input_bytes(b"1"));
+        assert!(remote_update.is_updating());
+
+        let mut remote_skip = CodexUpdateTracker::default();
+        remote_skip.see_screen(update_screen, Some(1));
+        assert!(!remote_skip.note_input_bytes(b"\x1b[B\r"));
+        assert!(!remote_skip.is_updating());
+
+        // If the prompt clears without a tracked keystroke, updater output still latches.
+        let mut fallback = CodexUpdateTracker::default();
+        fallback.see_screen(update_screen, Some(1));
+        fallback.see_screen("", None);
+        assert!(!fallback.is_updating());
+        fallback.see_drained_output(
+            "Updating Codex via `npm install -g @openai/codex`...",
+            b"\n\xf0\x9f\x8e\x89 Update ran successfully! Please restart Codex.\n",
+        );
+        assert!(fallback.is_updating());
+
+        // Returning to the normal composer clears Updating, and a normal session
+        // that never showed the update prompt never latches on update strings.
+        fallback.see_screen(composer_screen, None);
+        assert!(!fallback.is_updating());
+
+        let mut normal = CodexUpdateTracker::default();
+        normal.see_screen(
+            "Updating Codex via `sh -c '...'`\n🎉 Update ran successfully! Please restart Codex.\n",
+            None,
+        );
+        assert!(!normal.is_updating());
     }
 }

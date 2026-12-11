@@ -21,6 +21,8 @@ pub enum CodexQuestionPrompt {
     AsyncQuestion,
     /// Async questions wait behind the composer's "⇧← to answer" hint.
     QuestionsWaiting,
+    /// Codex is showing its startup update prompt ("Update available · X → Y").
+    Update,
 }
 
 /// Detect Codex question menus from the current terminal viewport.
@@ -44,6 +46,7 @@ pub fn detect_codex_question_prompt(screen_content: &str) -> Option<CodexQuestio
             Some(CodexQuestionPrompt::Question)
         }
         Some(CodexQuestionView::Async) => Some(CodexQuestionPrompt::AsyncQuestion),
+        Some(CodexQuestionView::Update) => Some(CodexQuestionPrompt::Update),
         None => codex_questions_waiting(&stripped).then_some(CodexQuestionPrompt::QuestionsWaiting),
     }
 }
@@ -753,5 +756,34 @@ ctrl-g to edit
 "#;
 
         assert_eq!(detect_codex_question_prompt(screen), None);
+    }
+
+    #[test]
+    fn detects_codex_startup_update_prompt_and_ignores_post_skip_banner() {
+        let update_prompt = r#"
+  Update available · 0.176.0 → 0.177.1
+  Release notes: https://github.com/openai/codex/releases/latest
+
+› 1. Update now (runs `npm install -g @openai/codex`)
+  2. Skip
+  3. Skip until next version
+
+  enter continue · esc skip
+"#;
+        assert_eq!(
+            detect_codex_question_prompt(update_prompt),
+            Some(CodexQuestionPrompt::Update)
+        );
+
+        let skipped = r#"
+╭────────────────────────────────────────╮
+│ ✨ Update available! 0.176.0 -> 0.177.1 │
+╰────────────────────────────────────────╯
+
+  >_ OpenAI Codex (v0.176.0)
+› Ask Codex to do anything
+  ← for agents · ? for shortcuts
+"#;
+        assert_eq!(detect_codex_question_prompt(skipped), None);
     }
 }

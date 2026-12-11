@@ -408,13 +408,19 @@ impl QuestionScreen {
     }
 
     /// The question on a Codex page, for when Codex's log has not named it:
-    /// every row but the last, which is the "None of the above" or "Other"
-    /// row, or the text field of a question without options.
+    /// every row but the last for sync/async prompts (where the last row is
+    /// "None of the above", "Other", or a text field), or every row for the
+    /// startup update prompt.
     pub fn codex_question(&self, view: CodexQuestionView) -> Option<Question> {
         let QuestionScreen::Page { question, rows, .. } = self else {
             return None;
         };
-        let options = rows[..rows.len().saturating_sub(1)]
+        let option_rows = if view == CodexQuestionView::Update {
+            rows.as_slice()
+        } else {
+            &rows[..rows.len().saturating_sub(1)]
+        };
+        let options = option_rows
             .iter()
             .map(|row| QuestionOption {
                 preview: None,
@@ -424,8 +430,10 @@ impl QuestionScreen {
             .collect();
         Some(Question {
             question: question.clone(),
+            header: (view == CodexQuestionView::Update).then(|| "Codex update".to_string()),
             options,
-            allows_other: (view == CodexQuestionView::Sync).then_some(false),
+            allows_other: matches!(view, CodexQuestionView::Sync | CodexQuestionView::Update)
+                .then_some(false),
             ..Default::default()
         })
     }
@@ -440,6 +448,8 @@ pub enum CodexQuestionView {
     Confirm,
     /// `request_user_input_async`'s view, opened from the composer with ⇧←.
     Async,
+    /// Startup update dialog, headed "Update available · X → Y".
+    Update,
 }
 
 /// Which Codex question view is on screen. Its footer must be the last
@@ -494,6 +504,14 @@ fn codex_view_footer(lines: &[&str]) -> Option<(CodexQuestionView, usize)> {
             .any(|line| line.trim() == "Submit with unanswered questions?");
         return has_confirm.then_some((CodexQuestionView::Confirm, footer));
     }
+    if text.starts_with("enter continue") && text.contains("esc skip") {
+        let has_update = lines[..footer]
+            .iter()
+            .rev()
+            .take(25)
+            .any(|line| line.trim().starts_with("Update available"));
+        return has_update.then_some((CodexQuestionView::Update, footer));
+    }
     if !text.contains("enter to submit answer") && !text.contains("enter to submit all") {
         return None;
     }
@@ -537,15 +555,22 @@ fn codex_sync_page(line: &str) -> Option<usize> {
 /// A numbered Codex row: `› 1. Thin               Crispy`. The sync view
 /// puts a description after a run of spaces; keep only the label.
 fn parse_codex_row(line: &str) -> Option<ScreenRow> {
+    let mut row = parse_codex_raw_row(line)?;
+    if let Some((label, _)) = row.label.split_once("  ") {
+        row.label = label.trim().to_string();
+    }
+    Some(row)
+}
+
+/// A numbered Codex row keeping its full trimmed text intact.
+fn parse_codex_raw_row(line: &str) -> Option<ScreenRow> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"^\s*(›)?\s*(\d+)\.\s+(.*)$").unwrap());
     let caps = re.captures(line)?;
-    let text = caps[3].trim();
-    let label = text.split_once("  ").map_or(text, |(label, _)| label);
     Some(ScreenRow {
         number: caps[2].parse().ok()?,
         checked: None,
-        label: label.trim().to_string(),
+        label: caps[3].trim().to_string(),
         cursor: caps.get(1).is_some(),
     })
 }
@@ -559,7 +584,62 @@ fn parse_codex(screen_content: &str) -> Option<QuestionScreen> {
         CodexQuestionView::Sync => parse_codex_sync(&lines[..footer]),
         CodexQuestionView::Confirm => parse_codex_confirm(&lines[..footer]),
         CodexQuestionView::Async => parse_codex_async(&lines[..footer]),
+        CodexQuestionView::Update => parse_codex_update(&lines[..footer]),
     }
+}
+
+/// Codex's startup update prompt: "Update available · X → Y", optional release
+/// notes line, and numbered choices (which may wrap onto continuation lines).
+fn parse_codex_update(lines: &[&str]) -> Option<QuestionScreen> {
+    let header = lines
+        .iter()
+        .rposition(|line| line.trim().starts_with("Update available"))?;
+    let mut question_lines = vec![lines[header].trim()];
+    let mut in_question = true;
+    let mut rows: Vec<ScreenRow> = Vec::new();
+    let mut rows_done = false;
+    for line in &lines[header + 1..] {
+        let trimmed = line.trim();
+        if let Some(row) = parse_codex_raw_row(line) {
+            in_question = false;
+            if !rows_done {
+                rows.push(row);
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            in_question = false;
+            if !rows.is_empty() {
+                rows_done = true;
+            }
+            continue;
+        }
+        if !rows.is_empty() {
+            if !rows_done {
+                if let Some(last) = rows.last_mut() {
+                    if !last.label.ends_with('/') {
+                        last.label.push(' ');
+                    }
+                    last.label.push_str(trimmed);
+                }
+            }
+        } else if in_question {
+            if trimmed.starts_with("Release notes:") {
+                in_question = false;
+            } else {
+                question_lines.push(trimmed);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    Some(QuestionScreen::Page {
+        question: question_lines.join(" "),
+        rows,
+        submit_row: None,
+        page_index: Some(0),
+    })
 }
 
 /// The confirmation screen Codex shows when submitting with unanswered questions.
@@ -2689,5 +2769,72 @@ Review your answers
         };
         assert_eq!(answers[0].question, "Submit with unanswered questions?");
         assert_eq!(answers[0].answer, "1 unanswered question");
+    }
+
+    #[test]
+    fn parses_codex_startup_update_prompt_with_wrapped_command() {
+        let screen = "\n  Update available · 0.176.0 → 0.177.1\n  Release notes: https://github.com/openai/codex/releases/latest\n \n› 1. Update now (runs `sh -c 's=$(curl -fsSL https://chatgpt.com/codex/install.sh) && CODEX_NON_INTERACTIVE=1 eval      \n     \"$s\"'`)                                                                                                            \n  2. Skip\n  3. Skip until next version\n \n  enter continue · esc skip\n";
+        assert_eq!(codex_question_view(screen), Some(CodexQuestionView::Update));
+        let parsed = QuestionScreen::parse(screen).expect("update prompt parsed");
+        let QuestionScreen::Page {
+            question,
+            rows,
+            submit_row,
+            page_index,
+        } = &parsed
+        else {
+            panic!("expected update page");
+        };
+        assert_eq!(question, "Update available · 0.176.0 → 0.177.1");
+        assert_eq!(*submit_row, None);
+        assert_eq!(*page_index, Some(0));
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].cursor && !rows[1].cursor && !rows[2].cursor);
+        assert_eq!(
+            rows[0].label,
+            "Update now (runs `sh -c 's=$(curl -fsSL https://chatgpt.com/codex/install.sh) && CODEX_NON_INTERACTIVE=1 eval \"$s\"'`)"
+        );
+        assert_eq!(rows[1].label, "Skip");
+        assert_eq!(rows[2].label, "Skip until next version");
+
+        // Keeps all 3 options (unlike Sync/Async which strip the last row).
+        let q = parsed
+            .codex_question(CodexQuestionView::Update)
+            .expect("codex update question");
+        assert_eq!(q.header.as_deref(), Some("Codex update"));
+        assert_eq!(q.question, "Update available · 0.176.0 → 0.177.1");
+        assert_eq!(q.allows_other, Some(false));
+        let labels: Vec<&str> = q.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Update now (runs `sh -c 's=$(curl -fsSL https://chatgpt.com/codex/install.sh) && CODEX_NON_INTERACTIVE=1 eval \"$s\"'`)",
+                "Skip",
+                "Skip until next version",
+            ]
+        );
+
+        // Moving cursor to Skip updates cursor_row cleanly.
+        let moved = screen
+            .replace("› 1. Update now", "  1. Update now")
+            .replace("  2. Skip", "› 2. Skip");
+        let QuestionScreen::Page { rows, .. } = QuestionScreen::parse(&moved).unwrap() else {
+            panic!("expected moved page");
+        };
+        assert!(!rows[0].cursor && rows[1].cursor && !rows[2].cursor);
+
+        // Post-skip welcome banner must not match as a live update prompt.
+        let after_skip = "\
+╭───────────────────────────────────────────────────────────────────╮
+│ ✨ Update available! 0.176.0 -> 0.177.1                           │
+│ Run sh -c '...' to update.                                        │
+╰───────────────────────────────────────────────────────────────────╯
+
+  >_ OpenAI Codex (v0.176.0)
+› Ask Codex to do anything
+  ← for agents · ? for shortcuts
+";
+        assert_eq!(codex_question_view(after_skip), None);
+        assert_eq!(QuestionScreen::parse(after_skip), None);
     }
 }

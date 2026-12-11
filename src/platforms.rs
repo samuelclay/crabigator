@@ -418,6 +418,10 @@ pub trait Platform {
     /// Reconcile prompts that the CLI dismisses without a transcript event.
     fn note_terminal_screen(&self, _screen: &str) {}
 
+    /// Reset startup discovery timing after Crabigator respawns the assistant
+    /// CLI inside the same session (for example after a Codex self-update).
+    fn note_child_restarted(&self) {}
+
     /// Load current stats from the platform's data source
     fn load_stats(&self, cwd: &str) -> Result<PlatformStats>;
 

@@ -561,6 +561,15 @@ impl Platform for CodexPlatform {
         }
     }
 
+    fn note_child_restarted(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.app_start = SystemTime::now();
+        state.last_scan = None;
+        state.last_title_scan = None;
+        state.terminal_title = None;
+        state.title_lookup_pending = false;
+    }
+
     fn load_stats(&self, cwd: &str) -> Result<PlatformStats> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (session_path, session_started_at) = match self.resolve_session_path(cwd, &mut state)? {

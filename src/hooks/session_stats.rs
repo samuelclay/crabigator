@@ -42,6 +42,8 @@ pub struct SessionStats {
     screen_shows_question: bool,
     /// Prompt metadata inferred from the screen when the platform log has none.
     screen_active_prompt: Option<ActivePrompt>,
+    /// Codex is running its startup self-update command before restarting.
+    screen_updating: bool,
     /// Suppress screen→Permission override after hook transitions away from interactive.
     /// Set when hooks go from Permission/Question → Thinking/Complete; cleared on next
     /// PermissionRequest. Prevents PTY output from resurrecting a stale Permission state
@@ -97,6 +99,7 @@ impl SessionStats {
             screen_input_wait_is_question: false,
             screen_shows_question: false,
             screen_active_prompt: None,
+            screen_updating: false,
             screen_override_cooldown: false,
         }
     }
@@ -104,6 +107,19 @@ impl SessionStats {
     /// Mark as interrupted (called when ESC/Ctrl+C during thinking)
     pub fn set_interrupted(&mut self) {
         self.interrupted = true;
+    }
+
+    /// Clear a local interrupt flag (for example after the child CLI respawns).
+    pub fn clear_interrupted(&mut self) {
+        self.interrupted = false;
+    }
+
+    /// Mark whether the assistant CLI is running an interactive startup update.
+    /// Returns true when the state changed.
+    pub fn set_screen_updating(&mut self, updating: bool) -> bool {
+        let changed = self.screen_updating != updating;
+        self.screen_updating = updating;
+        changed
     }
 
     /// Update title spinner state (called from write_pty_output on every title change)
@@ -162,6 +178,11 @@ impl SessionStats {
         // Treat the visible menu as a question while it is on screen.
         if self.screen_shows_question && !self.screen_override_cooldown {
             return SessionState::Question;
+        }
+
+        // Show Thinking while Codex runs its startup self-update command.
+        if self.screen_updating {
+            return SessionState::Thinking;
         }
 
         // Spinner active but hooks don't say Thinking → override to Thinking.
@@ -490,5 +511,22 @@ mod tests {
             stats.platform_stats.native_title.as_deref(),
             Some("Claude Code Autocomplete Regression")
         );
+    }
+
+    #[test]
+    fn screen_updating_shows_thinking_and_clears_after_restart() {
+        let mut stats = SessionStats::new();
+        assert_eq!(stats.effective_state(), SessionState::Ready);
+
+        assert!(stats.set_screen_updating(true));
+        assert_eq!(stats.effective_state(), SessionState::Thinking);
+
+        // Ctrl-C during the update sets interrupted; clearing on respawn restores Ready.
+        stats.set_interrupted();
+        assert_eq!(stats.effective_state(), SessionState::Interrupted);
+
+        assert!(stats.set_screen_updating(false));
+        stats.clear_interrupted();
+        assert_eq!(stats.effective_state(), SessionState::Ready);
     }
 }

@@ -514,7 +514,7 @@ pub enum CloudPromptData {
         review: Option<Vec<QuestionReviewAnswer>>,
         /// Native question UI variant on screen (`"grok_card"`, `"opencode"`,
         /// `"opencode_write_in"`, `"codex_sync"`, `"codex_sync_notes"`,
-        /// `"codex_confirm"`, `"codex_async"`, `"antigravity"`,
+        /// `"codex_confirm"`, `"codex_async"`, `"codex_update"`, `"antigravity"`,
         /// `"antigravity_write_in"`, or `None` for Claude's dialog).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ui: Option<String>,
@@ -1622,5 +1622,50 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         );
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"ui\":\"grok_card\""));
+    }
+
+    #[test]
+    fn serializes_codex_update_prompt_for_clients() {
+        let screen = "\
+  Update available · 0.176.0 → 0.177.1
+  Release notes: https://github.com/openai/codex/releases/latest
+
+  1. Update now (runs `npm install -g @openai/codex`)
+› 2. Skip
+  3. Skip until next version
+
+  enter continue · esc skip
+";
+        let parsed = QuestionScreen::parse(screen).unwrap();
+        let question = parsed
+            .codex_question(crate::parsers::CodexQuestionView::Update)
+            .unwrap();
+        let event = SessionEventBuilder::prompt(
+            Some(&crate::platforms::ActivePrompt::Question {
+                questions: vec![question],
+            }),
+            None,
+            Some(&parsed),
+            Some("codex_update"),
+        );
+        let value = serde_json::to_value(&event).unwrap();
+        let prompt = &value["prompt"];
+        assert_eq!(prompt["prompt_type"], "question");
+        assert_eq!(prompt["ui"], "codex_update");
+        assert_eq!(prompt["current_question"], 0);
+        assert_eq!(prompt["cursor_row"], 2);
+        assert!(prompt["custom_text"].is_null());
+        assert!(prompt["review"].is_null());
+        let q = &prompt["questions"][0];
+        assert_eq!(q["header"], "Codex update");
+        assert_eq!(q["allows_other"], false);
+        assert_eq!(q["options"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            q["options"][0]["label"],
+            "Update now (runs `npm install -g @openai/codex`)"
+        );
+        assert_eq!(q["options"][0]["value"], "1");
+        assert_eq!(q["options"][1]["value"], "2");
+        assert_eq!(q["options"][2]["value"], "3");
     }
 }
