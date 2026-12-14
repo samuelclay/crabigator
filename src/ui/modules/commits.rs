@@ -192,6 +192,12 @@ mod tests {
                     timestamp: now - 3600,
                     subject: "Clean up layout math".into(),
                 },
+                GitCommit {
+                    hash: "109b71cb00".into(),
+                    short_hash: "109b71cb".into(),
+                    timestamp: now - (623 * 3600 + 15 * 60),
+                    subject: "Sync upstream changes".into(),
+                },
             ],
             ..GitState::default()
         };
@@ -207,6 +213,7 @@ mod tests {
         assert!(rows[2].contains("https://github.com/samuelclay/crabigator/commit/f0e9d8c7b6"));
         assert!(rows[2].contains("f0e9d8c"));
         assert!(rows[2].contains("1h ago"));
+        assert!(rows[3].contains("25d ago"));
         for row in &rows {
             assert_eq!(strip_ansi_len(row), 52);
         }

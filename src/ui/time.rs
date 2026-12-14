@@ -24,7 +24,9 @@ pub(crate) fn format_elapsed_age(timestamp: Option<f64>) -> Option<String> {
         .unwrap_or_default()
         .as_secs_f64();
     let secs = (now - since).max(0.0) as u64;
-    if secs >= 60 {
+    if secs >= 86_400 {
+        Some(format!("{}d ago", secs / 86_400))
+    } else if secs >= 60 {
         Some(format!("{} ago", format_duration_compact(secs)))
     } else {
         Some("just now".to_string())
@@ -62,6 +64,14 @@ mod tests {
         assert_eq!(
             format_elapsed_age(Some(now - 3660.0)).as_deref(),
             Some("1h1m ago")
+        );
+        assert_eq!(
+            format_elapsed_age(Some(now - 86_340.0)).as_deref(),
+            Some("23h59m ago")
+        );
+        assert_eq!(
+            format_elapsed_age(Some(now - 86_400.0)).as_deref(),
+            Some("1d ago")
         );
     }
 }
