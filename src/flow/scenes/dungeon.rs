@@ -1,12 +1,6 @@
-//! Dungeon: bold storybook side-scrolling fantasy adventure (*Kingdom* /
-//! *Celeste* feel). At rest, the hooded adventurer rests beside a roaring
-//! stone-ringed campfire with sword planted in the flagstones; while active,
-//! they raise a flickering torch and delve through four seamless parallax
-//! biomes — Sunlit Stone Keep, Grand Wizard Library, Subterranean Vault Bridge,
-//! and Crystal Cavern — lighting sconces, popping treasure chests for bouncing
-//! gold coins, and cleaving slimes, bats, skeletons, and wisp skulls with huge
-//! enchanted crescent sword arcs! At night, the ruins transform into a deep
-//! midnight bioluminescent giant-mushroom cavern alive with rising spores.
+//! Dungeon follows a torchlit descent in tall views. Wide views scroll through
+//! a stone keep, a library, a vault bridge and a crystal cavern. The party
+//! camps on level ground and pauses on the stairs while waiting.
 
 use std::f64::consts::{PI, TAU};
 
@@ -25,6 +19,93 @@ pub const DEF: SceneDef = custom_def("dungeon", 58.0, |seed| Box::new(Dungeon::n
 const BIOME_LEN: f64 = 44.0;
 const CHEST_STEP: f64 = 54.0;
 const MOB_STEP: f64 = 34.0;
+
+const TIER_HEIGHT: i32 = 15;
+const LANDING: i32 = 5;
+const FLIGHT: i32 = LANDING + TIER_HEIGHT;
+
+/// One route for the stairs, the party's feet and the camera. Each floor starts
+/// with a short walk across the landing, then a turn down the next flight.
+struct Tower {
+    left: i32,
+    right: i32,
+    travel: i32,
+    camera: i32,
+}
+
+struct Climber {
+    x: i32,
+    y: i32,
+    facing: i32,
+    sitting: bool,
+}
+
+impl Climber {
+    fn light_x(&self) -> i32 {
+        self.x + self.facing * if self.sitting { 6 } else { 3 }
+    }
+}
+
+impl Tower {
+    fn new(w: usize, h: usize, scroll: f64) -> Self {
+        let wall = (w as i32 / 7).clamp(2, 5);
+        let travel = (scroll * 0.42).floor() as i32;
+        // Follow the average descent. The hero moves a few pixels down the
+        // screen on each flight and back up while crossing the landing.
+        let camera = travel * TIER_HEIGHT / FLIGHT - (h as i32 / 2 + 4);
+        Self {
+            left: wall,
+            right: w as i32 - wall,
+            travel,
+            camera,
+        }
+    }
+
+    fn direction(tier: i32) -> i32 {
+        if tier.rem_euclid(2) == 0 {
+            1
+        } else {
+            -1
+        }
+    }
+
+    // Negative steps cross the landing. The last tread meets the next
+    // landing exactly, even when the view is too narrow for a full flight.
+    fn stair_x(&self, tier: i32, step: i32) -> i32 {
+        let span = (self.right - self.left - 9).clamp(0, FLIGHT);
+        let landing = LANDING.min(span / 2);
+        let offset = if step < 0 {
+            (-step).min(landing)
+        } else {
+            (step * (span - landing) + TIER_HEIGHT / 2) / TIER_HEIGHT
+        };
+        let left = (self.left + self.right - span) / 2;
+        if Self::direction(tier) > 0 {
+            left + offset
+        } else {
+            left + span - offset
+        }
+    }
+
+    fn climber(&self, behind: i32, resting: bool) -> Climber {
+        let travel = self.travel - behind;
+        let tier = travel.div_euclid(FLIGHT);
+        let step = travel.rem_euclid(FLIGHT) - LANDING;
+        // Only light a campfire on solid ground. On stairs, pause in place.
+        let sitting = resting && step <= 0;
+        let direction = Self::direction(tier);
+        Climber {
+            x: self.stair_x(tier, step),
+            y: tier * TIER_HEIGHT + step.max(0) - self.camera,
+            facing: if step < 0 && !sitting {
+                -direction
+            } else {
+                direction
+            },
+            sitting,
+        }
+    }
+}
 
 #[inline]
 fn quant(k: f64, steps: f64) -> f64 {
@@ -118,7 +199,6 @@ struct Dungeon {
     delve: f64,
     speed: f64,
     scroll: f64,
-    tower_y: f64,
     stride: f64,
     slash_t: f64,
     slash_cooldown: f64,
@@ -155,7 +235,7 @@ struct Pal {
     shaft: u32,
     banner: u32,
     banner_lo: u32,
-    books: [u32; 5],
+    books: [u32; 4],
     crystal_hi: u32,
     crystal_lo: u32,
     mush_caps: [u32; 3],
@@ -195,7 +275,6 @@ impl Dungeon {
             delve: 0.0,
             speed: 0.0,
             scroll: 0.0,
-            tower_y: 0.0,
             stride: 0.0,
             slash_t: 0.0,
             slash_cooldown: 14.0,
@@ -239,6 +318,15 @@ impl Dungeon {
         } else {
             lerp(wf * 0.38, wf * 0.34, delve)
         }
+    }
+
+    fn campfire_x(w: usize, hx: f64) -> f64 {
+        let offset = match w {
+            0..18 => 4.0,
+            18..=34 => 6.0,
+            _ => 8.0,
+        };
+        (hx + offset).min(w as f64 - 2.0)
     }
 
     fn biome_of(&self, bi: i32) -> u8 {
@@ -338,11 +426,10 @@ impl Dungeon {
             banner: t_fx(mix(banner_b, mix(banner_b, 0x12182c, 0.42), n)),
             banner_lo: t_env(mix(mix(banner_b, 0x140a0e, 0.45), 0x0e1222, n)),
             books: [
-                t_fx(mix(0xd63c38, 0x782838, n * 0.65)),
-                t_fx(mix(0x3882dc, 0x26549c, n * 0.65)),
-                t_fx(mix(0xebc038, 0x9c7c28, n * 0.65)),
-                t_fx(mix(0x38b464, 0x227858, n * 0.65)),
-                t_fx(mix(0xa658dc, 0x6a3c9e, n * 0.65)),
+                t_env(mix(0x71372b, 0x361e27, n)),
+                t_env(mix(0x473438, 0x231932, n)),
+                t_env(mix(0x93683d, 0x433335, n)),
+                t_env(mix(0x395152, 0x142536, n)),
             ],
             crystal_hi: t_fx(mix(crys_b, 0xffffff, 0.25)),
             crystal_lo: t_fx(mix(crys_b, 0x102848, 0.55)),
@@ -543,7 +630,7 @@ impl Dungeon {
                         }
                     }
                     1 => {
-                        // Grand Wizard Library: dark oak floor-to-ceiling bookshelves packed with colorful books
+                        // A single leather spine spans both pixels above its shelf.
                         let in_col = lx.rem_euclid(14) <= 1;
                         if in_col {
                             if lx.rem_euclid(14) == 0 {
@@ -556,7 +643,8 @@ impl Dungeon {
                         } else if (y - ceil_h).rem_euclid(3) == 0 {
                             pal.wood_hi
                         } else {
-                            let slot = hash(wx.floor(), y as f64, 31.0);
+                            let shelf = (y - ceil_h) / 3;
+                            let slot = hash(wx.floor(), shelf as f64, 31.0);
                             if slot < 0.14 {
                                 pal.wood_lo
                             } else {
@@ -1555,15 +1643,61 @@ impl Dungeon {
         }
     }
 
-    /// Tall spine mode: towering descending spiral castle tower / multi-floor cutaway!
+    fn draw_climber(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, hero: &Climber) {
+        let x = |dx| hero.x + dx * hero.facing;
+        let y = hero.y;
+        let light = hero.light_x();
+        if hero.sitting {
+            self.draw_campfire(p, d, pal, light, y);
+            set_solid(p, x(1), y - 1, pal.leather, true);
+            set_solid(p, x(2), y - 2, pal.skin, true);
+        } else {
+            let flicker = 0.32 + 0.05 * (d.t * 0.42).sin();
+            soft_orb(
+                p,
+                light as f64,
+                (y - 5) as f64,
+                9.0,
+                pal.torch_pool,
+                flicker,
+                true,
+            );
+            set_solid(p, x(2), y - 3, pal.skin, true);
+            set_solid(p, light, y - 3, pal.wood_hi, true);
+            set_solid(p, light, y - 4, pal.fire_out, true);
+            p.lamp(light as f64, (y - 5) as f64, pal.fire_core);
+            // Plant one boot on the tread and lift the trailing foot.
+            let lift = i32::from(self.stride.sin() > 0.0);
+            set_solid(p, x(-1), y - 1 - lift, pal.steel_lo, true);
+            set_solid(p, x(1), y - 2, pal.gold, true);
+        }
+        set_solid(p, x(0), y - 1, pal.leather, true);
+        let by = y + i32::from(hero.sitting);
+        // The hood, face and trailing cloak turn with the torch.
+        for dy in 3..=5 {
+            set_solid(p, x(-1), by - dy, pal.cloak_hi, true);
+            set_solid(p, x(0), by - dy, pal.cloak_hi, true);
+        }
+        set_solid(p, x(1), by - 5, pal.cloak_hi, true);
+        set_solid(p, x(0), by - 4, pal.cloak_lo, true);
+        set_solid(p, x(1), by - 4, pal.eye, true);
+        set_solid(p, x(1), by - 3, pal.cloak_hi, true);
+        set_solid(p, x(0), by - 3, pal.steel_hi, true);
+        set_solid(p, x(-1), by - 2, pal.cloak_lo, true);
+        set_solid(p, x(-2), by - 2, pal.cloak_hi, true);
+        set_solid(p, x(-2), by - 3, pal.cloak_lo, true);
+        if !hero.sitting {
+            set_solid(p, x(0), by - 2, pal.steel_hi, true);
+            set_solid(p, x(-3), by - 2, pal.cloak_lo, true);
+        }
+    }
+
     fn render_tall(&self, p: &mut Painter, d: &PixelDials, pal: &Pal) {
         let w = p.w as i32;
         let h = p.h as i32;
-        let tier_h = 15;
-        let wall_t = (w / 7).clamp(2, 5);
-        let in_l = wall_t;
-        let in_r = (w - wall_t).max(in_l + 4);
-        let sitting = self.delve < 0.22;
+        let tower = Tower::new(p.w, p.h, self.scroll);
+        let (in_l, in_r) = (tower.left, tower.right);
+        let hero = tower.climber(0, self.delve < 0.22);
 
         // Fill base stone tower interior
         for y in 0..h {
@@ -1572,89 +1706,48 @@ impl Dungeon {
             p.px[y as usize * p.w..(y + 1) as usize * p.w].fill(bg);
         }
 
-        // Scroll multi-floor tiers smoothly UPWARD as hero descends!
-        let f0 = ((self.tower_y - tier_h as f64) / tier_h as f64).floor() as i32;
-        let f1 = ((self.tower_y + h as f64 + tier_h as f64) / tier_h as f64).ceil() as i32;
-        let hero_y_anchor = h as f64 * 0.48;
-        let mut best_fy = (h / 2).max(6);
-        let mut best_dist = f64::MAX;
-        let mut hero_tier = 0i32;
-
-        for ti in f0..=f1 {
-            let fy = (ti as f64 * tier_h as f64 - self.tower_y).round() as i32;
-            let top_y = fy - tier_h + 2;
-            let dist_h = (fy as f64 - hero_y_anchor).abs();
-            if dist_h < best_dist && fy >= 7 && fy < h - 1 {
-                best_dist = dist_h;
-                best_fy = fy;
-                hero_tier = ti;
-            }
+        let first = tower.camera.div_euclid(TIER_HEIGHT);
+        let last = (tower.camera + h).div_euclid(TIER_HEIGHT) + 1;
+        for ti in first..=last {
+            let fy = ti * TIER_HEIGHT - tower.camera;
+            let top_y = fy - TIER_HEIGHT + 2;
             let biome = ti.rem_euclid(4);
-            let stair_left = ti.rem_euclid(2) == 0;
+            let stair_left = Tower::direction(ti) > 0;
 
-            // Tier interior backdrop (bookshelves, crystals, glowing doorways, banners)
-            if biome == 1 {
-                for y in top_y.max(0)..fy.min(h) {
-                    if (y - top_y).rem_euclid(3) == 0 {
-                        for x in in_l..in_r {
-                            set_solid(p, x, y, pal.wood_hi, false);
-                        }
-                    } else {
-                        for x in (in_l + 1)..(in_r - 1) {
-                            let s = hash(x as f64, (y + ti * 13) as f64, 31.0);
-                            if s > 0.18 {
-                                set_solid(p, x, y, pal.books[((s * 17.0) as usize) % 5], false);
-                            }
-                        }
-                    }
+            // Glowing arched doorway in center of tier
+            let dx_c = (in_l + in_r) / 2;
+            for y in (fy - 5).max(0)..fy.min(h) {
+                let hw = if y == fy - 5 { 1 } else { 2 };
+                for dx in -hw..=hw {
+                    set_solid(p, dx_c + dx, y, pal.vault_dark, false);
                 }
-            } else {
-                // Glowing arched doorway in center of tier
-                let dx_c = (in_l + in_r) / 2;
-                for y in (fy - 5).max(0)..fy.min(h) {
-                    let hw = if y == fy - 5 { 1 } else { 2 };
-                    for dx in -hw..=hw {
-                        set_solid(p, dx_c + dx, y, pal.vault_dark, false);
-                    }
-                }
-                if biome == 3 && fy > 4 && fy < h {
-                    self.draw_crystal(p, pal, in_l + 4, fy, 4, 1);
-                    self.draw_crystal(p, pal, in_r - 5, fy, 3, -1);
-                }
-                // Wall sconces flanking the doorway
-                if fy - 4 >= 0 && fy - 4 < h {
-                    p.lamp((in_l + 2) as f64, (fy - 4) as f64, pal.fire_mid);
-                    p.lamp((in_r - 3) as f64, (fy - 4) as f64, pal.fire_mid);
-                    soft_orb(
-                        p,
-                        (in_l + 2) as f64,
-                        (fy - 4) as f64,
-                        4.5,
-                        pal.torch_pool,
-                        0.25,
-                        true,
-                    );
-                    soft_orb(
-                        p,
-                        (in_r - 3) as f64,
-                        (fy - 4) as f64,
-                        4.5,
-                        pal.torch_pool,
-                        0.25,
-                        true,
-                    );
-                }
+            }
+            if biome == 3 {
+                self.draw_crystal(p, pal, in_l + 4, fy, 4, 1);
+                self.draw_crystal(p, pal, in_r - 5, fy, 3, -1);
+            }
+            for x in [in_l + 2, in_r - 3] {
+                p.lamp(x as f64, (fy - 4) as f64, pal.fire_mid);
+                soft_orb(
+                    p,
+                    x as f64,
+                    (fy - 4) as f64,
+                    4.5,
+                    pal.torch_pool,
+                    0.25,
+                    true,
+                );
             }
 
             // Night glowing giant mushrooms per tier
-            if d.night > 0.2 && fy > 4 && fy < h {
+            if d.night > 0.2 {
                 let mx = if stair_left { in_r - 5 } else { in_l + 4 };
                 self.draw_mushroom(p, pal, mx, fy, 4, 2, ti.rem_euclid(3) as usize, d.night);
             }
 
             // Hanging swaying chandelier under previous slab
             let ch_y = top_y + 2;
-            if ch_y >= 1 && ch_y < fy - 4 && ch_y < h {
+            if ch_y >= 0 && ch_y < h + 2 {
                 let cx = (in_l + in_r) / 2 + ((d.t * 0.06 + ti as f64).sin() * 0.8).round() as i32;
                 set_solid(p, cx, top_y, pal.chain, false);
                 set_solid(p, cx, top_y + 1, pal.chain, false);
@@ -1665,19 +1758,15 @@ impl Dungeon {
                 p.lamp((cx + 2) as f64, (ch_y - 1) as f64, pal.fire_mid);
             }
 
-            // Horizontal stone floor slab with stair opening
+            // Leave an opening at the head of the flight.
+            let opening = tower.stair_x(ti, 0);
             for dy in 0..2 {
                 let sy = fy + dy;
                 if sy < 0 || sy >= h {
                     continue;
                 }
                 for x in in_l..in_r {
-                    let gap = if stair_left {
-                        x < in_l + 5
-                    } else {
-                        x >= in_r - 5
-                    };
-                    if gap {
+                    if (x - opening).abs() <= 1 {
                         continue;
                     }
                     let c = if dy == 0 {
@@ -1695,26 +1784,8 @@ impl Dungeon {
                 }
             }
 
-            // Diagonal wooden staircase leading down to next tier!
-            let steps = tier_h - 1;
-            for si in 0..steps {
-                let sy = fy + si;
-                if sy < 0 || sy >= h {
-                    continue;
-                }
-                let f = si as f64 / steps as f64;
-                let sx = if stair_left {
-                    lerp((in_l + 2) as f64, (in_r - 6) as f64, f * 0.65)
-                } else {
-                    lerp((in_r - 3) as f64, (in_l + 5) as f64, f * 0.65)
-                }
-                .round() as i32;
-                set_solid(p, sx, sy, pal.wood_hi, true);
-                set_solid(p, sx + 1, sy, pal.wood_lo, true);
-            }
-
             // Treasure chest on alternating tiers
-            if biome == 2 && fy >= 4 && fy < h {
+            if biome == 2 {
                 let cx = if stair_left { in_r - 8 } else { in_l + 6 };
                 for dx in 0..3 {
                     set_solid(p, cx + dx, fy - 1, pal.wood_hi, true);
@@ -1726,16 +1797,34 @@ impl Dungeon {
                         true,
                     );
                 }
-                if ti < hero_tier {
+                if ti < tower.travel / FLIGHT {
                     p.lamp((cx + 1) as f64, (fy - 2) as f64, pal.gold);
+                }
+            }
+        }
+
+        // Draw the entire flight in front of the *next* room's decorations.
+        let edge = mix(pal.wood_hi, pal.fire_mid, 0.35 - 0.15 * d.night);
+        for ti in first..last {
+            let dir = Tower::direction(ti);
+            for step in 0..TIER_HEIGHT {
+                let y = ti * TIER_HEIGHT + step - tower.camera;
+                let x = tower.stair_x(ti, step);
+                set_solid(p, x - dir, y, pal.wood_lo, false);
+                set_solid(p, x, y, pal.wood_hi, false);
+                if step % 2 == 0 {
+                    set_solid(p, x + dir, y, edge, false);
+                    set_solid(p, x + 2 * dir, y, edge, false);
+                } else {
+                    set_solid(p, x + dir, y, pal.wood_hi, false);
                 }
             }
         }
 
         // Thick outer weathered stone tower walls + arrow-slit windows
         for y in 0..h {
-            let wy = y + self.tower_y.round() as i32;
-            let slit = (4..=7).contains(&wy.rem_euclid(tier_h));
+            let wy = y + tower.camera;
+            let slit = (4..=7).contains(&wy.rem_euclid(TIER_HEIGHT));
             for x in 0..in_l {
                 let c = if slit && x == in_l / 2 {
                     pal.slit_sky
@@ -1758,32 +1847,16 @@ impl Dungeon {
             }
         }
 
-        // Hero & campfire/party on the active central tier!
-        let mid_x = (in_l + in_r) / 2;
-        if sitting {
-            let hx = (mid_x - 3).max(in_l + 2);
-            let fx = (mid_x + 3).min(in_r - 3);
-            self.draw_campfire(p, d, pal, fx, best_fy);
-            self.draw_hero(p, d, pal, hx, best_fy, true);
-            self.draw_party(p, d, pal, hx as f64, fx as f64, best_fy, true);
-        } else {
-            let sweep = (self.tower_y * 0.14).sin() * ((in_r - in_l) as f64 * 0.24).min(7.0);
-            let hx = (mid_x as f64 + sweep).round() as i32;
-            self.draw_hero(p, d, pal, hx, best_fy, false);
-            // Party follows on tier right above hero!
-            let up_fy = best_fy - tier_h;
-            if up_fy >= 5 && up_fy < h {
-                for m in &self.crew.mates {
-                    if m.here <= 0.15 {
-                        continue;
-                    }
-                    let mx = (in_l + 5 + (m.slot as i32) * 5).min(in_r - 4);
-                    self.draw_companion(p, d, pal, m, mx, up_fy, false);
+        for mate in &self.crew.mates {
+            if mate.here > 0.15 {
+                let pos = tower.climber(7 + mate.slot as i32 * 6, false);
+                if pos.y >= 5 {
+                    self.draw_companion(p, d, pal, mate, pos.x, pos.y, hero.sitting);
                 }
             }
         }
-
-        self.draw_smoke_mist(p, d, pal, best_fy);
+        self.draw_climber(p, d, pal, &hero);
+        self.draw_smoke_mist(p, d, pal, hero.y);
         self.draw_sparks(p, pal);
     }
 
@@ -1800,15 +1873,7 @@ impl Dungeon {
         let sitting = self.delve < 0.22;
         let hx = Self::hero_x(p.w, self.delve);
         let hxi = hx.round() as i32;
-        let fxi = (hxi
-            + if p.w < 18 {
-                4
-            } else if p.w <= 34 {
-                6
-            } else {
-                8
-            })
-        .min(p.w as i32 - 2);
+        let fxi = Self::campfire_x(p.w, hx).round() as i32;
 
         self.draw_corridor_bg(p, d, &pal, fy, hx);
         self.draw_chests(p, &pal, fy, hx);
@@ -1865,38 +1930,37 @@ impl Scene for Dungeon {
 
         self.crew.update(&self.ps.dials.agents, d.boost);
 
-        if self.delve > 0.15 && !rest {
+        let walk_threshold = if d.tall { 0.22 } else { 0.15 };
+        if !rest && self.delve > walk_threshold {
             self.scroll += self.speed;
-            self.tower_y += self.speed * 0.42;
             self.stride += 0.24 + work * 0.34;
         }
 
         let wf = self.w as f64;
         let dh = (self.h * 2) as f64;
-        let fy = if d.tall {
-            (self.h / 2).max(6) as f64
+        let (hx, fy, sitting, light_x) = if d.tall {
+            let hero = Tower::new(self.w, self.h, self.scroll).climber(0, self.delve < 0.22);
+            (
+                hero.x as f64,
+                hero.y as f64,
+                hero.sitting,
+                hero.light_x() as f64,
+            )
         } else {
-            Self::floor_row(self.h) as f64
+            let hx = Self::hero_x(self.w, self.delve);
+            let sitting = self.delve < 0.22;
+            let light = if sitting {
+                Self::campfire_x(self.w, hx)
+            } else {
+                hx + 3.0
+            };
+            (hx, Self::floor_row(self.h) as f64, sitting, light)
         };
-        let hx = Self::hero_x(self.w, self.delve);
-        let sitting = self.delve < 0.22;
 
         // Campfire rising warm embers at idle
         if sitting && self.sparks.len() < 48 && self.rng.f() < 0.24 {
-            let fx = if d.tall {
-                wf * 0.5 + 3.0
-            } else {
-                (hx + if self.w < 18 {
-                    4.0
-                } else if self.w <= 34 {
-                    6.0
-                } else {
-                    8.0
-                })
-                .min(wf - 2.0)
-            };
             self.sparks.push(DSpark {
-                x: fx + (self.rng.f() - 0.5) * 2.6,
+                x: light_x + (self.rng.f() - 0.5) * 2.6,
                 y: (fy - 2.2) * 2.0,
                 vx: (self.rng.f() - 0.5) * 0.12,
                 vy: -(0.14 + self.rng.f() * 0.18),
@@ -1910,9 +1974,9 @@ impl Scene for Dungeon {
         // Torch trailing sparks while delving
         if !sitting && !rest && self.sparks.len() < 76 && self.rng.f() < 0.16 + work * 0.22 {
             self.sparks.push(DSpark {
-                x: hx + 3.0 + (self.rng.f() - 0.5) * 0.8,
+                x: light_x + (self.rng.f() - 0.5) * 0.8,
                 y: (fy - 4.8).max(0.5) * 2.0,
-                vx: -self.speed * 0.38 + (self.rng.f() - 0.5) * 0.1,
+                vx: if d.tall { 0.0 } else { -self.speed * 0.38 } + (self.rng.f() - 0.5) * 0.1,
                 vy: -(0.08 + self.rng.f() * 0.14),
                 life: 12.0 + self.rng.f() * 10.0,
                 max_life: 22.0,
@@ -1923,15 +1987,16 @@ impl Scene for Dungeon {
 
         // Sunlit dust motes / library rune sparkles
         if d.night < 0.45 && self.sparks.len() < 76 && self.rng.f() < 0.08 {
-            let biome = self.biome_of(((self.scroll + wf * 0.5) / BIOME_LEN).floor() as i32);
+            let library = !d.tall
+                && self.biome_of(((self.scroll + wf * 0.5) / BIOME_LEN).floor() as i32) == 1;
             self.sparks.push(DSpark {
                 x: self.rng.f() * wf,
                 y: (1.0 + self.rng.f() * (fy - 2.0).max(1.0)) * 2.0,
                 vx: -self.speed * 0.25 + (self.rng.f() - 0.5) * 0.06,
-                vy: if biome == 1 { -0.06 } else { 0.03 },
+                vy: if library { -0.06 } else { 0.03 },
                 life: 20.0 + self.rng.f() * 18.0,
                 max_life: 38.0,
-                kind: if biome == 1 {
+                kind: if library {
                     SparkKind::Magic
                 } else {
                     SparkKind::Dust
@@ -1991,10 +2056,10 @@ impl Scene for Dungeon {
             }
         }
 
-        // Periodic heroic slashes in tall mode or high intensity
+        // Periodic heroic slashes in busy corridors
         if self.slash_t > 0.0 {
             self.slash_t = (self.slash_t - 0.12).max(0.0);
-        } else if !sitting && !rest && work > 0.45 {
+        } else if !d.tall && !sitting && !rest && work > 0.45 {
             self.slash_cooldown -= 1.0;
             if self.slash_cooldown <= 0.0 {
                 self.slash_t = 1.0;
@@ -2077,5 +2142,83 @@ impl Scene for Dungeon {
         let mut p = self.ps.begin_paint();
         self.render(&mut p, &d);
         self.ps.finish_grid(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tower_walks_every_step_without_jumping_between_floors() {
+        for (cols, rows) in [(15, 9), (17, 11), (23, 12), (22, 60)] {
+            let mut scene = Dungeon::new(737.0);
+            scene.ensure(cols, rows);
+            scene.dials().strength = 10.0;
+            let mut previous = None;
+            let mut depth = 0;
+            for _ in 0..180 {
+                scene.step();
+                scene.grid();
+                let tower = Tower::new(scene.w, scene.h, scene.scroll);
+                let hero = tower.climber(0, false);
+                let world_y = hero.y + tower.camera;
+                assert!((depth..=depth + 1).contains(&world_y));
+                depth = world_y;
+                if let Some((x, y)) = previous {
+                    assert!(hero.x.abs_diff(x) <= 1 && hero.y.abs_diff(y) <= 1);
+                }
+                previous = Some((hero.x, hero.y));
+
+                // Check the painted boot and its support, including the turn
+                // through each opening and the flight past the old bookcase.
+                let pal = scene.palette(&scene.ps.frame_dials());
+                let p = &scene.ps.painter;
+                let foot = hero.y as usize * p.w + hero.x as usize;
+                assert_eq!(p.px[foot - p.w], pal.leather);
+                assert_eq!(
+                    p.get(hero.light_x() as f64, (hero.y - 5) as f64),
+                    pal.fire_core
+                );
+                assert!(!p.px.iter().any(|color| pal.books.contains(color)));
+                if world_y % TIER_HEIGHT != 0 {
+                    assert_eq!(p.px[foot], pal.wood_hi);
+                } else {
+                    let edge = mix(pal.wood_hi, pal.fire_mid, 0.35);
+                    assert!([pal.floor_hi, pal.vault_dark, pal.wood_hi, edge].contains(&p.px[foot]));
+                }
+            }
+            assert!(depth >= 5 * TIER_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn waiting_on_a_stair_keeps_the_party_in_place_until_work_resumes() {
+        let mut scene = Dungeon::new(42.0);
+        scene.ensure(17, 11);
+        scene.dials().coverage_boost = 60.0;
+        scene.dials().strength = 1.0;
+        scene.step();
+        let tower = |s: &Dungeon| Tower::new(s.w, s.h, s.scroll);
+        assert!(tower(&scene).climber(0, true).sitting);
+        scene.dials().strength = 10.0;
+        for _ in 0..40 {
+            scene.step();
+            scene.grid();
+        }
+        let stopped = tower(&scene);
+        assert!(!stopped.climber(0, true).sitting);
+        scene.dials().waiting = true;
+        for _ in 0..80 {
+            scene.step();
+            scene.grid();
+            assert_eq!(tower(&scene).travel, stopped.travel);
+        }
+        scene.dials().waiting = false;
+        for _ in 0..40 {
+            scene.step();
+            scene.grid();
+        }
+        assert!(tower(&scene).travel > stopped.travel);
     }
 }
