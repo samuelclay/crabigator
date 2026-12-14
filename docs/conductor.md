@@ -12,10 +12,10 @@ The Worker, desktop wrapper, and native clients must all use a version with Cond
 
 ## Start the desktop host
 
-Build the desktop with `cargo build`, then run:
+From the repository root, build and start the desktop host with one command.
 
 ```sh
-./target/debug/crabigator conductor
+make conductor
 ```
 
 The first implementation uses your installed, signed-in **Claude Code** CLI as the coordinator. It runs a full local model/tool loop, with tools limited to the account's session directory, dispatch, progress, and replies. Existing project sessions may use **Claude Code or Codex**. Restart their wrappers with this build so they advertise support for Conductor input. Other assistant platforms are rejected explicitly.

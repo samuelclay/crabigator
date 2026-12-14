@@ -1,4 +1,4 @@
-.PHONY: announce-release run mac compile build check test test-update clean resume continue lint update release codex codex-yolo claude claude-yolo opencode antigravity grok grok-yolo pr prs reinstall-hooks deploy typecheck cf-usage dev reset-usage sync-usage e2e-codex-tmux portability-check flow-reference
+.PHONY: announce-release run mac compile build check test test-update clean resume continue lint update release codex codex-yolo claude claude-yolo opencode antigravity grok grok-yolo pr prs conductor reinstall-hooks deploy typecheck cf-usage dev reset-usage sync-usage e2e-codex-tmux portability-check flow-reference
 
 PROVIDER_FILE := .crabigator-provider
 DEFAULT_PROVIDER := claude
@@ -74,6 +74,9 @@ prs:
 	RUST_BACKTRACE=1 cargo run --release -- prs
 
 pr: prs
+
+conductor:
+	RUST_BACKTRACE=1 cargo run -- conductor
 
 compile: build
 
