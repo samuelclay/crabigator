@@ -34,7 +34,7 @@ Prefer working in `~/projects/crabigator` so the user can test changes immediate
 
 ## Build and Verification
 
-- **Leave a fresh build behind**: `make run` (and provider targets) run the debug binary, so finish Rust CLI edits (`src/`, `Cargo.toml`, `stats_hook.py`) with `make build`. `make prs` runs the release binary, so also run `make release` after changing the PR board.
+- **Leave a fresh build behind.** Whenever you change code anywhere in this repository, run `make compile` after your last edit and before summarizing the turn. It builds the debug binary used by `make run` and the provider targets without launching Crabigator. After changing the PR board, also run `make release` because `make prs` uses the release binary.
 - **Browser auto-login**: authenticate headless browsers via `crabigator pair` → `https://drinkcrabigator.com/dashboard?setup=CODE` (single-session view: `?session=SESSION_ID`).
 - **tmux E2E default**: when asked to "run end-to-end test with tmux", default to Codex (`make e2e-codex-tmux` or `crabigator codex` in tmux) and validate via local files in `/tmp/crabigator-*/` without opening a browser.
 - **Cloudflare config**: the official `drinkcrabigator.com` deployment is `workers/crabigator-api/wrangler.production.jsonc` under a non-default wrangler profile (see `.claude/commands/deploy.md`; do not write that profile name in tracked repo files, enforced by `make portability-check`). Keep self-hosted config in the ignored `workers/crabigator-api/wrangler.jsonc`.
