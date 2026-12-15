@@ -1137,7 +1137,11 @@ impl Breakout {
                 PowerKind::Laser => pal.pill_laser,
                 PowerKind::Fireball => pal.pill_fire,
             };
-            let blink = 0.5 + 0.5 * (d.t * 0.55 + pill.phase).sin();
+            let blink = if at_rest {
+                0.5
+            } else {
+                0.5 + 0.5 * (d.t * 0.55 + pill.phase).sin()
+            };
             let hi = mix(base, 0xffffff, 0.45 + blink * 0.45);
             if n > 0.25 {
                 add_px(p, px0 as f64 + 0.5, py as f64, base, 0.35 + blink * 0.2);
@@ -1422,8 +1426,11 @@ impl Scene for Breakout {
         self.k_smoke = ease_tint(self.k_smoke, d.tint == Tint::Smoke);
         self.k_blue = ease_tint(self.k_blue, d.tint == Tint::Blue);
 
-        self.sheen_t += if at_rest { 0.036 } else { 0.08 + work * 0.12 };
-        self.grid_scroll += if at_rest { 0.008 } else { 0.022 + work * 0.048 };
+        // Idle and waiting hold the backdrop, brick sheen and night grid still.
+        if !at_rest {
+            self.sheen_t += 0.08 + work * 0.12;
+            self.grid_scroll += 0.022 + work * 0.048;
+        }
         self.paddle_flash = (self.paddle_flash - 0.11).max(0.0);
         self.paddle_recoil = approach(self.paddle_recoil, 0.0, 0.24);
         self.deflector_flash = (self.deflector_flash - 0.12).max(0.0);
@@ -1767,5 +1774,63 @@ impl Scene for Breakout {
         let mut p = self.ps.begin_paint();
         self.render(&mut p, &d);
         self.ps.finish_grid(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_settles_to_a_still_frame_and_waiting_only_pulses_its_tone() {
+        for (columns, rows) in [(15, 4), (24, 8), (40, 12), (120, 5), (22, 50)] {
+            for night in [false, true] {
+                let size = format!("{columns}x{rows}, night={night}");
+                let mut s = Breakout::new(11.0);
+                s.ensure(columns, rows);
+                s.dials().night = night;
+                s.dials().strength = 1.0;
+                s.step();
+                let fresh = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, fresh, "{size}: fresh idle moved");
+                }
+
+                // A busy game parks its paddle and drops its debris, then stops.
+                s.dials().strength = 10.0;
+                for _ in 0..200 {
+                    s.step();
+                }
+                assert_ne!(s.grid().words, fresh, "{size}: busy game should play");
+                s.dials().strength = 1.0;
+                for _ in 0..60 {
+                    s.step();
+                }
+                let parked = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, parked, "{size}: settled idle moved");
+                }
+
+                // Waiting pauses mid-game: the tone pulses, the clocks hold.
+                s.dials().strength = 10.0;
+                for _ in 0..200 {
+                    s.step();
+                }
+                s.dials().waiting = true;
+                s.dials().strength = 2.0;
+                let clocks = (s.sheen_t, s.grid_scroll);
+                for _ in 0..60 {
+                    s.step();
+                }
+                assert_eq!((s.sheen_t, s.grid_scroll), clocks, "{size}: waiting moved");
+
+                s.dials().waiting = false;
+                s.dials().strength = 8.0;
+                s.step();
+                assert!(s.sheen_t > clocks.0, "{size}: work should resume");
+            }
+        }
     }
 }
