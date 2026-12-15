@@ -242,3 +242,38 @@ it('hides old empty recaps in live events, history, and restored snapshots', asy
         expect((await snapshot()).recap_history).toEqual([useful]);
     } finally { viewer.close(); desktop.close(); }
 });
+
+it('keeps an idle flow scene idle after hibernation', async () => {
+    const stub = env.SESSION.get(env.SESSION.idFromName('flow-rest'));
+    const response = await stub.fetch('https://internal/connect', { headers: { Upgrade: 'websocket' } });
+    const desktop = response.webSocket!;
+    desktop.accept();
+    const level = async () => (await (await stub.fetch('https://internal/state')).json<{ flow: { level: number } | null }>()).flow?.level;
+    const flow = (value: number) => desktop.send(JSON.stringify({
+        type: 'flow', scene: 'breakout', seed: 7, level: value, waiting: false, night: false, tint: 'normal', boost: 0,
+    }));
+    try {
+        for (const value of [1, 6, 2, 1]) {
+            flow(value);
+            await expect.poll(level).toBe(value);
+        }
+        await evictDurableObject(stub);
+        expect(await level()).toBe(1);
+        flow(5);
+        await expect.poll(level).toBe(5);
+        await evictDurableObject(stub);
+        expect(await level()).toBe(5);
+
+        // A session stored by an older version settles if it is idle, not if it is working.
+        for (const [state, expected] of [['complete', 1], ['thinking', 5]] as const) {
+            await runInDurableObject(stub, async (_instance, ctx) => {
+                const stored = await ctx.storage.get<Record<string, unknown>>('persistentState');
+                await ctx.storage.put('persistentState', {
+                    ...stored, state, flowRestStored: undefined, lastFlow: { ...(stored!.lastFlow as object), level: 5 },
+                });
+            });
+            await evictDurableObject(stub);
+            expect(await level()).toBe(expected);
+        }
+    } finally { desktop.close(); }
+});

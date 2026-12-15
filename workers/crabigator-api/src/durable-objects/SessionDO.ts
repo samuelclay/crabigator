@@ -75,8 +75,10 @@ function expandKeySequenceSteps(steps: KeyStep[]): KeyStep[] {
  * (state transitions, prompt changes, title changes)
  */
 interface PersistentState {
-    /** The session's flow scene for late viewers; stored only when more than its level changes. */
+    /** The session's flow scene for late viewers; stored when its look changes or it goes to or from idle. */
     lastFlow?: FlowEvent | null;
+    /** lastFlow was stored with its move to idle (older versions kept a stale busy level). */
+    flowRestStored?: boolean;
     conductorCommand?: string;
     sessionId: string;
     state: SessionState;
@@ -337,6 +339,15 @@ export class SessionDO implements DurableObject {
                 this.recordQuestionPage(at);
                 await this.persistQuestionTime();
                 await state.storage.put('persistentState', this.persistentState);
+            }
+            // Sessions stored before the move to idle was kept: settle the idle ones once.
+            if (!this.persistentState.flowRestStored) {
+                this.persistentState.flowRestStored = true;
+                const flow = this.persistentState.lastFlow;
+                if (flow && flow.level > 1 && !['thinking', 'permission', 'question'].includes(this.persistentState.state)) {
+                    this.persistentState.lastFlow = { ...flow, level: 1 };
+                    await state.storage.put('persistentState', this.persistentState);
+                }
             }
             if (this.persistentState.lastRecap) {
                 this.persistentState.lastRecap = cleanRecap(this.persistentState.lastRecap);
@@ -1184,11 +1195,13 @@ export class SessionDO implements DurableObject {
                 this.ephemeralState.lastChanges = event as ChangesEvent;
                 break;
             case 'flow': {
-                // The level moves often; store only a new scene or look.
+                // The level moves often; store only a new scene or look, or a move
+                // to or from idle (level 1), so an idle scene stays still after hibernation.
                 const flow = event as FlowEvent;
                 const previous = this.persistentState.lastFlow;
                 this.persistentState.lastFlow = flow;
-                if (!previous || JSON.stringify({ ...previous, level: 0 }) !== JSON.stringify({ ...flow, level: 0 })) {
+                if (!previous || (previous.level <= 1) !== (flow.level <= 1)
+                    || JSON.stringify({ ...previous, level: 0 }) !== JSON.stringify({ ...flow, level: 0 })) {
                     persistentChanged = true;
                 }
                 break;
