@@ -584,6 +584,7 @@ impl Grid {
         let in_scroll_region = self.in_scroll_region();
         self.pos.row = self.pos.row.saturating_add(count);
         self.row_clamp_bottom(in_scroll_region);
+        self.col_clamp();
     }
 
     pub fn row_inc_scroll(&mut self, count: u16) -> u16 {
@@ -602,6 +603,7 @@ impl Grid {
         let in_scroll_region = self.in_scroll_region();
         self.pos.row = self.pos.row.saturating_sub(count);
         self.row_clamp_top(in_scroll_region);
+        self.col_clamp();
     }
 
     pub fn row_dec_scroll(&mut self, count: u16) {
@@ -633,9 +635,26 @@ impl Grid {
     }
 
     pub fn col_tab(&mut self) {
-        self.pos.col -= self.pos.col % 8;
-        self.pos.col += 8;
+        self.col_tab_n(1);
+    }
+
+    pub fn col_tab_n(&mut self, count: u16) {
+        if count == 0 {
+            return;
+        }
         self.col_clamp();
+        self.pos.col -= self.pos.col % 8;
+        self.pos.col = self.pos.col.saturating_add(count.saturating_mul(8));
+        self.col_clamp();
+    }
+
+    pub fn col_backtab(&mut self, count: u16) {
+        self.col_clamp();
+        if self.pos.col == 0 || count == 0 {
+            return;
+        }
+        let prev_stop = (self.pos.col - 1) / 8;
+        self.pos.col = prev_stop.saturating_sub(count - 1) * 8;
     }
 
     pub fn col_set(&mut self, i: u16) {

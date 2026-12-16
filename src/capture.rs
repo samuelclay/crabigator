@@ -661,4 +661,69 @@ mod tests {
         assert_eq!(capture.get_full_scrollback().unwrap(), "");
         capture.cleanup();
     }
+
+    #[test]
+    fn vt100_tracks_antigravity_cbt_and_extended_cursor_sequences() {
+        // Exact Antigravity URL-patch pattern: write near right margin, drop down
+        // with bare LFs, retreat with CSI n Z (CBT), write text, then jump back
+        // up with relative CUU. Without CBT, writing at the right margin wraps an
+        // extra row and shifts every subsequent relative frame downward.
+        let mut p = vt100::Parser::new(10, 40, 0);
+        p.process(
+            b"\x1b[H\x1b[2J\
+              \x1b[1;1Hheader: 123456789012345678901234567890\
+              \r\n  link: \x1b[4m\x1b]8;id=a1;https://example.com/a\x07https://example.com/a\x1b[m\x1b]8;;\x07\
+              \r\n  body row\
+              \r\n> ",
+        );
+        // Move up to near the right edge of row 0, drop 2 rows (still col 38),
+        // retreat 3 tab stops (38 -> 32 -> 24 -> 16) with CSI 3 Z, write 6 chars
+        // (col 16..22, must NOT wrap!), drop to prompt row, move left to col 2.
+        p.process(
+            b"\x1b[?25l\x1b[3A\x1b[36C\n\n\x1b[3Zpatch!\r\n\x1b[2C\x1b[?25h",
+        );
+        assert_eq!(p.screen().cursor_position(), (3, 2));
+        assert_eq!(
+            p.screen().contents().lines().nth(2).unwrap().trim_end(),
+            "  body row      patch!"
+        );
+
+        // CBT from pending wrap on a width where last_col is a tab stop (cols=17, last_col=16):
+        // must clamp 17->16 first, then retreat to 8 (matching tmux).
+        let mut pw = vt100::Parser::new(4, 17, 0);
+        pw.process(b"0123456789abcdefg\x1b[Z");
+        assert_eq!(pw.screen().cursor_position(), (0, 8));
+
+        // CHT (CSI I), HPA (CSI `), HPR (CSI a), VPR (CSI e), HVP (CSI f),
+        // SCOSC/SCORC (CSI s/u), IND (ESC D), NEL (ESC E), REP (CSI b), DECST8C (CSI ? 5 W).
+        let mut ext = vt100::Parser::new(6, 30, 0);
+        ext.process(b"\x1b[?5W\x1b[2;3fA\x1b[2b\x1b[31m\x1b[3b");
+        assert_eq!(ext.screen().cursor_position(), (1, 5));
+        assert_eq!(ext.screen().contents().lines().nth(1).unwrap().trim_end(), "  AAA");
+
+        // CHT advances tab stops; CBT retreats them.
+        ext.process(b"\x1b[1;1H\x1b[2IX\x1b[ZY");
+        assert_eq!(ext.screen().cursor_position(), (0, 17));
+        assert_eq!(
+            ext.screen().contents().lines().next().unwrap().trim_end(),
+            "                Y"
+        );
+
+        // HPA, HPR, VPR, SCOSC/SCORC (params-only; DECSLRM CSI 2;10 s must not overwrite
+        // saved cursor), IND, NEL.
+        ext.process(b"\x1b[1;1H\x1b[5`P\x1b[2aQ\x1b[1eR\x1b[s\x1b[4;1H\x1b[2;10s\x1b[uS\x1bDT\x1bEU");
+        assert_eq!(ext.screen().cursor_position(), (3, 1));
+        assert_eq!(ext.screen().cell(0, 4).unwrap().contents(), "P");
+        assert_eq!(ext.screen().cell(0, 7).unwrap().contents(), "Q");
+        assert_eq!(ext.screen().cell(1, 8).unwrap().contents(), "R");
+        assert_eq!(ext.screen().cell(1, 9).unwrap().contents(), "S");
+        assert_eq!(ext.screen().cell(2, 10).unwrap().contents(), "T");
+        assert_eq!(ext.screen().cell(3, 0).unwrap().contents(), "U");
+
+        // CUU/CUD from pending wrap clear pending wrap instead of wrapping next char.
+        let mut cud = vt100::Parser::new(4, 10, 0);
+        cud.process(b"0123456789\x1b[BX");
+        assert_eq!(cud.screen().cell(1, 9).unwrap().contents(), "X");
+        assert_eq!(cud.screen().cell(2, 0).unwrap().contents(), "");
+    }
 }

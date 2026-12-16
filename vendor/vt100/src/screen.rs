@@ -60,6 +60,7 @@ pub struct Screen {
     saved_attrs: crate::attrs::Attrs,
 
     history_cleared: bool,
+    last_char: Option<char>,
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
@@ -77,6 +78,7 @@ impl Screen {
             saved_attrs: crate::attrs::Attrs::default(),
 
             history_cleared: false,
+            last_char: None,
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
@@ -713,6 +715,7 @@ impl Screen {
         let pos = self.grid().pos();
 
         if width == 0 {
+            self.last_char = None;
             if pos.col > 0 {
                 let mut prev_cell = self
                     .grid_mut()
@@ -905,7 +908,12 @@ impl Screen {
                 next_cell.set_wide_continuation(true);
                 self.grid_mut().col_inc(1);
             }
+            self.last_char = Some(c);
         }
+    }
+
+    pub(crate) fn clear_last_char(&mut self) {
+        self.last_char = None;
     }
 
     // control codes
@@ -935,6 +943,12 @@ impl Screen {
     }
 
     // escape codes
+
+    // ESC E
+    pub(crate) fn nel(&mut self) {
+        self.cr();
+        self.lf();
+    }
 
     // ESC 7
     pub(crate) fn decsc(&mut self) {
@@ -1017,6 +1031,25 @@ impl Screen {
             row: row - 1,
             col: col - 1,
         });
+    }
+
+    // CSI I
+    pub(crate) fn cht(&mut self, count: u16) {
+        self.grid_mut().col_tab_n(count);
+    }
+
+    // CSI Z
+    pub(crate) fn cbt(&mut self, count: u16) {
+        self.grid_mut().col_backtab(count);
+    }
+
+    // CSI b
+    pub(crate) fn rep(&mut self, count: u16) {
+        if let Some(c) = self.last_char {
+            for _ in 0..count {
+                self.text(c);
+            }
+        }
     }
 
     // CSI J

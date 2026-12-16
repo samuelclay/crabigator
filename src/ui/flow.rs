@@ -100,6 +100,8 @@ pub(crate) fn write_flow_cells_diff(
 
             if !*sync_started {
                 buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+                buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+                buf.extend_from_slice(escape::RESET.as_bytes());
                 *sync_started = true;
             }
 
@@ -299,7 +301,13 @@ pub fn draw_flow_column(
     child_attrs: &[u8],
 ) -> Result<()> {
     let mut buf = Vec::with_capacity(usize::from(rect.rows) * usize::from(rect.width) * 10 + 64);
-    write!(buf, "{}", escape::SYNC_BEGIN)?;
+    write!(
+        buf,
+        "{}{}{}",
+        escape::SYNC_BEGIN,
+        escape::HYPERLINK_END,
+        escape::RESET
+    )?;
     for row in 1..=rect.rows {
         write!(
             buf,
@@ -362,6 +370,8 @@ pub(crate) fn draw_flow_column_diff(
                 }
                 if !any_changed {
                     buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+                    buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+                    buf.extend_from_slice(escape::RESET.as_bytes());
                     any_changed = true;
                 }
                 write!(buf, "\x1b[{};{}H", base_row + idx as u16 + 1, col)?;
@@ -378,6 +388,8 @@ pub(crate) fn draw_flow_column_diff(
         }
         if !any_changed {
             buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+            buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+            buf.extend_from_slice(escape::RESET.as_bytes());
             any_changed = true;
         }
         write!(buf, "\x1b[{};{}H", base_row + idx as u16 + 1, col)?;

@@ -1267,6 +1267,8 @@ impl StatusBarRenderer {
 
         if full_clear {
             self.buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+            self.buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+            self.buf.extend_from_slice(escape::RESET.as_bytes());
             write!(
                 self.buf,
                 "\x1b[{};1H{}",
@@ -1352,6 +1354,8 @@ impl StatusBarRenderer {
         let begin_sync = |buf: &mut Vec<u8>, started: &mut bool| {
             if !*started {
                 buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+                buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+                buf.extend_from_slice(escape::RESET.as_bytes());
                 *started = true;
             }
         };
@@ -1683,6 +1687,8 @@ impl StatusBarRenderer {
 
         if full_clear {
             self.buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+            self.buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+            self.buf.extend_from_slice(escape::RESET.as_bytes());
             write!(
                 self.buf,
                 "\x1b[{};1H{}",
@@ -1799,6 +1805,8 @@ impl StatusBarRenderer {
         let begin_sync = |buf: &mut Vec<u8>, started: &mut bool| {
             if !*started {
                 buf.extend_from_slice(escape::SYNC_BEGIN.as_bytes());
+                buf.extend_from_slice(escape::HYPERLINK_END.as_bytes());
+                buf.extend_from_slice(escape::RESET.as_bytes());
                 *started = true;
             }
         };
@@ -3112,6 +3120,149 @@ mod tests {
                     host.screen().cell(r, c),
                     full_vt.screen().cell(r, c),
                     "status bar cell ({r}, {c}) diverged after child ED 0/2"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interleaved_draws_preserve_cbt_cursor_and_isolate_child_hyperlinks() {
+        let cols: u16 = 120;
+        let rows: u16 = 24;
+        let pty_rows: u16 = 14;
+        let status_rows: u16 = rows - pty_rows;
+        let layout = Layout {
+            pty_rows,
+            total_cols: cols,
+            status_rows,
+            handoff_rows: 0,
+        };
+
+        let mut child = vt100::Parser::new(pty_rows, cols, 0);
+        let mut host = vt100::Parser::new(rows, cols, 0);
+        let mut clean = vt100::Parser::new(pty_rows, cols, 0);
+        host.process(escape::scroll_region(1, pty_rows).as_bytes());
+        host.process(escape::CURSOR_HOME.as_bytes());
+
+        let stats = SessionStats::default();
+        let git = GitState::default();
+        let diff = DiffSummary::default();
+        let pairing = PairingState::default();
+        let update = UpdateState::default();
+        let recap = RecapState::default();
+        let cooldowns = Cooldowns::default();
+        let mark = SessionMark::from_seed("cbt-host-test");
+        let cwd = Path::new("/tmp/project");
+        let now_ms = 1_700_000_000_000u64;
+
+        let prefs = crate::config::FlowPreferences::default();
+        let rect = flow_column_rect(&layout).unwrap();
+        let mut flow_col = crate::flow::FlowColumn::new("cbt-host-test", mark, None, &prefs);
+        flow_col.set_geometry(Some(rect));
+        flow_col.sync_state(crate::platforms::SessionState::Thinking);
+        flow_col.tick();
+        flow_col.set_drawn(Some(rect));
+
+        let mut renderer = StatusBarRenderer::new();
+        let mut init_out = Vec::new();
+        renderer
+            .draw(
+                &mut init_out,
+                &layout,
+                &stats,
+                &git,
+                0,
+                &diff,
+                0,
+                Some("Agy CBT test"),
+                &[],
+                IdeKind::VsCode,
+                cwd,
+                None,
+                &pairing,
+                &update,
+                &recap,
+                false,
+                &[],
+                "",
+                Some((0, 0)),
+                b"",
+                &cooldowns,
+                now_ms,
+                mark,
+                false,
+                flow_col.view(),
+                flow_col.frame_cells(),
+                flow_col.frame_exact_width() == Some(rect.width),
+            )
+            .unwrap();
+        host.process(&init_out);
+
+        // Stream chunks modeled directly on Antigravity CLI: an active OSC 8
+        // hyperlink split across a chunk boundary, followed by CSI n Z (CBT)
+        // and relative CUU patches.
+        let chunks: &[&[u8]] = &[
+            b"\x1b[?25l\x1b[1;1H  Sagar asked (\x1b[4;44m\x1b]8;id=jk1;https://example.com/a\x07https://example.",
+            b"com/a\x1b[m\x1b]8;;\x07)\r\n  PR row: placeholder\r\n> \x1b[?25h",
+            b"\x1b[?25l\x1b[2A\x1b[13C\x1b[4m\x1b]8;id=jk2;https://example.com/a\x07https://example.com/a\x1b[m\x1b]8;;\x07\n\x1b[3Zupdated\r\n\x1b[2C\x1b[?25h",
+        ];
+
+        for (i, chunk) in chunks.iter().enumerate() {
+            child.process(chunk);
+            host.process(chunk);
+            clean.process(chunk);
+
+            // Paint a Flow tick right after every chunk (including mid-hyperlink
+            // on chunk 0 and after CBT on chunk 2).
+            flow_col.tick();
+            if let Some(cells) = flow_col.frame_cells() {
+                let mut flow_out = Vec::new();
+                renderer
+                    .draw_flow_cells_only(
+                        &mut flow_out,
+                        rect,
+                        cells,
+                        Some(child.screen().cursor_position()),
+                        &child.screen().attributes_formatted(),
+                    )
+                    .unwrap();
+                host.process(&flow_out);
+            }
+
+            // On chunk 0, the child is mid-hyperlink with underline + blue bg;
+            // Flow cells must NOT inherit the child's underline or hyperlink.
+            if i == 0 {
+                for r in (pty_rows + 1)..rows {
+                    for c in rect.col..(rect.col + rect.width) {
+                        let cell = host.screen().cell(r, c).unwrap();
+                        assert!(
+                            !cell.underline(),
+                            "child underline bled into flow cell ({r}, {c})"
+                        );
+                    }
+                }
+                let flow_rows_ansi: Vec<u8> = host
+                    .screen()
+                    .rows_formatted(rect.col, rect.width)
+                    .skip(usize::from(pty_rows + 1))
+                    .flatten()
+                    .collect();
+                assert!(
+                    !String::from_utf8_lossy(&flow_rows_ansi).contains("https://example.com/a"),
+                    "child OSC 8 hyperlink bled into flow column"
+                );
+            }
+        }
+
+        // The child viewport on the host must match the clean child screen
+        // cell-for-cell (including text, SGR attrs, and OSC 8 hyperlinks).
+        assert_eq!(host.screen().cursor_position(), clean.screen().cursor_position());
+        for r in 0..pty_rows {
+            for c in 0..cols {
+                assert_eq!(
+                    host.screen().cell(r, c),
+                    clean.screen().cell(r, c),
+                    "viewport cell mismatch at ({r}, {c})"
                 );
             }
         }
