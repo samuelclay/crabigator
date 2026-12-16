@@ -136,6 +136,7 @@ struct Submarine {
     scroll_x: f64,
     cloud_x: f64,
     prop_t: f64,
+    motion_t: f64,
     sonar_r: f64,
     k_smoke: f64,
     k_blue: f64,
@@ -218,6 +219,7 @@ impl Submarine {
             scroll_x: seed * 19.0,
             cloud_x: seed * 11.0,
             prop_t: 0.0,
+            motion_t: 0.0,
             sonar_r: 0.0,
             k_smoke: 0.0,
             k_blue: 0.0,
@@ -247,8 +249,7 @@ impl Submarine {
             (hf * 0.30).clamp(3.0, 7.5)
         };
         let surf_y = lerp(surf_base, -5.0, smoothstep(0.02, 0.30, z));
-        let bob =
-            (t * (0.09 + self.speed * 0.05) + self.seed).sin() * if h <= 8 { 0.35 } else { 0.75 };
+        let bob = (t * 0.09 + self.seed).sin() * if h <= 8 { 0.35 } else { 0.75 };
         let sx = wf * if w <= 34 { 0.42 } else { 0.36 };
         let idle_y = (surf_base + if h <= 8 { 1.4 } else { 1.8 }).min(hf - 1.8);
         let dive_y = hf * lerp(0.42, 0.38, smoothstep(0.75, 1.0, z));
@@ -529,7 +530,7 @@ impl Submarine {
                 d.tall,
                 (surf_y.floor() as usize).max(1),
                 d.night,
-                d.t,
+                self.motion_t,
                 self.seed,
                 true,
                 self.k_smoke * 0.55,
@@ -575,16 +576,17 @@ impl Submarine {
 
         // Gliding gulls over sunlit lagoon
         if surf_y >= 3.2 && d.night < 0.6 {
+            let mt = self.motion_t;
             let g_count = (p.w / 32).clamp(1, 4);
             for gi in 0..g_count {
                 let fg = gi as f64;
-                let gx = ((fg * 29.0 + d.t * (0.14 + fg * 0.03) - self.scroll_x * 0.08)
+                let gx = ((fg * 29.0 + mt * (0.14 + fg * 0.03) - self.scroll_x * 0.08)
                     .rem_euclid(p.w as f64 + 8.0)
                     - 4.0)
                     .round() as i32;
-                let gy = (surf_y * 0.38 + (d.t * 0.08 + fg * 2.1).sin() * 0.8).round() as i32;
+                let gy = (surf_y * 0.38 + (mt * 0.08 + fg * 2.1).sin() * 0.8).round() as i32;
                 if gy >= 0 && gy < surf_y as i32 {
-                    let wing_up = (d.t * 0.22 + fg * 1.7).sin() > 0.0;
+                    let wing_up = (mt * 0.22 + fg * 1.7).sin() > 0.0;
                     set_solid(p, gx, gy, pal.gull, false);
                     set_solid(
                         p,
@@ -625,10 +627,11 @@ impl Submarine {
             7.0
         };
 
+        let mt = self.motion_t;
         for x in 0..w {
             let xf = x as f64;
-            let wave = (xf * 0.18 + self.scroll_x * 0.32 + d.t * 0.09).sin() * 0.55
-                + (xf * 0.34 - d.t * 0.13).sin() * 0.28;
+            let wave = (xf * 0.18 + self.scroll_x * 0.32 + mt * 0.09).sin() * 0.55
+                + (xf * 0.34 - mt * 0.13).sin() * 0.28;
             let top_y = (surf_y + wave).round() as i32;
             let y_start = top_y.max(0);
             if y_start >= h {
@@ -670,22 +673,21 @@ impl Submarine {
                 };
                 // Glassy rolling turquoise wave crest & crisp white foam!
                 if y == top_y && surf_y > -1.0 {
-                    let crest_foam = wave > 0.32 || (x + (d.t * 0.2) as i32).rem_euclid(11) == 0;
+                    let crest_foam = wave > 0.32 || (x + (mt * 0.2) as i32).rem_euclid(11) == 0;
                     out = if crest_foam { pal.foam } else { pal.wave_crest };
                     // Sparkling silver moonpath (night) or golden sunpath (idle dawn)
-                    if d.night > 0.25 && (xf - moon_x).abs() < 4.5 && (x + d.t as i32) % 2 == 0 {
+                    if d.night > 0.25 && (xf - moon_x).abs() < 4.5 && (x + mt as i32) % 2 == 0 {
                         out = mix(out, 0xf2f4fc, 0.78 * d.night);
                     } else if d.night < 0.3
                         && self.depth < 0.15
                         && (xf - sun_x).abs() < 5.0
-                        && (x + d.t as i32) % 2 == 0
+                        && (x + mt as i32) % 2 == 0
                     {
                         out = mix(out, pal.sun_core, 0.70 * (1.0 - d.night));
                     }
                 } else if y == top_y + 1 && surf_y > -1.0 {
                     out = mix(out, pal.wave_crest, 0.35);
-                    if d.night > 0.25 && (xf - moon_x).abs() < 3.2 && (x + d.t as i32 / 2) % 2 == 0
-                    {
+                    if d.night > 0.25 && (xf - moon_x).abs() < 3.2 && (x + mt as i32 / 2) % 2 == 0 {
                         out = mix(out, 0xdce6f8, 0.45 * d.night);
                     }
                 }
@@ -709,7 +711,7 @@ impl Submarine {
             return;
         }
         let ray_sp = 15.0;
-        let shift = (self.scroll_x * 0.22 + (d.t * 0.04).sin() * 3.0).rem_euclid(ray_sp);
+        let shift = (self.scroll_x * 0.22 + (self.motion_t * 0.04).sin() * 3.0).rem_euclid(ray_sp);
         let y0 = surf_y.max(0.0).floor() as i32;
         let y1 = y_limit.min(p.h as i32);
         let max_d = (y1 - y0).max(1) as f64;
@@ -733,7 +735,7 @@ impl Submarine {
     }
 
     /// Biome 0: sandy lagoon floor + colorful branching coral heads + swaying green kelp forests.
-    fn draw_lagoon_reef(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, weight: f64) {
+    fn draw_lagoon_reef(&self, p: &mut Painter, pal: &Pal, weight: f64) {
         if weight <= 0.05 || p.h < 6 {
             return;
         }
@@ -781,7 +783,8 @@ impl Submarine {
                     2
                 };
                 for dy in 1..=kh {
-                    let sway = ((d.t * 0.14 + si as f64 * 1.7 + dy as f64 * 0.55).sin() * 0.9)
+                    let sway = ((self.motion_t * 0.14 + si as f64 * 1.7 + dy as f64 * 0.55).sin()
+                        * 0.9)
                         .round() as i32;
                     let c = if dy % 2 == 0 {
                         pal.kelp_hi
@@ -813,7 +816,6 @@ impl Submarine {
     fn draw_shipwreck_biome(
         &self,
         p: &mut Painter,
-        d: &PixelDials,
         pal: &Pal,
         weight: f64,
         sx_sub: f64,
@@ -892,12 +894,13 @@ impl Submarine {
         }
 
         // Huge graceful dark-winged MANTA RAY slowly flapping across background!
+        let mt = self.motion_t;
         let m_span = (w as f64 + 34.0).max(52.0);
         let mx = m_span
-            - (self.scroll_x * 0.36 + d.t * 0.16 + self.seed * 19.0).rem_euclid(m_span)
+            - (self.scroll_x * 0.36 + mt * 0.16 + self.seed * 19.0).rem_euclid(m_span)
             - 14.0;
-        let my = h as f64 * 0.36 + (d.t * 0.06).sin() * (h as f64 * 0.14).min(3.0);
-        let flap = (d.t * 0.11).sin();
+        let my = h as f64 * 0.36 + (mt * 0.06).sin() * (h as f64 * 0.14).min(3.0);
+        let flap = (mt * 0.11).sin();
         let m_boost = self.sonar_boost(mx, my, sx_sub, sy_sub);
         let m_col = mix(pal.manta, pal.sonar, m_boost * 0.72);
         let wing: i32 = if w >= 44 { 6 } else { 4 };
@@ -925,7 +928,7 @@ impl Submarine {
         }
         // Long trailing whip tail
         for ti in 1..=4 {
-            let tw = ((d.t * 0.16 - ti as f64 * 0.7).sin() * 0.7).round() as i32;
+            let tw = ((mt * 0.16 - ti as f64 * 0.7).sin() * 0.7).round() as i32;
             blend_px(
                 p,
                 (mx.round() as i32 + wing + ti) as f64,
@@ -938,17 +941,17 @@ impl Submarine {
 
         // Schools of 14 flashing silver reef fish!
         let school_x = (w as f64 + 24.0)
-            - (self.scroll_x * 0.56 + d.t * 0.25).rem_euclid(w as f64 + 28.0)
+            - (self.scroll_x * 0.56 + mt * 0.25).rem_euclid(w as f64 + 28.0)
             - 8.0;
-        let school_y = h as f64 * 0.58 + (d.t * 0.09).sin() * (h as f64 * 0.14).min(2.5);
+        let school_y = h as f64 * 0.58 + (mt * 0.09).sin() * (h as f64 * 0.14).min(2.5);
         for fi in 0..14 {
             let f = fi as f64;
-            let ox = (hash1(f * 19.3) - 0.5) * 18.0 + (d.t * 0.18 + f).sin() * 1.2;
+            let ox = (hash1(f * 19.3) - 0.5) * 18.0 + (mt * 0.18 + f).sin() * 1.2;
             let oy = (hash1(f * 41.7) - 0.5) * (h as f64 * 0.34).min(5.0);
             let fx = (school_x + ox).round() as i32;
             let fy = (school_y + oy).round() as i32;
             if fy >= 1 && fy < h {
-                let flash = (d.t * 0.35 + f * 1.9).sin() > 0.45;
+                let flash = (mt * 0.35 + f * 1.9).sin() > 0.45;
                 let fc = if flash { 0xffffff } else { pal.fish };
                 blend_px(p, fx as f64, fy as f64, fc, weight * 0.9, false);
                 if flash {
@@ -970,7 +973,6 @@ impl Submarine {
     fn draw_jelly_bells(
         &self,
         p: &mut Painter,
-        d: &PixelDials,
         pal: &Pal,
         weight: f64,
         y_min: f64,
@@ -980,6 +982,7 @@ impl Submarine {
         if weight <= 0.05 || y_max <= y_min + 1.0 {
             return;
         }
+        let mt = self.motion_t;
         let layers = [(0.24, 30.0, 1, 17.0), (0.50, 38.0, 2, 73.0)];
         for &(par, slot_w, radius_b, salt) in &layers {
             let scroll = self.scroll_x * par;
@@ -990,7 +993,7 @@ impl Submarine {
                 if hash1(fj * 29.1 + salt + self.seed) < 0.22 {
                     continue;
                 }
-                let pulse = (d.t * 0.13 + fj * 2.3 + salt).sin();
+                let pulse = (mt * 0.13 + fj * 2.3 + salt).sin();
                 let jx = fj * slot_w + hash1(fj * 13.7 + salt) * (slot_w * 0.55) - scroll;
                 let jy = lerp(y_min + 1.5, y_max - 2.0, hash1(fj * 53.3 + salt)) + pulse * 0.95;
                 let col = pal.jelly[ji.rem_euclid(3) as usize];
@@ -1040,7 +1043,7 @@ impl Submarine {
                         let bx = jx + strand as f64 * (rx as f64 * 0.55);
                         for k in 1..=t_len {
                             let wave =
-                                (d.t * 0.22 - k as f64 * 0.65 + fj + strand as f64).sin() * 1.1;
+                                (mt * 0.22 - k as f64 * 0.65 + fj + strand as f64).sin() * 1.1;
                             let ty = (jy + 0.8) * 2.0 + k as f64;
                             safe_dot(p, bx + wave, ty, if k <= 2 { core } else { col });
                         }
@@ -1054,7 +1057,6 @@ impl Submarine {
     fn draw_midnight_abyss(
         &self,
         p: &mut Painter,
-        d: &PixelDials,
         pal: &Pal,
         weight: f64,
         y_min: f64,
@@ -1064,19 +1066,20 @@ impl Submarine {
             return;
         }
         let w = p.w as f64;
+        let mt = self.motion_t;
         // 2 sweeping serpentine neon siphonophore ribbons
         for ri in 0..2 {
             let fr = ri as f64;
             let period = w + 36.0;
             let rx0 = period
-                - (self.scroll_x * (0.32 + fr * 0.12) + d.t * 0.14 + fr * 29.0).rem_euclid(period)
+                - (self.scroll_x * (0.32 + fr * 0.12) + mt * 0.14 + fr * 29.0).rem_euclid(period)
                 - 14.0;
             let ry0 = lerp(y_min + 1.5, y_max - 1.5, 0.28 + fr * 0.46);
             let segs = if p.w >= 48 { 14 } else { 9 };
             for si in 0..segs {
                 let fs = si as f64;
                 let sx = rx0 + fs * 1.3;
-                let sy = ry0 + (d.t * 0.14 - fs * 0.55 + fr * 2.0).sin() * 1.6;
+                let sy = ry0 + (mt * 0.14 - fs * 0.55 + fr * 2.0).sin() * 1.6;
                 let col = match (si + ri) % 3 {
                     0 => pal.bio_a,
                     1 => pal.bio_b,
@@ -1093,10 +1096,10 @@ impl Submarine {
         // Distant silhouetted deep-sea ANGLERFISH with bright dangling glowing lure!
         let period = (w + 38.0).max(58.0);
         let ax = (period
-            - (self.scroll_x * 0.26 + d.t * 0.11 + self.seed * 13.0).rem_euclid(period)
+            - (self.scroll_x * 0.26 + mt * 0.11 + self.seed * 13.0).rem_euclid(period)
             - 10.0)
             .round() as i32;
-        let ay = (lerp(y_min + 2.0, y_max - 2.0, 0.55) + (d.t * 0.08).sin() * 1.2).round() as i32;
+        let ay = (lerp(y_min + 2.0, y_max - 2.0, 0.55) + (mt * 0.08).sin() * 1.2).round() as i32;
         if ax >= -8 && ax <= p.w as i32 + 8 {
             // Chunky jawed silhouette facing LEFT toward the submarine!
             for dy in -1..=2 {
@@ -1141,7 +1144,7 @@ impl Submarine {
             );
             // Curved stalk + glowing cyan-gold dangling lure (`p.lamp` + radial glow!)
             let lx = ax - 5;
-            let ly = ay - 1 + if (d.t * 0.18).sin() > 0.3 { 1 } else { 0 };
+            let ly = ay - 1 + if (mt * 0.18).sin() > 0.3 { 1 } else { 0 };
             blend_px(
                 p,
                 (ax - 3) as f64,
@@ -1171,7 +1174,6 @@ impl Submarine {
     fn draw_hydrothermal_vents(
         &self,
         p: &mut Painter,
-        d: &PixelDials,
         pal: &Pal,
         weight: f64,
         sx_sub: f64,
@@ -1184,6 +1186,7 @@ impl Submarine {
         let w = p.w as i32;
         let h = p.h as i32;
         let drop = (1.0 - weight) * 7.0;
+        let mt = self.motion_t;
 
         // Distant jagged terraced basalt trench ridge
         for x in 0..w {
@@ -1210,7 +1213,7 @@ impl Submarine {
             };
             let fy = (h as f64 - fh + drop - noise1(u * 0.14, 59.0) * 1.1).round() as i32;
             let fissure = (u.floor() as i32).rem_euclid(13) <= 1;
-            let pulse = 0.65 + 0.35 * (d.t * 0.22 + u * 0.3).sin();
+            let pulse = 0.65 + 0.35 * (mt * 0.22 + u * 0.3).sin();
             for y in fy.max(0)..h {
                 let c = if fissure && y == h - 1 {
                     mix(pal.vent_amber, pal.fissure, pulse)
@@ -1248,8 +1251,8 @@ impl Submarine {
             for y in col_top_y.max(0)..rim_y.min(h) {
                 let dy = (rim_y - y) as f64;
                 let frac = dy / plume_h;
-                let curl = (dy * 0.42 - d.t * 0.34 + fv * 2.1).sin() * (0.6 + frac * 2.2);
-                let puff = noise1(dy * 0.28 - d.t * 0.26, fv * 17.0);
+                let curl = (dy * 0.42 - mt * 0.34 + fv * 2.1).sin() * (0.6 + frac * 2.2);
+                let puff = noise1(dy * 0.28 - mt * 0.26, fv * 17.0);
                 let hw = (1.1 + frac * (if h >= 14 { 3.2 } else { 1.8 }) + puff * 1.1).max(0.8);
                 let r = hw.ceil() as i32;
                 for dx in -r..=r {
@@ -1352,7 +1355,7 @@ impl Submarine {
                 6.0
             };
         let len = (p.w as f64 * 0.56).clamp(10.0, 48.0);
-        let sweep = (d.t * 0.055).sin() * 0.14 - self.pitch * 0.55;
+        let sweep = (self.motion_t * 0.055).sin() * 0.14 - self.pitch * 0.55;
         let y_min = (surf_y + 0.5).max(0.0);
 
         for &beam_slope in &[sweep - 0.10, sweep + 0.11] {
@@ -1383,13 +1386,15 @@ impl Submarine {
     }
 
     /// Bold, sculptural yellow explorer submersible sprite (13x5 at 15x4/24x8, 18x6 at 40x12, 8x4 at 6x3).
-    fn draw_submarine(&self, p: &mut Painter, d: &PixelDials, pal: &Pal, sx: f64, sy: f64) {
+    fn draw_submarine(&self, p: &mut Painter, pal: &Pal, sx: f64, sy: f64) {
         let tiny = p.w < 18;
         let big = p.w >= 64 && p.h >= 18;
-        let prop_spin = !self.ps.dials.at_rest() || self.depth > 0.05;
+        let rest = self.ps.dials.at_rest();
+        let waiting = self.ps.dials.waiting;
+        let prop_spin = !rest || (!waiting && self.depth > 0.05);
         let pt = (self.prop_t as usize) % 3;
-        let beacon_on = (d.t * 0.18).sin() > -0.15;
-        let claw_open = (d.t * 0.10).sin() > 0.0;
+        let beacon_on = (self.motion_t * 0.18).sin() > -0.15;
+        let claw_open = (self.motion_t * 0.10).sin() > 0.0;
 
         let plot = |p: &mut Painter, lx: f64, ly: f64, col: u32| {
             let shear = -lx * self.pitch * 0.45;
@@ -1616,7 +1621,7 @@ impl Submarine {
             if m.here <= 0.12 {
                 continue;
             }
-            let (rx, ry) = self.rov_pos(m, sx, sy, surf_y, d.t, p.w, p.h);
+            let (rx, ry) = self.rov_pos(m, sx, sy, surf_y, self.motion_t, p.w, p.h);
             if !draw_dots {
                 // Mini forward headlight cone
                 for si in 1..=6 {
@@ -1675,7 +1680,7 @@ impl Submarine {
         }
     }
 
-    fn draw_sediment(&self, p: &mut Painter, d: &PixelDials, pal: &Pal) {
+    fn draw_sediment(&self, p: &mut Painter, pal: &Pal) {
         if self.k_smoke < 0.16 {
             return;
         }
@@ -1685,7 +1690,7 @@ impl Submarine {
             let fy = 1.0 - (h - 1 - y) as f64 / plume_rows.max(1) as f64;
             for x in 0..p.w as i32 {
                 let n = noise1(
-                    (x as f64 + self.scroll_x * 0.45 + d.t * 0.28) * 0.08 + y as f64 * 0.4,
+                    (x as f64 + self.scroll_x * 0.45 + self.motion_t * 0.28) * 0.08 + y as f64 * 0.4,
                     127.0,
                 );
                 if n > 0.30 {
@@ -1713,12 +1718,13 @@ impl Submarine {
         bio_w: f64,
     ) {
         let min_dy = (surf_y.max(0.0) + 0.6) * 2.0;
+        let mt = self.motion_t;
         // Hollow ringed braille bubbles trailing smoothly from stern propeller!
         for b in &self.bubbles {
             if b.y < min_dy {
                 continue;
             }
-            let wx = b.x + (d.t * 0.18 + b.phase).sin() * 0.7;
+            let wx = b.x + (mt * 0.18 + b.phase).sin() * 0.7;
             let col = if b.murky { pal.sediment_hi } else { pal.bubble };
             let glint = if b.murky {
                 None
@@ -1748,7 +1754,7 @@ impl Submarine {
             let px = (hash1(fi * 43.7 + self.seed) * p.dw as f64
                 - self.scroll_x * (0.28 + hash1(fi * 11.3) * 0.25))
                 .rem_euclid(p.dw as f64);
-            let py = (hash1(fi * 71.1 + self.seed) * p.dh as f64 + (d.t * 0.04 + fi).sin() * 1.4)
+            let py = (hash1(fi * 71.1 + self.seed) * p.dh as f64 + (mt * 0.04 + fi).sin() * 1.4)
                 .rem_euclid(p.dh as f64);
             if py < min_dy {
                 continue;
@@ -1760,7 +1766,7 @@ impl Submarine {
             let col = if in_beam {
                 pal.vent_core
             } else if bio_w > 0.15 {
-                let tw = (d.t * 0.18 + fi * 1.7).sin();
+                let tw = (mt * 0.18 + fi * 1.7).sin();
                 if tw < 0.1 {
                     continue;
                 }
@@ -1802,7 +1808,7 @@ impl Submarine {
     fn render_tall(&self, p: &mut Painter, d: &PixelDials, pal: &Pal) {
         let w = p.w as i32;
         let h = p.h as i32;
-        let (sx, sy, surf_y) = self.sub_pos_tall(p.w, p.h, d.t);
+        let (sx, sy, surf_y) = self.sub_pos_tall(p.w, p.h, self.motion_t);
 
         self.draw_sky_and_surface(p, d, pal, surf_y);
         self.draw_water_fill(p, d, pal, surf_y, true);
@@ -1835,7 +1841,7 @@ impl Submarine {
             }
             // Giant swaying kelp fronds & coral ledges along upper margins
             if frac > 0.04 && frac < 0.38 {
-                let sway = ((d.t * 0.14 + y as f64 * 0.45).sin() * 1.1).round() as i32;
+                let sway = ((self.motion_t * 0.14 + y as f64 * 0.45).sin() * 1.1).round() as i32;
                 let kc = if y % 2 == 0 { pal.kelp_hi } else { pal.kelp_lo };
                 set_solid(p, (wl + 1 + sway).min(w - 1), y, kc, false);
                 set_solid(p, (w - wr - 2 - sway).max(0), y, kc, false);
@@ -1848,19 +1854,19 @@ impl Submarine {
         }
 
         // Stacked twilight jellyfish shelf (36..64%)
-        self.draw_jelly_bells(p, d, pal, 0.92, h as f64 * 0.34, h as f64 * 0.64, false);
+        self.draw_jelly_bells(p, pal, 0.92, h as f64 * 0.34, h as f64 * 0.64, false);
         // Stacked midnight siphonophores & anglerfish (60..82%)
-        self.draw_midnight_abyss(p, d, pal, 0.92, h as f64 * 0.60, h as f64 * 0.82);
+        self.draw_midnight_abyss(p, pal, 0.92, h as f64 * 0.60, h as f64 * 0.82);
         // Roaring Mariana hydrothermal vents filling the trench bottom!
-        self.draw_hydrothermal_vents(p, d, pal, 0.95, sx, sy, (h as f64 * 0.62) as i32);
+        self.draw_hydrothermal_vents(p, pal, 0.95, sx, sy, (h as f64 * 0.62) as i32);
 
         self.draw_searchlights(p, d, pal, sx, sy, surf_y);
         self.draw_rovs(p, d, pal, sx, sy, surf_y, false);
-        self.draw_submarine(p, d, pal, sx, sy);
-        self.draw_sediment(p, d, pal);
+        self.draw_submarine(p, pal, sx, sy);
+        self.draw_sediment(p, pal);
 
         // Foreground safe braille layer
-        self.draw_jelly_bells(p, d, pal, 0.92, h as f64 * 0.34, h as f64 * 0.64, true);
+        self.draw_jelly_bells(p, pal, 0.92, h as f64 * 0.34, h as f64 * 0.64, true);
         self.draw_rovs(p, d, pal, sx, sy, surf_y, true);
         self.draw_foreground_dots(p, d, pal, sx, sy, surf_y, 0.85);
     }
@@ -1876,7 +1882,7 @@ impl Submarine {
         }
 
         let z = self.depth;
-        let (sx, sy, surf_y) = self.sub_pos_band(p.w, p.h, d.t);
+        let (sx, sy, surf_y) = self.sub_pos_band(p.w, p.h, self.motion_t);
 
         // Smooth overlapping weights for the 5 rich ocean biomes
         let w_lagoon = 1.0 - smoothstep(0.14, 0.30, z);
@@ -1890,19 +1896,19 @@ impl Submarine {
 
         // Biome 0: sunlight god-rays + colorful coral reef + swaying green kelp
         self.draw_god_rays(p, d, &pal, surf_y, w_lagoon.max(w_wreck * 0.4), p.h as i32);
-        self.draw_lagoon_reef(p, d, &pal, w_lagoon);
+        self.draw_lagoon_reef(p, &pal, w_lagoon);
 
         // Biome 1: tilted galleon shipwreck + flashing silver reef fish + flapping manta ray
-        self.draw_shipwreck_biome(p, d, &pal, w_wreck, sx, sy);
+        self.draw_shipwreck_biome(p, &pal, w_wreck, sx, sy);
 
         // Biome 2: glowing pulsing translucent jellyfish bells
-        self.draw_jelly_bells(p, d, &pal, w_jelly, 1.0, p.h as f64 - 1.0, false);
+        self.draw_jelly_bells(p, &pal, w_jelly, 1.0, p.h as f64 - 1.0, false);
 
         // Biome 3: neon siphonophore ribbons + stalking anglerfish with glowing lure
-        self.draw_midnight_abyss(p, d, &pal, w_abyss, 1.0, p.h as f64 - 1.0);
+        self.draw_midnight_abyss(p, &pal, w_abyss, 1.0, p.h as f64 - 1.0);
 
         // Biome 4: Mariana basalt trench + black-smoker chimneys + roaring vertical columns!
-        self.draw_hydrothermal_vents(p, d, &pal, w_vents, sx, sy, 0);
+        self.draw_hydrothermal_vents(p, &pal, w_vents, sx, sy, 0);
 
         // Twin sweeping golden volumetric searchlights illuminating 50%+ of forward screen
         self.draw_searchlights(p, d, &pal, sx, sy, surf_y);
@@ -1911,13 +1917,13 @@ impl Submarine {
         self.draw_rovs(p, d, &pal, sx, sy, surf_y, false);
 
         // Hero sculptural yellow explorer submersible!
-        self.draw_submarine(p, d, &pal, sx, sy);
+        self.draw_submarine(p, &pal, sx, sy);
 
         // Stirred opaque amber-brown seabed sediment plumes under Tint::Smoke
-        self.draw_sediment(p, d, &pal);
+        self.draw_sediment(p, &pal);
 
         // Foreground safe braille details ONLY over plain water cells!
-        self.draw_jelly_bells(p, d, &pal, w_jelly, 1.0, p.h as f64 - 1.0, true);
+        self.draw_jelly_bells(p, &pal, w_jelly, 1.0, p.h as f64 - 1.0, true);
         self.draw_rovs(p, d, &pal, sx, sy, surf_y, true);
         self.draw_foreground_dots(
             p,
@@ -1948,107 +1954,134 @@ impl Scene for Submarine {
             return;
         }
         let rest = self.ps.dials.at_rest();
+        let waiting = self.ps.dials.waiting && self.ps.dials.still_at_rest;
         let work = work_factor(&self.ps.dials, d.level);
-        let target_depth = if rest { 0.0 } else { work };
+        let target_depth = if waiting {
+            self.depth
+        } else if rest {
+            0.0
+        } else {
+            work
+        };
         let target_speed = if rest { 0.0 } else { 0.25 + work * 1.18 };
 
         if !self.seeded_state {
             self.seeded_state = true;
-            self.depth = target_depth;
+            self.depth = if rest { 0.0 } else { work };
             self.speed = target_speed;
             self.k_smoke = if d.tint == Tint::Smoke { 1.0 } else { 0.0 };
             self.k_blue = if d.tint == Tint::Blue { 1.0 } else { 0.0 };
         } else {
-            self.depth = approach(self.depth, target_depth, 0.028);
-            self.speed = approach(self.speed, target_speed, 0.055);
+            if !waiting {
+                self.depth = approach(self.depth, target_depth, if rest { 0.06 } else { 0.028 });
+                if rest && self.depth < 0.002 {
+                    self.depth = 0.0;
+                }
+                self.speed = approach(self.speed, target_speed, if rest { 0.08 } else { 0.055 });
+                if rest && self.speed < 0.002 {
+                    self.speed = 0.0;
+                }
+            }
             self.k_smoke = ease_tint(self.k_smoke, d.tint == Tint::Smoke);
             self.k_blue = ease_tint(self.k_blue, d.tint == Tint::Blue);
         }
 
-        // Smooth nose-down pitch while diving, nose-up while surfacing, gentle wave rock at surface
-        let target_pitch = if (target_depth - self.depth).abs() > 0.02 {
-            ((self.depth - target_depth) * 3.6).clamp(-0.28, 0.28)
-        } else if self.depth < 0.15 {
-            (d.t * 0.09 + self.seed).cos() * 0.07
-        } else {
-            0.0
-        };
-        self.pitch = approach(self.pitch, target_pitch, 0.10);
+        // Smooth nose-down pitch while diving, nose-up while surfacing, level when settled at rest
+        if !waiting {
+            let target_pitch = if (target_depth - self.depth).abs() > 0.02 {
+                ((self.depth - target_depth) * 3.6).clamp(-0.28, 0.28)
+            } else if !rest && self.depth < 0.15 {
+                (self.motion_t * 0.09 + self.seed).cos() * 0.07
+            } else {
+                0.0
+            };
+            self.pitch = approach(self.pitch, target_pitch, 0.10);
+            if rest && self.depth == 0.0 && self.pitch.abs() < 0.002 {
+                self.pitch = 0.0;
+            }
+        }
 
         self.crew.update(&self.ps.dials.agents, d.boost);
 
-        self.cloud_x += if rest {
-            0.035
-        } else {
-            0.06 + self.speed * 0.08
-        };
-        self.scroll_x += self.speed;
-        if !rest || self.depth > 0.05 {
+        // Idle and waiting hold ocean currents, clouds, wildlife, waves, and sonar still.
+        if !rest {
+            self.motion_t += 1.0;
+            self.cloud_x += 0.06 + self.speed * 0.08;
+            self.scroll_x += self.speed;
+            self.prop_t += 0.35 + self.speed * 0.72;
+        } else if !waiting && self.depth > 0.05 {
             self.prop_t += 0.35 + self.speed * 0.72;
         }
 
-        // Expanding sonar ping wave when Tint::Blue is active
+        // Expanding sonar ping wave when Tint::Blue is active (paused at rest)
         let max_sonar = ((self.w * self.w + self.h * self.h * 4) as f64)
             .sqrt()
             .max(24.0);
         if self.k_blue > 0.15 {
-            self.sonar_r = (self.sonar_r + 1.15) % (max_sonar + 12.0);
+            if !rest {
+                self.sonar_r = (self.sonar_r + 1.15) % (max_sonar + 12.0);
+            }
         } else {
             self.sonar_r = 0.0;
         }
 
         let (sx, sy, surf_y) = if d.tall {
-            self.sub_pos_tall(self.w, self.h, d.t)
+            self.sub_pos_tall(self.w, self.h, self.motion_t)
         } else {
-            self.sub_pos_band(self.w, self.h, d.t)
+            self.sub_pos_band(self.w, self.h, self.motion_t)
         };
         let min_dy = (surf_y.max(0.0) + 0.4) * 2.0;
 
-        // Spawn crisp hollow ringed braille bubbles behind stern propeller (and lazy surface bubbles at idle)
-        let spawn_p = if rest { 0.06 } else { 0.24 + work * 0.56 };
-        if self.rng.f() < spawn_p && self.bubbles.len() < 42 {
-            let stern_x = sx
-                - if self.w >= 64 && self.h >= 18 {
-                    9.2
-                } else if self.w < 18 {
-                    4.2
+        // Spawn crisp hollow ringed braille bubbles behind stern propeller while active;
+        // let existing bubbles drain in idle and freeze in waiting.
+        if !rest {
+            let spawn_p = 0.24 + work * 0.56;
+            if self.rng.f() < spawn_p && self.bubbles.len() < 42 {
+                let stern_x = sx
+                    - if self.w >= 64 && self.h >= 18 {
+                        9.2
+                    } else if self.w < 18 {
+                        4.2
+                    } else {
+                        6.2
+                    };
+                let diving = (target_depth - self.depth).abs() > 0.04;
+                let bx = if diving {
+                    sx + (self.rng.f() - 0.5) * 4.0
                 } else {
-                    6.2
+                    stern_x - self.rng.f() * 1.4
                 };
-            let diving = (target_depth - self.depth).abs() > 0.04;
-            let bx = if diving {
-                sx + (self.rng.f() - 0.5) * 4.0
-            } else {
-                stern_x - self.rng.f() * 1.4
-            };
-            let big_b = self.rng.f() > 0.62 && self.h >= 10;
-            self.bubbles.push(Bubble {
-                x: bx,
-                y: sy * 2.0 + (self.rng.f() - 0.5) * 1.8,
-                r: if big_b {
-                    1.15 + self.rng.f() * 0.65
-                } else {
-                    0.35 + self.rng.f() * 0.5
-                },
-                vy: -(0.16 + self.rng.f() * (0.24 + work * 0.34)),
-                phase: self.rng.f() * TAU,
-                life: 0.7 + self.rng.f() * 0.8,
-                murky: self.k_smoke > 0.35 && self.rng.f() > 0.5,
-            });
-        }
-        for b in &mut self.bubbles {
-            b.y += b.vy;
-            b.x -= if rest { 0.02 } else { 0.14 + self.speed * 0.45 };
-            if b.r < 1.9 && self.h >= 12 {
-                b.r += 0.012;
+                let big_b = self.rng.f() > 0.62 && self.h >= 10;
+                self.bubbles.push(Bubble {
+                    x: bx,
+                    y: sy * 2.0 + (self.rng.f() - 0.5) * 1.8,
+                    r: if big_b {
+                        1.15 + self.rng.f() * 0.65
+                    } else {
+                        0.35 + self.rng.f() * 0.5
+                    },
+                    vy: -(0.16 + self.rng.f() * (0.24 + work * 0.34)),
+                    phase: self.rng.f() * TAU,
+                    life: 0.7 + self.rng.f() * 0.8,
+                    murky: self.k_smoke > 0.35 && self.rng.f() > 0.5,
+                });
             }
-            b.life -= 0.022;
         }
-        self.bubbles
-            .retain(|b| b.life > 0.0 && b.y >= min_dy && b.x >= -3.0);
+        if !waiting {
+            for b in &mut self.bubbles {
+                b.y += b.vy;
+                b.x -= if rest { 0.02 } else { 0.14 + self.speed * 0.45 };
+                if b.r < 1.9 && self.h >= 12 {
+                    b.r += 0.012;
+                }
+                b.life -= if rest { 0.038 } else { 0.022 };
+            }
+            self.bubbles
+                .retain(|b| b.life > 0.0 && b.y >= min_dy && b.x >= -3.0);
+        }
 
-        // Spawn swirling golden mineral sparks inside Mariana hydrothermal vent columns
-        let vent_on = d.tall || self.depth > 0.74;
+        // Spawn swirling golden mineral sparks inside Mariana hydrothermal vent columns while active
+        let vent_on = !rest && (d.tall || self.depth > 0.74);
         if vent_on && self.vent_sparks.len() < 46 && self.rng.f() < 0.34 + work * 0.45 {
             self.vent_sparks.push(VentSpark {
                 x: self.rng.f() * self.w as f64,
@@ -2058,19 +2091,21 @@ impl Scene for Submarine {
                 life: 0.7 + self.rng.f() * 0.5,
             });
         }
-        for sp in &mut self.vent_sparks {
-            sp.x += sp.vx + (d.t * 0.25 + sp.y * 0.18).sin() * 0.16;
-            sp.y += sp.vy;
-            sp.life -= 0.028;
+        if !waiting {
+            for sp in &mut self.vent_sparks {
+                sp.x += sp.vx + (self.motion_t * 0.25 + sp.y * 0.18).sin() * 0.16;
+                sp.y += sp.vy;
+                sp.life -= if rest { 0.045 } else { 0.028 };
+            }
+            let dh = (self.h * 2) as f64;
+            self.vent_sparks.retain(|sp| {
+                sp.life > 0.0
+                    && sp.y >= min_dy
+                    && sp.y <= dh
+                    && sp.x >= -2.0
+                    && sp.x <= self.w as f64 + 2.0
+            });
         }
-        let dh = (self.h * 2) as f64;
-        self.vent_sparks.retain(|sp| {
-            sp.life > 0.0
-                && sp.y >= min_dy
-                && sp.y <= dh
-                && sp.x >= -2.0
-                && sp.x <= self.w as f64 + 2.0
-        });
     }
 
     fn grid(&mut self) -> &Cells {
@@ -2081,5 +2116,107 @@ impl Scene for Submarine {
         let mut p = self.ps.begin_paint();
         self.render(&mut p, &d);
         self.ps.finish_grid(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_settles_to_a_still_frame_and_waiting_freezes_dive_in_place() {
+        for (columns, rows) in [(15, 4), (24, 8), (40, 12), (120, 5), (22, 50)] {
+            for night in [false, true] {
+                let size = format!("{columns}x{rows}, night={night}");
+                let mut s = Submarine::new(11.0);
+                s.ensure(columns, rows);
+                s.dials().night = night;
+                s.dials().strength = 1.0;
+                s.step();
+                let fresh = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, fresh, "{size}: fresh idle moved");
+                }
+
+                // A busy dive cruises down, then surfaces and settles completely still at idle.
+                s.dials().strength = 10.0;
+                for _ in 0..200 {
+                    s.step();
+                }
+                assert!(s.depth > 0.7, "{size}: busy sub should dive");
+                assert_ne!(s.grid().words, fresh, "{size}: busy sub should animate");
+
+                s.dials().strength = 1.0;
+                for _ in 0..140 {
+                    s.step();
+                }
+                assert_eq!(s.depth, 0.0, "{size}: idle sub should surface");
+                assert!(s.bubbles.is_empty(), "{size}: idle bubbles should drain");
+                assert!(
+                    s.vent_sparks.is_empty(),
+                    "{size}: idle vent sparks should drain"
+                );
+                let settled = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, settled, "{size}: settled idle moved");
+                }
+
+                // Smoke and Blue tints also settle completely still at idle.
+                for tint in [Tint::Smoke, Tint::Blue] {
+                    s.dials().tint = tint;
+                    for _ in 0..90 {
+                        s.step();
+                    }
+                    let tinted = s.grid().words.clone();
+                    for _ in 0..80 {
+                        s.step();
+                        assert_eq!(s.grid().words, tinted, "{size}: {tint:?} idle moved");
+                    }
+                }
+                s.dials().tint = Tint::Normal;
+
+                // Waiting freezes dive depth, particles, and clocks right where the sub is.
+                s.dials().strength = 10.0;
+                for _ in 0..120 {
+                    s.step();
+                }
+                s.dials().waiting = true;
+                s.dials().strength = 2.0;
+                let state = (
+                    s.depth,
+                    s.scroll_x,
+                    s.cloud_x,
+                    s.prop_t,
+                    s.motion_t,
+                    s.bubbles.len(),
+                    s.vent_sparks.len(),
+                );
+                for _ in 0..60 {
+                    s.step();
+                }
+                assert_eq!(
+                    (
+                        s.depth,
+                        s.scroll_x,
+                        s.cloud_x,
+                        s.prop_t,
+                        s.motion_t,
+                        s.bubbles.len(),
+                        s.vent_sparks.len(),
+                    ),
+                    state,
+                    "{size}: waiting moved submarine state"
+                );
+
+                // Work resumes cleanly once waiting ends.
+                s.dials().waiting = false;
+                s.dials().strength = 8.0;
+                s.step();
+                assert!(s.motion_t > state.4, "{size}: work should resume motion_t");
+                assert!(s.scroll_x > state.1, "{size}: work should resume scroll_x");
+            }
+        }
     }
 }
