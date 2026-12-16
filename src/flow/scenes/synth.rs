@@ -53,6 +53,7 @@ struct Synth {
     phase: f64,
     filter_phase: f64,
     terrain_z: f64,
+    motion_t: f64,
     amp: f64,
     note_glow: [f64; NUM_NOTES],
     chord_idx: usize,
@@ -101,7 +102,7 @@ struct Pal {
 impl Synth {
     fn new(seed: f64) -> Self {
         let mut note_glow = [0.0; NUM_NOTES];
-        note_glow[12] = 0.28; // Calm tonic middle C resting glow
+        note_glow[12] = 0.26; // Calm tonic middle C resting glow
         Self {
             ps: PixelScene::new(seed),
             seed,
@@ -109,6 +110,7 @@ impl Synth {
             phase: seed * 2.3,
             filter_phase: seed * 1.1,
             terrain_z: seed * 4.7,
+            motion_t: 0.0,
             amp: 0.0,
             note_glow,
             chord_idx: ((seed * 17.0) as usize) % CHORDS.len(),
@@ -395,14 +397,21 @@ impl Synth {
     }
 
     /// Smooth harmonic ribbon sample in `-1.0..=1.0` for layer `0..=3` (zero harsh static!).
-    fn ribbon_y(&self, u: f64, layer: usize, work: f64, t: f64) -> f64 {
+    fn ribbon_y(&self, u: f64, layer: usize, work: f64, rest: bool) -> f64 {
         let edge_env = smoothstep(0.0, 0.14, u) * smoothstep(0.0, 0.14, 1.0 - u);
         let center_bell = (-(u - 0.5).powi(2) * 18.0).exp();
-        let whisper = center_bell * (t * 0.055 + self.seed).sin() * 0.16;
+        let whisper = if rest {
+            0.0
+        } else {
+            center_bell * (self.motion_t * 0.055 + self.seed).sin() * 0.16
+        };
 
         // Subtle warm vinyl/tape pitch-drift wobble under Smoke tint
         let wobble = if self.k_smoke > 0.02 {
-            (u * 9.5 + t * 0.11 + layer as f64 * 1.4).sin() * 0.08 * self.k_smoke * edge_env
+            (u * 9.5 + self.motion_t * 0.11 + layer as f64 * 1.4).sin()
+                * 0.08
+                * self.k_smoke
+                * edge_env
         } else {
             0.0
         };
@@ -585,9 +594,13 @@ impl Synth {
             }
         }
 
-        // Calm breathing center ambient aura when idle!
+        // Steady subtle center ambient aura when idle!
         if rest || self.amp < 0.08 {
-            let breath = 0.55 + 0.45 * (d.t * 0.055 + self.seed).sin();
+            let breath = if rest {
+                0.65
+            } else {
+                0.55 + 0.45 * (d.t * 0.055 + self.seed).sin()
+            };
             soft_orb(
                 p,
                 x0 as f64 + sw * 0.5,
@@ -621,7 +634,7 @@ impl Synth {
                 if vis <= 0.015 {
                     continue;
                 }
-                let s_val = self.ribbon_y(u, layer, work, d.t);
+                let s_val = self.ribbon_y(u, layer, work, rest);
                 let wy = mid_y - s_val * max_amp;
                 if layer == 2 {
                     if s_val > best_crest_hi.2 {
@@ -662,7 +675,7 @@ impl Synth {
                             col
                         };
                         let boost = if layer == 2 && rest {
-                            0.58 + 0.25 * (d.t * 0.055 + self.seed).sin()
+                            0.64
                         } else {
                             lerp(0.78, 0.96, night)
                         };
@@ -742,7 +755,8 @@ impl Synth {
         if smoke > 0.05 {
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let h = 0.5 + 0.5 * (x as f64 * 0.14 + y as f64 * 0.28 - d.t * 0.025).sin();
+                    let h = 0.5
+                        + 0.5 * (x as f64 * 0.14 + y as f64 * 0.28 - self.motion_t * 0.025).sin();
                     blend_px(
                         p,
                         x as f64,
@@ -800,7 +814,7 @@ impl Synth {
 
         // Warm amber analog power/tube LED (`p.lamp` exempt from sepia waiting!)
         let breath = if rest {
-            0.55 + 0.35 * (d.t * 0.06 + self.seed).sin()
+            0.68
         } else {
             0.85 + 0.15 * (d.t * 0.25).sin()
         };
@@ -889,7 +903,7 @@ impl Synth {
         if bar_r > bar_l + 4 {
             let bw = (bar_r - bar_l) as f64;
             let mod_val = if rest {
-                0.10 + 0.04 * (d.t * 0.055 + self.seed).sin()
+                0.10
             } else {
                 clamp01(0.18 + work * 0.68 + 0.14 * (self.filter_phase * 0.65).sin())
             };
@@ -1135,11 +1149,7 @@ impl Synth {
         } else if ctrl_t > oled_t + 1 {
             // Compact frame power lamp (`p.lamp`) + tiny companion voice pips along OLED lower corner
             let ly = (ctrl_t - 1) as f64;
-            let breath = if rest {
-                0.55 + 0.35 * (d.t * 0.06 + self.seed).sin()
-            } else {
-                0.90
-            };
+            let breath = if rest { 0.68 } else { 0.90 };
             p.lamp(
                 (in_l + 1) as f64,
                 ly,
@@ -1220,7 +1230,7 @@ impl Synth {
         // Soft upper horizon aurora glow behind the distant wavetable peaks
         let horizon_y = sky_t as f64 + screen_h as f64 * 0.16;
         let aura_a = if rest {
-            lerp(0.14, 0.24, d.night) * (0.6 + 0.4 * (d.t * 0.05 + self.seed).sin())
+            lerp(0.14, 0.24, d.night) * 0.72
         } else {
             lerp(0.22, 0.42, d.night) * (0.4 + work * 0.6) * (1.0 - self.k_smoke * 0.65)
         };
@@ -1283,14 +1293,14 @@ impl Synth {
                 let mtn_env = (-(u - 0.5).powi(2) * 11.5).exp();
                 let side_fade = smoothstep(0.0, 0.12, u) * smoothstep(0.0, 0.12, 1.0 - u);
 
-                let breath = (d.t * 0.05 + depth * 2.4 + self.seed).sin() * 0.5 + 0.5;
+                let breath = (self.motion_t * 0.05 + depth * 2.4 + self.seed).sin() * 0.5 + 0.5;
                 let w_idle = (0.12 + 0.10 * breath) * mtn_env;
 
                 let p1 = (-(u - (0.36 + 0.14 * (row_z * 0.42).sin())).powi(2) * 32.0).exp();
                 let p2 = (-(u - (0.64 + 0.14 * (row_z * 0.55 + 1.4).cos())).powi(2) * 36.0).exp();
                 let swell = 0.5 + 0.5 * (u * TAU * 1.8 + row_z * 0.72).sin();
                 let wobble = if self.k_smoke > 0.04 {
-                    (u * 10.0 + d.t * 0.1 + r as f64).sin() * 0.08 * self.k_smoke
+                    (u * 10.0 + self.motion_t * 0.1 + r as f64).sin() * 0.08 * self.k_smoke
                 } else {
                     0.0
                 };
@@ -1367,7 +1377,8 @@ impl Synth {
         if self.k_smoke > 0.05 {
             for y in sky_t..ctrl_t {
                 for x in in_l..in_r {
-                    let h_w = 0.5 + 0.5 * (x as f64 * 0.16 + y as f64 * 0.18 - d.t * 0.025).sin();
+                    let h_w = 0.5
+                        + 0.5 * (x as f64 * 0.16 + y as f64 * 0.18 - self.motion_t * 0.025).sin();
                     blend_px(
                         p,
                         x as f64,
@@ -1395,11 +1406,7 @@ impl Synth {
                 }
             }
             let r_top = ctrl_t + 2;
-            let breath = if rest {
-                0.55 + 0.35 * (d.t * 0.06 + self.seed).sin()
-            } else {
-                0.90
-            };
+            let breath = if rest { 0.68 } else { 0.90 };
             p.lamp(
                 (in_l + 2) as f64,
                 r_top as f64,
@@ -1530,21 +1537,25 @@ impl Scene for Synth {
 
         let rest = self.ps.dials.at_rest();
         let target_amp = if rest { 0.0 } else { 0.30 + work * 0.70 };
-        self.amp = approach(self.amp, target_amp, if rest { 0.08 } else { 0.09 });
+        self.amp = approach(self.amp, target_amp, if rest { 0.12 } else { 0.09 });
+        if rest && self.amp < 0.002 {
+            self.amp = 0.0;
+        }
 
-        if rest {
-            self.phase = (self.phase + 0.018) % TAU;
-            self.filter_phase = (self.filter_phase + 0.008) % TAU;
-            self.terrain_z += 0.012;
-        } else {
+        // Idle and waiting hold the oscillators, knobs, terrain, and haze still.
+        if !rest {
             self.phase = (self.phase + 0.068 + work * 0.135) % TAU;
             self.filter_phase = (self.filter_phase + 0.032 + work * 0.075) % TAU;
             self.terrain_z += 0.045 + work * 0.115;
+            self.motion_t += 1.0;
         }
 
         // Smooth polyphonic key-glow sustain decay
         let decay = if rest { 0.86 } else { lerp(0.90, 0.935, work) };
-        for g in &mut self.note_glow {
+        for (idx, g) in self.note_glow.iter_mut().enumerate() {
+            if rest && idx == 12 {
+                continue;
+            }
             *g *= decay;
             if *g < 0.01 {
                 *g = 0.0;
@@ -1552,9 +1563,11 @@ impl Scene for Synth {
         }
 
         if rest {
-            // One calm resting tonic key glow (middle C) gently breathing
-            let breath = 0.24 + 0.12 * (d.t * 0.055 + self.seed).sin();
-            self.note_glow[12] = approach(self.note_glow[12], breath, 0.12);
+            // One calm resting tonic key glow (middle C) holds steady once settled
+            self.note_glow[12] = approach(self.note_glow[12], 0.26, 0.12);
+            if (self.note_glow[12] - 0.26).abs() < 0.002 {
+                self.note_glow[12] = 0.26;
+            }
         } else {
             // Musical arpeggio / chord progression scaling smoothly from level 2 -> 10
             let rate = lerp(0.06, 0.24, work);
@@ -1629,5 +1642,85 @@ impl Scene for Synth {
         let mut p = self.ps.begin_paint();
         self.render(&mut p, &d);
         self.ps.finish_grid(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_settles_to_a_still_frame_and_waiting_only_pulses_its_tone() {
+        for (columns, rows) in [(15, 4), (24, 8), (40, 12), (120, 5), (22, 50)] {
+            for night in [false, true] {
+                let size = format!("{columns}x{rows}, night={night}");
+                let mut s = Synth::new(11.0);
+                s.ensure(columns, rows);
+                s.dials().night = night;
+                s.dials().strength = 1.0;
+                s.step();
+                let fresh = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, fresh, "{size}: fresh idle moved");
+                }
+
+                // A busy session plays ribbons, keys, knobs, and terrain, then settles still.
+                s.dials().strength = 10.0;
+                for _ in 0..200 {
+                    s.step();
+                }
+                assert_ne!(s.grid().words, fresh, "{size}: busy synth should animate");
+
+                s.dials().strength = 1.0;
+                for _ in 0..70 {
+                    s.step();
+                }
+                let settled = s.grid().words.clone();
+                for _ in 0..120 {
+                    s.step();
+                    assert_eq!(s.grid().words, settled, "{size}: settled idle moved");
+                }
+
+                // Smoke tint also settles completely still at rest once eased in.
+                s.dials().tint = Tint::Smoke;
+                for _ in 0..90 {
+                    s.step();
+                }
+                let smoke_settled = s.grid().words.clone();
+                for _ in 0..80 {
+                    s.step();
+                    assert_eq!(
+                        s.grid().words,
+                        smoke_settled,
+                        "{size}: smoke idle moved"
+                    );
+                }
+                s.dials().tint = Tint::Normal;
+
+                // Waiting pauses mid-play: the tone pulses, the clocks hold.
+                s.dials().strength = 10.0;
+                for _ in 0..120 {
+                    s.step();
+                }
+                s.dials().waiting = true;
+                s.dials().strength = 2.0;
+                let clocks = (s.phase, s.filter_phase, s.terrain_z, s.motion_t);
+                for _ in 0..60 {
+                    s.step();
+                }
+                assert_eq!(
+                    (s.phase, s.filter_phase, s.terrain_z, s.motion_t),
+                    clocks,
+                    "{size}: waiting advanced clocks"
+                );
+
+                s.dials().waiting = false;
+                s.dials().strength = 8.0;
+                s.step();
+                assert!(s.terrain_z > clocks.2, "{size}: work should resume");
+                assert!(s.motion_t > clocks.3, "{size}: motion_t should resume");
+            }
+        }
     }
 }
