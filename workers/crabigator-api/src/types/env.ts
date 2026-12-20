@@ -9,6 +9,7 @@ export type Env = Omit<Cloudflare.Env, 'APP_CONFIG'> & {
 
     FIREBASE_SERVICE_ACCOUNT?: string;
     APNS_CREDENTIALS?: string;
+    APNS_DISMISS_FILTER?: string;
     STRIPE_SECRET_KEY?: string;
     STRIPE_WEBHOOK_SECRET?: string;
     STRIPE_PRICE_ID?: string;

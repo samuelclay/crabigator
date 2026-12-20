@@ -92,6 +92,14 @@ interface PersistentState {
     notificationPrompt?: string;
     notificationTurn?: number;
     notificationKind?: string;
+    /** Active page of the current notification (e.g. "q:0", "q:1", "review"). */
+    notificationPage?: string;
+    /** Increments each time the active page moves on the same notification. */
+    notificationPageSeq?: number;
+    /** Pages already shown for notificationId so transient repaints do not re-push. */
+    notificationPagesSeen?: string[];
+    /** An intermediate mobile answer deferred dismissal; clear if the prompt ends instead of advancing. */
+    resolutionPushPending?: boolean;
     /** First display of each page in the current question request, across reconnects. */
     questionClock?: { requestId: string; pages: number[]; at: number };
     /** The request behind notificationId was answered or closed. */
@@ -284,6 +292,8 @@ export class SessionDO implements DurableObject {
     /** Serializes stats persistence so external D1 I/O cannot reorder updates. */
     private statsUpdateQueue: Promise<void> = Promise.resolve();
     private lastD1QuestionTime = 0;
+    /** Recently-answering mobile device, skipped on immediate page repaints so its open card is not disrupted. */
+    private lastAnsweredBy: { mobileId: string; at: number } | null = null;
 
     private archive: SessionArchive;
     private archiveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1309,10 +1319,18 @@ export class SessionDO implements DurableObject {
             this.persistentState.promptRevision = (this.persistentState.promptRevision || 0) + 1;
             persistentChanged = true;
         }
+        let pageAdvanced = false;
+        let attentionClearedNow = false;
         if (this.hasPendingAttention()) {
             const previousId = this.persistentState.notificationId;
             const previousKind = this.persistentState.notificationKind;
-            if (this.updateNotificationIdentity()) persistentChanged = true;
+            const identity = this.updateNotificationIdentity();
+            if (identity.changed) persistentChanged = true;
+            pageAdvanced = identity.pageAdvanced;
+            if (this.persistentState.resolutionPushPending) {
+                this.persistentState.resolutionPushPending = false;
+                persistentChanged = true;
+            }
             if (attentionChanged || attentionTurnChanged) {
                 newQuestion = this.recordQuestionPage(Math.floor(Date.now() / 1000));
                 if (newQuestion) persistentChanged = true;
@@ -1325,9 +1343,21 @@ export class SessionDO implements DurableObject {
                     method: 'POST', body: JSON.stringify({ type: 'question', session: { id, group_id, device_name } }),
                 }).then(() => {}));
             }
-        } else if (hadPendingAttention) {
+            if (pageAdvanced) {
+                this.notifySessionListAttention('prompt_updated', {
+                    prompt_revision: this.persistentState.promptRevision || 0,
+                    notification_id: this.persistentState.notificationId,
+                    prompt_page: this.promptPageKey(),
+                });
+            }
+        } else if (hadPendingAttention || (attentionChanged && this.persistentState.resolutionPushPending)) {
             this.persistentState.notificationLapsed = true;
+            this.persistentState.resolutionPushPending = false;
+            attentionClearedNow = true;
             persistentChanged = true;
+            this.notifySessionListAttention('attention_cleared', {
+                resolved_revision: this.persistentState.promptRevision || 0,
+            });
         }
         // Only persist to storage on meaningful state changes
         // This is the key optimization: screen/scrollback updates (high frequency)
@@ -1337,7 +1367,10 @@ export class SessionDO implements DurableObject {
         }
 
         // Broadcast to all dashboard viewers (still immediate for real-time feel)
-        if ((attentionChanged || attentionTurnChanged) && (hadPendingAttention || this.hasPendingAttention())) this.notifyMobileAttention();
+        if (((attentionChanged || attentionTurnChanged) && (hadPendingAttention || this.hasPendingAttention())) || attentionClearedNow) {
+            const excludeMobileId = (pageAdvanced || attentionClearedNow) ? this.recentAnswererMobileId() : undefined;
+            this.notifyMobileAttention(excludeMobileId);
+        }
         this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
         if (newQuestion) {
             const stats = this.latestStats();
@@ -1607,8 +1640,46 @@ export class SessionDO implements DurableObject {
             && this.persistentState.answeredRevision !== (this.persistentState.promptRevision || 0);
     }
 
+    private promptPageKey(): string | null {
+        const prompt = this.persistentState.currentPrompt;
+        if (!prompt) return null;
+        if (prompt.prompt_type === 'question') {
+            return prompt.review ? 'review' : `q:${prompt.current_question ?? 0}`;
+        }
+        return prompt.prompt_type;
+    }
+
+    private recentAnswererMobileId(): string | undefined {
+        if (!this.lastAnsweredBy) return undefined;
+        if (Date.now() - this.lastAnsweredBy.at > 5_000) {
+            this.lastAnsweredBy = null;
+            return undefined;
+        }
+        return this.lastAnsweredBy.mobileId;
+    }
+
+    private isIntermediatePromptAction(steps?: KeyStep[], key?: string): boolean {
+        const prompt = this.persistentState.currentPrompt;
+        if (!prompt || prompt.prompt_type !== 'question') return false;
+        if (key === 'escape') return false;
+        if (steps?.length === 1 && steps[0].type === 'key' && steps[0].key === 'escape') return false;
+        const hasEnter = key === 'enter' || steps?.some(s => s.type === 'key' && s.key === 'enter') === true;
+        const hasNav = steps?.some(s => s.type === 'key' && ['left', 'right', 'shift_left', 'shift_right'].includes(s.key)) === true;
+        if (prompt.review) {
+            return hasNav && !hasEnter;
+        }
+        const total = prompt.questions.length;
+        const index = prompt.current_question ?? 0;
+        const current = prompt.questions[index];
+        if (current?.multi_select && !hasEnter && !(hasNav && index + 1 >= total)) return true;
+        if (total > 1 && index + 1 < total) return true;
+        const ui = prompt.ui || '';
+        if (total > 1 && (ui === '' || ui === 'claude' || ui.startsWith('opencode'))) return true;
+        return false;
+    }
+
     /** Answer revisions track every edit; notification identity tracks the question itself. */
-    private updateNotificationIdentity(): boolean {
+    private updateNotificationIdentity(): { changed: boolean; pageAdvanced: boolean } {
         const prompt = this.persistentState.currentPrompt;
         const signature = prompt ? JSON.stringify(prompt.prompt_type === 'question'
             ? { prompt_type: prompt.prompt_type, questions: prompt.questions }
@@ -1617,35 +1688,71 @@ export class SessionDO implements DurableObject {
                 : prompt) : undefined;
         const turn = this.persistentState.attentionPromptCount || 0;
         const kind = this.persistentState.state;
+        const wasLapsed = this.persistentState.notificationLapsed === true;
+        const previousPage = this.persistentState.notificationPage;
+        const nextPage = this.promptPageKey() ?? undefined;
         // Desktops can report a question dialog as a permission request until its
         // hook arrives. While a request is open and has no content yet, a change of
         // kind is the same request.
         const sameOpenRequest = this.persistentState.notificationPrompt === undefined
-            && !this.persistentState.notificationLapsed;
+            && !wasLapsed;
         // Once an unstructured request closes or is answered, a later request in
         // the same turn (even of the same kind) needs a new notification ID.
         const fresh = !this.persistentState.notificationId || turn !== this.persistentState.notificationTurn
             || (kind !== this.persistentState.notificationKind && !sameOpenRequest)
-            || (this.persistentState.notificationLapsed === true
+            || (wasLapsed
                 && (this.persistentState.notificationPrompt === undefined || signature === undefined))
             || (signature !== undefined && this.persistentState.notificationPrompt !== undefined
                 && signature !== this.persistentState.notificationPrompt);
-        const changed = fresh || (signature !== undefined && signature !== this.persistentState.notificationPrompt)
-            || this.persistentState.notificationLapsed === true;
+        let pageAdvanced = false;
+        let changed = fresh || (signature !== undefined && signature !== this.persistentState.notificationPrompt)
+            || wasLapsed;
         if (fresh) {
             this.persistentState.notificationId = crypto.randomUUID();
             this.persistentState.notificationPrompt = undefined;
+            this.persistentState.notificationPage = nextPage;
+            this.persistentState.notificationPageSeq = 0;
+            this.persistentState.notificationPagesSeen = nextPage ? [nextPage] : [];
+        } else if (nextPage) {
+            const seen = this.persistentState.notificationPagesSeen ?? (previousPage ? [previousPage] : []);
+            if (previousPage && nextPage !== previousPage) {
+                const isTransientRepaint = wasLapsed && !this.persistentState.resolutionPushPending && seen.includes(nextPage);
+                if (!isTransientRepaint) {
+                    this.persistentState.notificationPageSeq = (this.persistentState.notificationPageSeq || 0) + 1;
+                    pageAdvanced = true;
+                    changed = true;
+                }
+            }
+            if (this.persistentState.notificationPage !== nextPage) {
+                this.persistentState.notificationPage = nextPage;
+                changed = true;
+            }
+            if (!seen.includes(nextPage)) {
+                this.persistentState.notificationPagesSeen = [...seen, nextPage];
+                changed = true;
+            }
         }
         if (signature !== undefined) this.persistentState.notificationPrompt = signature;
         this.persistentState.notificationTurn = turn;
         this.persistentState.notificationKind = kind;
         this.persistentState.notificationLapsed = false;
-        return changed;
+        return { changed, pageAdvanced };
     }
 
-    private notifyMobileAttention(): void {
+    private notifySessionListAttention(type: 'attention_cleared' | 'prompt_updated', extra: Record<string, unknown>): void {
+        if (!this.sessionInfo) return;
+        const { id, group_id, device_name } = this.sessionInfo;
+        const list = this.env.SESSION_LIST.get(this.env.SESSION_LIST.idFromName('global'));
+        this.state.waitUntil(list.fetch('https://internal/notify', {
+            method: 'POST',
+            body: JSON.stringify({ type, session: { id, group_id, device_name, ...extra } }),
+            headers: { 'Content-Type': 'application/json' },
+        }).then(() => {}).catch(() => {}));
+    }
+
+    private notifyMobileAttention(excludeMobileId?: string): void {
         if (!this.sessionInfo?.group_id) return;
-        this.state.waitUntil(notifyMobilePrompt(this.env, this.sessionInfo.group_id, this.sessionInfo.id)
+        this.state.waitUntil(notifyMobilePrompt(this.env, this.sessionInfo.group_id, this.sessionInfo.id, excludeMobileId)
             .catch(error => console.error('Mobile notification failed:', error)));
     }
 
@@ -1657,18 +1764,30 @@ export class SessionDO implements DurableObject {
             { status: 409, headers: { 'Content-Type': 'application/json' } });
     }
 
-    private async consumePromptRevision(revision: number | undefined): Promise<void> {
+    private async consumePromptRevision(
+        revision: number | undefined,
+        options?: { excludeMobileId?: string; intermediate?: boolean },
+    ): Promise<void> {
         if (revision === undefined) return;
+        const excludeMobileId = options?.excludeMobileId;
+        const intermediate = options?.intermediate === true;
+        if (excludeMobileId) {
+            this.lastAnsweredBy = { mobileId: excludeMobileId, at: Date.now() };
+        }
         // Reserve synchronously before yielding so simultaneous phone replies
         // cannot both reach the terminal. A changed prompt opens a new revision.
         this.persistentState.answeredRevision = revision;
         this.persistentState.unstructuredAttentionBlocked = true;
         this.persistentState.notificationLapsed = true;
+        this.persistentState.resolutionPushPending = intermediate;
         // Connected phones must resolve their panels even if the desktop takes
-        // time to repaint. Push also clears notifications on background devices.
+        // time to repaint. On final answers, clear notifications on other devices immediately.
         this.broadcast({ type: 'prompt', prompt: null });
         await this.state.storage.put('persistentState', this.persistentState);
-        this.notifyMobileAttention();
+        if (!intermediate) {
+            this.notifySessionListAttention('attention_cleared', { resolved_revision: revision });
+            this.notifyMobileAttention(excludeMobileId);
+        }
     }
 
     /**
@@ -1712,8 +1831,10 @@ export class SessionDO implements DurableObject {
         };
 
         try {
+            const excludeMobileId = request.headers.get('X-Answer-Mobile-Id') || undefined;
+            const intermediate = this.isIntermediatePromptAction();
             this.sendToDesktop(message);
-            await this.consumePromptRevision(body.expected_prompt_revision);
+            await this.consumePromptRevision(body.expected_prompt_revision, { excludeMobileId, intermediate });
         } catch (error) {
             console.error('Error sending to desktop:', error);
             return new Response(
@@ -1767,8 +1888,10 @@ export class SessionDO implements DurableObject {
         const message = desktopKeyMessage(body.key);
 
         try {
+            const excludeMobileId = request.headers.get('X-Answer-Mobile-Id') || undefined;
+            const intermediate = this.isIntermediatePromptAction(undefined, body.key);
             this.sendToDesktop(message);
-            await this.consumePromptRevision(body.expected_prompt_revision);
+            await this.consumePromptRevision(body.expected_prompt_revision, { excludeMobileId, intermediate });
         } catch (error) {
             console.error('Error sending key to desktop:', error);
             return new Response(
@@ -1825,8 +1948,10 @@ export class SessionDO implements DurableObject {
         };
 
         try {
+            const excludeMobileId = request.headers.get('X-Answer-Mobile-Id') || undefined;
+            const intermediate = this.isIntermediatePromptAction(body.steps);
             this.sendToDesktop(message);
-            await this.consumePromptRevision(body.expected_prompt_revision);
+            await this.consumePromptRevision(body.expected_prompt_revision, { excludeMobileId, intermediate });
         } catch (error) {
             console.error('Error sending key sequence to desktop:', error);
             return new Response(
@@ -2076,6 +2201,8 @@ export class SessionDO implements DurableObject {
                 topline_history: this.persistentState.lastToplineHistory || [],
                 prompt: attentionPending ? this.persistentState.currentPrompt : null,
                 prompt_revision: this.persistentState.promptRevision || 0,
+                prompt_page: this.promptPageKey(),
+                prompt_page_seq: this.persistentState.notificationPageSeq || 0,
                 attention_pending: attentionPending,
                 notification_id: this.persistentState.notificationId || `legacy:${this.persistentState.promptRevision || 0}`,
                 notification_prompt: this.persistentState.notificationPrompt || null,
@@ -2257,7 +2384,12 @@ export class SessionDO implements DurableObject {
         this.desktopWs = null;
         this.disconnectedAt = Date.now();
         await this.state.storage.put('disconnectedAt', this.disconnectedAt);
-        if (this.hasPendingAttention()) this.notifyMobileAttention();
+        if (this.hasPendingAttention()) {
+            this.notifySessionListAttention('attention_cleared', {
+                resolved_revision: this.persistentState.promptRevision || 0,
+            });
+            this.notifyMobileAttention();
+        }
         if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
             try {
                 this.sendToDesktop({
@@ -2300,7 +2432,12 @@ export class SessionDO implements DurableObject {
         this.desktopWs = null;
         this.disconnectedAt = Date.now();
         await this.state.storage.put('disconnectedAt', this.disconnectedAt);
-        if (this.hasPendingAttention()) this.notifyMobileAttention();
+        if (this.hasPendingAttention()) {
+            this.notifySessionListAttention('attention_cleared', {
+                resolved_revision: this.persistentState.promptRevision || 0,
+            });
+            this.notifyMobileAttention();
+        }
         if (this.persistentState.lastToplineHistory && this.persistentState.lastToplineHistory.length > 0) {
             try {
                 this.sendToDesktop({

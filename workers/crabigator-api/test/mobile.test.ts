@@ -8,6 +8,7 @@ import type { CloudToDesktopMessage } from '../src/types/session';
 import { ensureAccountSchema } from './schema';
 import migration from '../migrations/0022_mobile_push.sql?raw';
 import questionSoundMigration from '../migrations/0031_question_sound.sql?raw';
+import pushFilterMigration from '../migrations/0034_push_filter.sql?raw';
 import appleMigration from '../migrations/0023_apple_push.sql?raw';
 import historyMigration from '../migrations/0024_notification_history.sql?raw';
 
@@ -19,6 +20,7 @@ beforeAll(async () => {
     for (const sql of historyMigration.split(';').map(s => s.trim()).filter(Boolean)) await testEnv.DB.prepare(sql).run();
     for (const sql of appleMigration.split(';').map(s => s.trim()).filter(Boolean)) await testEnv.DB.prepare(sql).run();
     await testEnv.DB.prepare(questionSoundMigration).run();
+    await testEnv.DB.prepare(pushFilterMigration).run();
 });
 
 async function pairedMobile(name: string, group = 'mobile-group') {
@@ -185,7 +187,7 @@ it('sends only refresh hints to current paired devices and removes invalid FCM t
         await notifyMobilePrompt({ ...testEnv, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) }, group, 'session-needing-attention');
         expect(messages).toHaveLength(2);
         for (const message of messages) {
-            expect(message).toEqual({ token: expect.any(String), data: { session_id: 'session-needing-attention' },
+            expect(message).toEqual({ token: expect.any(String), data: { session_id: 'session-needing-attention', resolved_revision: '0' },
                 android: { priority: 'high', ttl: '300s' } });
         }
         expect(messages.map(m => m.token).sort()).toEqual(['firebase-delivery-token-unregistered', 'firebase-delivery-token-valid']);
@@ -327,19 +329,20 @@ it('registers Apple environments and silent defaults, rejecting invalid tokens',
     const mobile = await pairedMobile('apple-registration');
     const register = (body: unknown) => registerPush(mobile.request('/api/mobile/push', body), testEnv);
     expect((await register({ platform: 'ios', token: 'a'.repeat(64), environment: 'sandbox' })).status).toBe(200);
-    expect(await testEnv.DB.prepare('SELECT platform, environment, sound FROM mobile_push_tokens WHERE mobile_id = ?')
-        .bind('apple-registration').first()).toEqual({ platform: 'ios', environment: 'sandbox', sound: 0 });
-    expect((await register({ platform: 'ios', token: 'b'.repeat(64), environment: 'production', sound: true })).status).toBe(200);
-    expect(await testEnv.DB.prepare('SELECT token, environment, sound FROM mobile_push_tokens WHERE mobile_id = ?')
-        .bind('apple-registration').first()).toEqual({ token: 'b'.repeat(64), environment: 'production', sound: 1 });
+    expect(await testEnv.DB.prepare('SELECT platform, environment, sound, supports_filter FROM mobile_push_tokens WHERE mobile_id = ?')
+        .bind('apple-registration').first()).toEqual({ platform: 'ios', environment: 'sandbox', sound: 0, supports_filter: 0 });
+    expect((await register({ platform: 'ios', token: 'b'.repeat(64), environment: 'production', sound: true, supports_filter: true })).status).toBe(200);
+    expect(await testEnv.DB.prepare('SELECT token, environment, sound, supports_filter FROM mobile_push_tokens WHERE mobile_id = ?')
+        .bind('apple-registration').first()).toEqual({ token: 'b'.repeat(64), environment: 'production', sound: 1, supports_filter: 1 });
     for (const body of [
         { token: 'not-a-device-token', environment: 'sandbox' },
         { token: 'b'.repeat(64), environment: 'unknown' },
         { token: 'b'.repeat(64), environment: 'sandbox', sound: 'false' },
+        { token: 'b'.repeat(64), environment: 'sandbox', supports_filter: 'true' },
     ]) expect((await register({ platform: 'ios', ...body })).status).toBe(400);
     expect((await register({ platform: 'android', token: 'firebase-migrated-device-token' })).status).toBe(200);
-    expect(await testEnv.DB.prepare('SELECT platform, environment, sound FROM mobile_push_tokens WHERE mobile_id = ?')
-        .bind('apple-registration').first()).toEqual({ platform: 'android', environment: 'production', sound: 0 });
+    expect(await testEnv.DB.prepare('SELECT platform, environment, sound, supports_filter FROM mobile_push_tokens WHERE mobile_id = ?')
+        .bind('apple-registration').first()).toEqual({ platform: 'android', environment: 'production', sound: 0, supports_filter: 0 });
 });
 
 async function appleCredentials(keyId: string) {
@@ -363,12 +366,16 @@ it('signs Apple alerts and sends silent background refreshes for resolution', as
         await sendApplePush(appleEnv, device, 'apple-session', { pending: true, revision: 7 });
         await sendApplePush(appleEnv, { ...device, environment: 'production' }, 'apple-session', { pending: false, revision: 8 });
         await sendApplePush(appleEnv, { ...device, question_sound: 1 }, 'apple-session', { pending: true, question: true, revision: 9 });
+        await sendApplePush(appleEnv, { ...device, question_sound: 1 }, 'apple-session', { pending: true, question: true, update: true, revision: 10 });
+        await sendApplePush(appleEnv, { ...device, supports_filter: 1 }, 'apple-session', { pending: false, revision: 11 });
+        await sendApplePush({ ...appleEnv, APNS_DISMISS_FILTER: '0' }, { ...device, supports_filter: 1 }, 'apple-session', { pending: false, revision: 12 });
         expect(calls[2].body.aps.sound).toBe('default');
         expect(calls[2].body.question).toBe(true);
         expect(calls[0].url).toContain('api.sandbox.push.apple.com');
         expect(calls[0].headers.get('apns-push-type')).toBe('alert');
         expect(calls[0].headers.get('apns-topic')).toBe('com.newsblur.crabigator');
         expect(calls[0].body.aps['mutable-content']).toBe(1);
+        expect(calls[0].body.aps['content-available']).toBeUndefined();
         expect(calls[0].body.aps.sound).toBeUndefined();
         expect(calls[0].body.session_id).toBe('apple-session');
         expect(calls[0].body.resolved_revision).toBeUndefined();
@@ -380,6 +387,23 @@ it('signs Apple alerts and sends silent background refreshes for resolution', as
         expect(calls[1].headers.get('apns-priority')).toBe('5');
         expect(calls[1].body.aps).toEqual({ 'content-available': 1 });
         expect(calls[1].body.resolved_revision).toBe(8);
+        // Passive page update replaces the card silently without sound.
+        expect(calls[3].headers.get('apns-push-type')).toBe('alert');
+        expect(calls[3].headers.get('apns-priority')).toBe('10');
+        expect(calls[3].body.aps['interruption-level']).toBe('passive');
+        expect(calls[3].body.aps.sound).toBeUndefined();
+        expect(calls[3].body.silent_update).toBe(true);
+        // Filtered dismissal sends a mutable passive alert when the build opts in.
+        expect(calls[4].headers.get('apns-push-type')).toBe('alert');
+        expect(calls[4].headers.get('apns-priority')).toBe('10');
+        expect(calls[4].body.aps['mutable-content']).toBe(1);
+        expect(calls[4].body.aps['interruption-level']).toBe('passive');
+        expect(calls[4].body.dismiss).toBe(true);
+        expect(calls[4].body.resolved_revision).toBe(11);
+        // Server kill switch forces background fallback even for opted-in builds.
+        expect(calls[5].headers.get('apns-push-type')).toBe('background');
+        expect(calls[5].body.dismiss).toBeUndefined();
+        expect(calls[5].body.resolved_revision).toBe(12);
     } finally { mocked.mockRestore(); }
 });
 
@@ -542,9 +566,10 @@ it('sends one Apple alert while answering locally, across concurrent sends and h
         await (instance as unknown as { handleEvent(value: unknown): Promise<void> }).handleEvent(value);
     });
     const snapshot = async () => (await stub.fetch('https://internal/snapshot')).json<{ notification_id: string; prompt_revision: number }>();
-    const calls: string[] = [];
+    const calls: { type: string; silentUpdate: boolean }[] = [];
     const mocked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
-        calls.push(new Headers(init?.headers).get('apns-push-type')!);
+        const body = JSON.parse(String(init?.body));
+        calls.push({ type: new Headers(init?.headers).get('apns-push-type')!, silentUpdate: Boolean(body.silent_update) });
         return new Response(null, { status: 200, headers: { 'apns-id': 'apple-receipt-id' } });
     });
     const notify = () => notifyMobilePrompt(pushEnv, group, sessionId);
@@ -563,7 +588,14 @@ it('sends one Apple alert while answering locally, across concurrent sends and h
         await Promise.all([notify(), notify(), notify()]);
         await event({ type: 'prompt', prompt });
         await notify();
-        for (const edit of [{ cursor_row: 2 }, { checked: [1] }, { custom_text: 'My answer' }, { current_question: 1 }, { review: [{ question: 'Choose?', answer: 'Here' }] }]) {
+        // Cursor, checkbox and typed-text edits must not push again.
+        for (const edit of [{ cursor_row: 2 }, { checked: [1] }, { custom_text: 'My answer' }]) {
+            await event({ type: 'prompt', prompt: { ...prompt, ...edit } });
+            await notify();
+        }
+        expect(calls).toEqual([{ type: 'alert', silentUpdate: false }]);
+        // Advancing to another question page or Review sends a passive in-place update.
+        for (const edit of [{ current_question: 1 }, { review: [{ question: 'Choose?', answer: 'Here' }] }]) {
             await event({ type: 'prompt', prompt: { ...prompt, ...edit } });
             await notify();
         }
@@ -571,26 +603,42 @@ it('sends one Apple alert while answering locally, across concurrent sends and h
         expect((await snapshot()).prompt_revision).toBeGreaterThan(original.prompt_revision);
         await evictDurableObject(stub);
         await notify();
-        expect(calls).toEqual(['alert']);
+        expect(calls).toEqual([
+            { type: 'alert', silentUpdate: false },
+            { type: 'alert', silentUpdate: true },
+            { type: 'alert', silentUpdate: true },
+        ]);
         await event({ type: 'prompt', prompt: null });
         await notify();
-        expect(calls).toEqual(['alert', 'background']);
-        // A transient repaint of the same question must not alert again.
+        expect(calls).toEqual([
+            { type: 'alert', silentUpdate: false },
+            { type: 'alert', silentUpdate: true },
+            { type: 'alert', silentUpdate: true },
+            { type: 'background', silentUpdate: false },
+        ]);
+        // A transient repaint of the same question must not alert or update again.
         await event({ type: 'prompt', prompt });
         await notify();
-        expect(calls).toEqual(['alert', 'background']);
+        expect(calls).toEqual([
+            { type: 'alert', silentUpdate: false },
+            { type: 'alert', silentUpdate: true },
+            { type: 'alert', silentUpdate: true },
+            { type: 'background', silentUpdate: false },
+        ]);
         await event({ type: 'prompt', prompt: { ...prompt, questions: [{ question: 'A different question?', options: [] }] } });
         await notify();
-        expect(calls).toEqual(['alert', 'background', 'alert']);
+        expect(calls).toHaveLength(5);
+        expect(calls[4]).toEqual({ type: 'alert', silentUpdate: false });
         // The same wording on a later user turn is a new request.
         await event({ type: 'state', state: 'thinking' });
         await event({ type: 'stats', prompts: 2 });
         await event({ type: 'prompt', prompt });
         await event({ type: 'state', state: 'question' });
         await notify();
-        expect(calls).toEqual(['alert', 'background', 'alert', 'alert']);
+        expect(calls).toHaveLength(6);
+        expect(calls[5]).toEqual({ type: 'alert', silentUpdate: false });
         const history = await (await notificationHistory(owner.request('/api/mobile/notifications'), testEnv)).json<any>();
-        expect(history.notifications).toHaveLength(4);
+        expect(history.notifications).toHaveLength(6);
         for (const row of history.notifications) {
             expect(row).toMatchObject({ status: 'accepted', mobile_id: 'dedupe-ipad', session_id: sessionId });
             expect(row.attempts).toHaveLength(1);
@@ -754,4 +802,130 @@ it('restores an open question clock from its original alert on upgrade', async (
     await stub.fetch('https://internal/snapshot');
     expect(await testEnv.DB.prepare('SELECT completions_changed_at, completions FROM sessions WHERE id = ?').bind(id).first())
         .toEqual({ completions_changed_at: 200, completions: 3 });
+});
+
+it('broadcasts prompt_updated on page advance and attention_cleared on CLI answer, mobile answer, and disconnect', async () => {
+    const group = 'stream-attention-group', id = 'stream-attention-session';
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const list = testEnv.SESSION_LIST.get(testEnv.SESSION_LIST.idFromName('global'));
+    const viewer = (await list.fetch('https://internal/subscribe?group_id=' + group, { headers: { Upgrade: 'websocket' } })).webSocket!;
+    viewer.accept();
+    const events: { type: string; session?: Record<string, unknown> }[] = [];
+    viewer.addEventListener('message', e => { events.push(JSON.parse(String(e.data))); });
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&group_id=' + group + '&device_name=Desk',
+        { headers: { Upgrade: 'websocket' } })).webSocket!;
+    desktop.accept();
+    const send = (event: unknown) => desktop.send(JSON.stringify(event));
+    const snapshot = async () => (await stub.fetch('https://internal/snapshot')).json<{ prompt_revision: number; prompt_page: string | null; prompt_page_seq: number }>();
+    const questions = [
+        { question: 'First?', options: [{ label: 'One', value: '1' }] },
+        { question: 'Second?', options: [{ label: 'Two', value: '2' }] },
+    ];
+    try {
+        // 1. CLI multi-question advance Q1 -> Q2 broadcasts prompt_updated, then CLI finish broadcasts attention_cleared.
+        send({ type: 'state', state: 'question' });
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 0, questions } });
+        await expect.poll(async () => (await snapshot()).prompt_page).toBe('q:0');
+        events.length = 0;
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 1, questions } });
+        await expect.poll(() => events.find(e => e.type === 'prompt_updated')).toMatchObject({
+            type: 'prompt_updated',
+            session: { id, prompt_page: 'q:1' },
+        });
+        events.length = 0;
+        send({ type: 'prompt', prompt: null });
+        send({ type: 'state', state: 'thinking' });
+        await expect.poll(() => events.find(e => e.type === 'attention_cleared')).toMatchObject({
+            type: 'attention_cleared',
+            session: { id, resolved_revision: expect.any(Number) },
+        });
+
+        // 2. Answering Q1 on mobile defers attention_cleared (intermediate), Q2 broadcasts prompt_updated,
+        //    answering final Q2 broadcasts attention_cleared immediately.
+        events.length = 0;
+        send({ type: 'stats', prompts: 2 });
+        send({ type: 'state', state: 'question' });
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 0, questions } });
+        await expect.poll(async () => (await snapshot()).prompt_page).toBe('q:0');
+        const q1Rev = (await snapshot()).prompt_revision;
+        events.length = 0;
+        const q1Reply = await stub.fetch('https://internal/key-sequence', {
+            method: 'POST',
+            headers: { 'X-Answer-Mobile-Id': 'iphone-1' },
+            body: JSON.stringify({ steps: [{ type: 'text', text: '1' }], expected_prompt_revision: q1Rev }),
+        });
+        expect(q1Reply.status).toBe(200);
+        await q1Reply.text();
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 1, questions } });
+        await expect.poll(() => events.find(e => e.type === 'prompt_updated')).toMatchObject({
+            type: 'prompt_updated',
+            session: { id, prompt_page: 'q:1' },
+        });
+        expect(events.some(e => e.type === 'attention_cleared')).toBe(false);
+
+        const q2Rev = (await snapshot()).prompt_revision;
+        events.length = 0;
+        const q2Reply = await stub.fetch('https://internal/key-sequence', {
+            method: 'POST',
+            headers: { 'X-Answer-Mobile-Id': 'iphone-1' },
+            body: JSON.stringify({ steps: [{ type: 'text', text: '1' }], expected_prompt_revision: q2Rev }),
+        });
+        expect(q2Reply.status).toBe(200);
+        await q2Reply.text();
+        await expect.poll(() => events.find(e => e.type === 'attention_cleared')).toMatchObject({
+            type: 'attention_cleared',
+            session: { id, resolved_revision: q2Rev },
+        });
+
+        // 3. Intermediate answer where desktop unexpectedly ends the prompt still broadcasts attention_cleared.
+        send({ type: 'stats', prompts: 3 });
+        send({ type: 'state', state: 'question' });
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 0, questions } });
+        await expect.poll(async () => (await snapshot()).prompt_page).toBe('q:0');
+        const abortedRev = (await snapshot()).prompt_revision;
+        events.length = 0;
+        const abortedReply = await stub.fetch('https://internal/key-sequence', {
+            method: 'POST',
+            body: JSON.stringify({ steps: [{ type: 'text', text: '1' }], expected_prompt_revision: abortedRev }),
+        });
+        expect(abortedReply.status).toBe(200);
+        await abortedReply.text();
+        expect(events.some(e => e.type === 'attention_cleared')).toBe(false);
+        send({ type: 'state', state: 'ready' });
+        await expect.poll(() => events.find(e => e.type === 'attention_cleared')).toMatchObject({
+            type: 'attention_cleared',
+            session: { id },
+        });
+
+        // 4. Desktop disconnect while attention is pending broadcasts attention_cleared.
+        send({ type: 'stats', prompts: 4 });
+        send({ type: 'state', state: 'question' });
+        send({ type: 'prompt', prompt: { prompt_type: 'question', ui: 'antigravity', current_question: 0, questions: [questions[0]] } });
+        await expect.poll(async () => (await snapshot()).prompt_page).toBe('q:0');
+        events.length = 0;
+        desktop.close();
+        await expect.poll(() => events.find(e => e.type === 'attention_cleared')).toMatchObject({
+            type: 'attention_cleared',
+            session: { id },
+        });
+    } finally { viewer.close(); desktop.close(); }
+});
+
+it('excludes the answering mobile device from its own dismissal push while notifying other devices', async () => {
+    const group = 'exclude-answerer-group', sessionId = 'exclude-answerer-session';
+    const iphone = await pairedMobile('answer-iphone', group);
+    const mac = await pairedMobile('answer-mac', group);
+    await registerPush(iphone.request('/api/mobile/push', { platform: 'ios', token: '1'.repeat(64), environment: 'sandbox' }), testEnv);
+    await registerPush(mac.request('/api/mobile/push', { platform: 'ios', token: '2'.repeat(64), environment: 'sandbox' }), testEnv);
+    const { account } = await appleCredentials('EXCLUDE');
+    const pushEnv = { ...testEnv, APNS_CREDENTIALS: JSON.stringify(account) };
+    const sentTokens: string[] = [];
+    const mocked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        sentTokens.push(String(input).split('/').pop()!);
+        return new Response(null, { status: 200 });
+    });
+    try {
+        await notifyMobilePrompt(pushEnv, group, sessionId, 'answer-iphone');
+        expect(sentTokens).toEqual(['2'.repeat(64)]);
+    } finally { mocked.mockRestore(); }
 });

@@ -118,6 +118,12 @@ export const sseJs = `
                     if (typeof loadPrBoard === 'function') loadPrBoard(typeof toplineVisible !== 'undefined' && toplineVisible);
                     break;
 
+                case 'attention_cleared':
+                    if (event.session?.id && typeof dismissQuestionNotification === 'function') {
+                        dismissQuestionNotification(event.session.id);
+                    }
+                    break;
+
                 case 'created':
                     // New session - keep the full list, then render only sessions allowed by plan.
                     if (event.session) {
@@ -130,6 +136,10 @@ export const sseJs = `
                 case 'updated':
                     // Session updated - merge activity/state changes, then recompute visibility.
                     if (event.session && event.session.id) {
+                        if ((event.session.state && !['question', 'permission'].includes(event.session.state))
+                            || event.session.is_active === false || event.session.ended_at != null) {
+                            if (typeof dismissQuestionNotification === 'function') dismissQuestionNotification(event.session.id);
+                        }
                         mergeSessionListUpdate(event.session);
                         syncRenderedSessions();
                         if (typeof renderToplineBody === 'function') renderToplineBody();
@@ -143,6 +153,7 @@ export const sseJs = `
                 case 'deleted':
                     // Session deleted - remove from view
                     if (event.session && event.session.id) {
+                        if (typeof dismissQuestionNotification === 'function') dismissQuestionNotification(event.session.id);
                         allSessions = allSessions.filter(s => s.id !== event.session.id);
                         syncRenderedSessions();
                         if (sessions.size === 0) {

@@ -1,5 +1,6 @@
 export const questionSoundJs = `
         let questionAudio;
+        const activeQuestionNotifications = new Map();
         function questionSoundEnabled() {
             return localStorage.getItem('questionSound') !== 'off';
         }
@@ -18,12 +19,24 @@ export const questionSoundJs = `
             if (enabled) unlockQuestionAudio();
         }
 
+        function dismissQuestionNotification(sessionId) {
+            const existing = activeQuestionNotifications.get(sessionId);
+            if (!existing) return;
+            activeQuestionNotifications.delete(sessionId);
+            try { existing.close(); } catch {}
+        }
+
         function playQuestionSound(session) {
             if ((singleSessionId && !sessionMatchesFocus(session)) || !questionSoundEnabled()) return;
             // Use the system notification sound when the browser can deliver it.
             if (window.Notification?.permission === 'granted') {
                 try {
-                    new Notification('Crabigator', { body: 'A session has a question.', tag: 'question-' + session.id, renotify: true });
+                    dismissQuestionNotification(session.id);
+                    const note = new Notification('Crabigator', { body: 'A session has a question.', tag: 'question-' + session.id, renotify: true });
+                    activeQuestionNotifications.set(session.id, note);
+                    note.onclose = () => {
+                        if (activeQuestionNotifications.get(session.id) === note) activeQuestionNotifications.delete(session.id);
+                    };
                     return;
                 } catch { /* Some mobile browsers only support service worker notifications. */ }
             }

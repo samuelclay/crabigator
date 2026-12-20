@@ -580,7 +580,9 @@ router.post('/api/sessions/:id/answer', async (request, env, params) => {
     const stub = env.SESSION.get(doId);
     const url = new URL(request.url);
     url.pathname = '/answer';
-    return stub.fetch(new Request(url.toString(), request));
+    const forwarded = new Request(url.toString(), request);
+    if (access.auth.mobile_id) forwarded.headers.set('X-Answer-Mobile-Id', access.auth.mobile_id);
+    return stub.fetch(forwarded);
 });
 
 // Send key command from dashboard (no auth required)
@@ -595,7 +597,9 @@ router.post('/api/sessions/:id/key', async (request, env, params) => {
     const stub = env.SESSION.get(doId);
     const url = new URL(request.url);
     url.pathname = '/key';
-    return stub.fetch(new Request(url.toString(), request));
+    const forwarded = new Request(url.toString(), request);
+    if (access.auth.mobile_id) forwarded.headers.set('X-Answer-Mobile-Id', access.auth.mobile_id);
+    return stub.fetch(forwarded);
 });
 
 // Send key sequence from dashboard (no auth required)
@@ -610,7 +614,9 @@ router.post('/api/sessions/:id/key-sequence', async (request, env, params) => {
     const stub = env.SESSION.get(doId);
     const url = new URL(request.url);
     url.pathname = '/key-sequence';
-    return stub.fetch(new Request(url.toString(), request));
+    const forwarded = new Request(url.toString(), request);
+    if (access.auth.mobile_id) forwarded.headers.set('X-Answer-Mobile-Id', access.auth.mobile_id);
+    return stub.fetch(forwarded);
 });
 
 // Save draft input text (for input persistence across deploys)

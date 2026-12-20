@@ -53,15 +53,15 @@ async function accessToken(account: ServiceAccount, deadline: number): Promise<s
     return result.access_token;
 }
 
-/** Push carries no prompt text. Devices fetch current prompts; Apple resolutions
- * also carry a revision so old notifications can be removed without a fetch. */
-export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: string): Promise<void> {
+/** Push carries no prompt text. Devices fetch current prompts; resolutions also
+ * carry a revision so old notifications can be removed immediately without a fetch. */
+export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: string, excludeMobileId?: string): Promise<void> {
     if (!env.FIREBASE_SERVICE_ACCOUNT && !env.APNS_CREDENTIALS) return;
     const deadline = Date.now() + 25000;
-    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound, p.question_sound FROM mobile_push_tokens p
+    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound, p.question_sound, p.supports_filter FROM mobile_push_tokens p
         JOIN linked_devices l ON l.mobile_id = p.mobile_id AND l.mobile_token_hash = p.token_hash
         JOIN devices d ON d.id = l.desktop_id
-        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number; question_sound: number | null }>();
+        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number; question_sound: number | null; supports_filter: number }>();
     if (!rows.results.length) return;
     // Cache each platform's preparation independently. A provider outage must not
     // prevent the other platform from receiving its notifications.
@@ -72,12 +72,19 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
     })();
     const stub = env.SESSION.get(env.SESSION.idFromName(sessionId));
     type Snapshot = { state: string; prompt?: { prompt_type?: string }; attention_pending: boolean; desktop_connected: boolean;
-        notification_id: string; notification_prompt: string | null; prompt_revision: number; title: string | null };
+        notification_id: string; notification_prompt: string | null; prompt_revision: number; prompt_page_seq?: number; title: string | null };
     const isQuestion = (s: Snapshot) => s.state === 'question' || s.prompt?.prompt_type === 'question';
     // A silent permission banner can precede a question while the desktop
     // identifies its prompt. Reserve the audible question separately in that case.
     const alertKey = (s: Snapshot, device: { sound: number; question_sound: number | null }) =>
         !isQuestion(s) && !device.sound && device.question_sound ? s.notification_id + ':silent' : s.notification_id;
+    const applePageSeq = (s: Snapshot) => s.prompt_page_seq || 0;
+    const appleKindAndKey = (s: Snapshot, device: { sound: number; question_sound: number | null }, isPending: boolean) => {
+        if (!isPending) return { kind: 'refresh', key: `${s.prompt_revision}:${isPending}:${s.desktop_connected}`, update: false };
+        const pageSeq = applePageSeq(s);
+        if (pageSeq > 0) return { kind: 'update', key: `${s.notification_id}:page:${pageSeq}`, update: true };
+        return { kind: 'alert', key: alertKey(s, device), update: false };
+    };
     const readSnapshot = async () => {
         const response = await stub.fetch('https://internal/snapshot');
         if (!response.ok) throw new Error('Could not read notification state');
@@ -86,14 +93,17 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
     const snapshot = await readSnapshot();
     const pending = Boolean(snapshot.attention_pending && snapshot.desktop_connected);
     const deliveries = await Promise.allSettled(rows.results.map(async row => {
+        // The device that just answered already updates or clears its own notification.
+        if (excludeMobileId && row.mobile_id === excludeMobileId) return;
         // Revoked/expired credentials must stop background delivery as well as API access.
         if (!await env.TOKENS.get(`mobile:${row.token_hash}`)) return;
         if (row.platform === 'ios' ? !env.APNS_CREDENTIALS : !env.FIREBASE_SERVICE_ACCOUNT) return;
-        // Apple edits must not make another banner. Android data pushes refresh its
-        // existing panel, so those follow the answer revision instead.
-        const kind = row.platform === 'ios' && pending ? 'alert' : 'refresh';
-        const key = kind === 'alert' ? alertKey(snapshot, row)
-            : `${snapshot.prompt_revision}:${pending}:${snapshot.desktop_connected}`;
+        // Apple alerts once per question set, then sends passive in-place updates
+        // when the active question page changes (Q1 -> Q2 -> Q3 -> Review).
+        // Android data pushes refresh its existing panel on every answer revision.
+        const appleTarget = row.platform === 'ios' ? appleKindAndKey(snapshot, row, pending) : null;
+        const kind = appleTarget ? appleTarget.kind : 'refresh';
+        const key = appleTarget ? appleTarget.key : `${snapshot.prompt_revision}:${pending}:${snapshot.desktop_connected}`;
         const claim = await env.DB.prepare(`INSERT INTO notification_deliveries
             (id, group_id, session_id, mobile_id, platform, environment, notification_key, kind,
              prompt_revision, session_title, prompt_snapshot, created_at)
@@ -115,10 +125,12 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
             // Do not promote a queued resolution into a fresh alert or send a prompt
             // that was answered while credentials and the audit reservation loaded.
             const current = await readSnapshot();
+            const currentPending = Boolean(current.attention_pending && current.desktop_connected);
+            const currentAppleTarget = row.platform === 'ios' ? appleKindAndKey(current, row, currentPending) : null;
             if (current.notification_id !== snapshot.notification_id
-                || (kind === 'alert' && alertKey(current, row) !== key)
-                || Boolean(current.attention_pending && current.desktop_connected) !== pending
-                || (kind === 'refresh' && pending && current.prompt_revision !== snapshot.prompt_revision)) {
+                || currentPending !== pending
+                || (row.platform === 'ios' && pending && (currentAppleTarget!.kind !== kind || currentAppleTarget!.key !== key))
+                || (row.platform !== 'ios' && pending && current.prompt_revision !== snapshot.prompt_revision)) {
                 superseded = true;
                 await env.DB.prepare("UPDATE notification_deliveries SET status = 'superseded', completed_at = ? WHERE id = ?")
                     .bind(Date.now(), id).run();
@@ -128,12 +140,15 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
                 // Thinking/complete updates advance the revision without scheduling
                 // another dismissal. Keep the resolution and use its latest revision.
                 await sendApplePush(env, row, sessionId, { pending, revision: current.prompt_revision,
-                    question: isQuestion(current) }, send);
+                    question: isQuestion(current), update: appleTarget!.update }, send);
             } else {
                 const { account, bearer } = firebaseAuth!;
+                const data: Record<string, string> = pending
+                    ? { session_id: sessionId }
+                    : { session_id: sessionId, resolved_revision: String(current.prompt_revision) };
                 const response = await fetchWithRetry(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
                     method: 'POST', headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ message: { token: row.token, data: { session_id: sessionId },
+                    body: JSON.stringify({ message: { token: row.token, data,
                         android: { priority: 'high', ttl: '300s' } } }),
                 }, deadline, send);
                 if (!response.ok) {
