@@ -3,9 +3,9 @@ require 'xcodeproj'
 require 'fileutils'
 require 'digest'
 
-# Flip to true after Apple approves `com.apple.developer.usernotifications.filtering`
-# for `com.newsblur.crabigator.NotificationService`, then re-run this script.
-ENABLE_NOTIFICATION_FILTERING = false
+# Enabled for `com.newsblur.crabigator.NotificationService` with Apple's
+# `com.apple.developer.usernotifications.filtering` entitlement.
+ENABLE_NOTIFICATION_FILTERING = true
 
 # Number objects in creation order instead of at random, so running this
 # script again produces the same project file.
