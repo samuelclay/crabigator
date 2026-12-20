@@ -20,6 +20,48 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal sealed class NotificationStreamAction {
+    object ReconcileAll : NotificationStreamAction()
+    data class RemoveResolved(val id: String, val revision: Long) : NotificationStreamAction()
+    data class Remove(val id: String) : NotificationStreamAction()
+    data class Reconcile(val id: String) : NotificationStreamAction()
+}
+
+internal fun notificationStreamAction(event: JSONObject): NotificationStreamAction? {
+    val type = event.text("type")
+    if (type == "connected") return NotificationStreamAction.ReconcileAll
+    val session = event.optJSONObject("session") ?: return null
+    val id = session.text("id")
+    if (id.isEmpty()) return null
+    return when (type) {
+        "attention_cleared" -> {
+            val revision = if (session.has("resolved_revision") && !session.isNull("resolved_revision")) {
+                session.optLong("resolved_revision", -1L)
+            } else -1L
+            if (revision >= 0L) NotificationStreamAction.RemoveResolved(id, revision)
+            else NotificationStreamAction.Reconcile(id)
+        }
+        "prompt_updated", "question" -> NotificationStreamAction.Reconcile(id)
+        "deleted" -> NotificationStreamAction.Remove(id)
+        "updated" -> {
+            if (session.has("is_active") && !session.optBoolean("is_active", true)) {
+                NotificationStreamAction.Remove(id)
+            } else if (session.has("ended_at") && !session.isNull("ended_at")) {
+                NotificationStreamAction.Remove(id)
+            } else {
+                val state = session.text("state")
+                if (state.isEmpty()) null else NotificationStreamAction.Reconcile(id)
+            }
+        }
+        else -> null
+    }
+}
+
+internal fun shouldCancelResolvedNotification(shownRevision: Long?, resolvedRevision: Long): Boolean {
+    if (resolvedRevision < 0L) return false
+    return shownRevision == null || shownRevision < 0L || shownRevision <= resolvedRevision
+}
+
 class CrabigatorApplication : Application() {
     override fun onCreate() { super.onCreate(); Notifications.channel(this) }
 }
@@ -75,6 +117,32 @@ object Notifications {
             snap.text("notification_id"), snap.text("state") == "question" || prompt.text("prompt_type") == "question")
     }
     fun cancel(context: Context, id: String) { NotificationManagerCompat.from(context).cancel(id, 1) }
+
+    /** Synchronously clears a delivered notification when its revision is at or below
+     * `resolvedRevision` (or has no revision, e.g. a fallback error banner). */
+    fun removeResolved(context: Context, id: String, resolvedRevision: Long): Boolean {
+        if (resolvedRevision < 0L) return false
+        val active = context.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.tag == id && it.id == 1 } ?: return false
+        val shown = active.notification.extras?.takeIf { it.containsKey("revision") }?.getLong("revision", -1L)
+        if (!shouldCancelResolvedNotification(shown, resolvedRevision)) return false
+        cancel(context, id)
+        return true
+    }
+
+    /** Reconciles active notifications against a freshly fetched board without extra
+     * network requests for sessions that are clearly no longer waiting. */
+    fun reconcileFromBoard(context: Context, sessions: List<Session>) {
+        val activeTags = context.getSystemService(NotificationManager::class.java).activeNotifications
+            .mapNotNull { it.tag }.distinct()
+        if (activeTags.isEmpty()) return
+        val byId = sessions.associateBy { it.id }
+        for (tag in activeTags) {
+            val session = byId[tag]
+            if (session != null && !session.attention) cancel(context, tag)
+            else reconcile(context, tag)
+        }
+    }
     @Suppress("MissingPermission")
     fun show(context: Context, id: String, title: String, prompt: JSONObject, revision: Long,
              notificationId: String = "", question: Boolean = prompt.text("prompt_type") == "question" || prompt.text("state") == "question") {
@@ -89,7 +157,8 @@ object Notifications {
         val sameRequest = notificationId.isEmpty() || previous?.getString("notification_id") == notificationId
         val formerlySilentPermission = previous?.getBoolean("silent_permission") == true
         val sound = if (question) questionSoundEnabled(context) else soundEnabled(context)
-        val builder = builder(context, sound).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setOnlyAlertOnce(sameRequest && !(question && formerlySilentPermission)).setAutoCancel(false).setAllowSystemGeneratedContextualActions(false).setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(3600000).setExtras(android.os.Bundle().apply { putString("session_id", id); putLong("revision", revision); putString("notification_id", notificationId); putBoolean("silent_permission", !question && !sound) })
+        val subText = PromptActions.pageCounter(prompt)?.let { if (" of " in it) "Question $it" else it }
+        val builder = builder(context, sound).setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setSubText(subText).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(open).setOnlyAlertOnce(sameRequest && !(question && formerlySilentPermission)).setAutoCancel(false).setAllowSystemGeneratedContextualActions(false).setCategory(NotificationCompat.CATEGORY_MESSAGE).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setTimeoutAfter(3600000).setExtras(android.os.Bundle().apply { putString("session_id", id); putLong("revision", revision); putString("notification_id", notificationId); putBoolean("silent_permission", !question && !sound) })
         fun pending(action: String, option: Int = -1, mutable: Boolean = false): PendingIntent {
             val intent = Intent(context, ReplyReceiver::class.java).setAction(action).setData(android.net.Uri.parse("crabigator://reply/$id/$revision/$option")).putExtra("session_id", id).putExtra("revision", revision).putExtra("option", option)
             return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
@@ -137,7 +206,20 @@ object Notifications {
     }
 }
 class PushService : FirebaseMessagingService() {
-    override fun onMessageReceived(message: RemoteMessage) { if (BuildConfig.DEBUG) android.util.Log.d("CrabigatorPush", "FCM message received"); message.data["session_id"]?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,100}")) }?.let { Notifications.reconcile(this, it) } }
+    override fun onMessageReceived(message: RemoteMessage) {
+        if (BuildConfig.DEBUG) android.util.Log.d("CrabigatorPush", "FCM message received")
+        val id = message.data["session_id"]?.takeIf { it.matches(Regex("[A-Za-z0-9-]{1,100}")) } ?: return
+        val resolved = message.data["resolved_revision"]?.toLongOrNull()
+        if (resolved != null && resolved >= 0L) {
+            // Cancel immediately without waiting on WorkManager or a network round-trip.
+            Notifications.removeResolved(this, id, resolved)
+            val others = getSystemService(NotificationManager::class.java).activeNotifications
+                .any { it.tag != null && it.tag != id }
+            if (others) Notifications.reconcile(this)
+            return
+        }
+        Notifications.reconcile(this, id)
+    }
     override fun onNewToken(token: String) { Notifications.register(this, Api(Credentials(this))) }
     override fun onDeletedMessages() { Notifications.reconcile(this) }
 }
@@ -195,7 +277,10 @@ class NotificationWorker(context: Context, params: WorkerParameters) : Coroutine
                 val shown = applicationContext.getSystemService(NotificationManager::class.java).activeNotifications.mapNotNull { it.tag }
                 (live + shown).distinct()
             }
-            ids.forEach { Notifications.sync(applicationContext, it, api) }; Result.success()
+            coroutineScope {
+                ids.map { sessionId -> async { Notifications.sync(applicationContext, sessionId, api) } }.awaitAll()
+            }
+            Result.success()
         } catch (e: Exception) { if (e is CancellationException) throw e; if (runAttemptCount < 3) Result.retry() else Result.failure() }
     }
 }

@@ -78,14 +78,17 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
         state.update { s -> if (expected == null || s.suggestion == expected) s.copy(suggestion = null) else s }
     }
     private var socket: WebSocket? = null
+    private var listSocket: WebSocket? = null
     private var polling: Job? = null
     private var heartbeat: Job? = null
     private var reconnect: Job? = null
+    private var listReconnect: Job? = null
     private var foreground = false
     private var pairing = false
     private var rosterEpoch = 0L
     private var selectionEpoch = 0L
     private var connectionEpoch = 0L
+    private var listEpoch = 0L
     private var snapshotRequest = 0L
     private var restoreSelection = true
     fun start() {
@@ -93,15 +96,52 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
         if (!state.value.paired || polling?.isActive == true) return
         polling = viewModelScope.launch { while (isActive) { refresh(); delay(12000) } }
         state.value.selected?.let { connect(it.id) }
+        connectSessionListStream()
         Notifications.register(getApplication(), api)
         Notifications.reconcile(getApplication())
+    }
+    private fun disconnectListStream() {
+        listEpoch++
+        listReconnect?.cancel(); listReconnect = null
+        listSocket?.cancel(); listSocket = null
+    }
+    private fun connectSessionListStream() {
+        disconnectListStream()
+        if (!foreground || !state.value.paired) return
+        val epoch = listEpoch
+        listSocket = api.client.newWebSocket(api.request("/api/sessions/stream").build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                viewModelScope.launch {
+                    if (listSocket !== webSocket || listEpoch != epoch) return@launch
+                    runCatching { JSONObject(text) }.onSuccess { event ->
+                        when (val action = notificationStreamAction(event)) {
+                            NotificationStreamAction.ReconcileAll -> Notifications.reconcile(getApplication())
+                            is NotificationStreamAction.RemoveResolved -> Notifications.removeResolved(getApplication(), action.id, action.revision)
+                            is NotificationStreamAction.Remove -> Notifications.cancel(getApplication(), action.id)
+                            is NotificationStreamAction.Reconcile -> Notifications.reconcile(getApplication(), action.id)
+                            null -> Unit
+                        }
+                    }
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { viewModelScope.launch { retryListStream(webSocket, epoch) } }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { viewModelScope.launch { retryListStream(webSocket, epoch) } }
+        })
+    }
+    private fun retryListStream(ws: WebSocket, epoch: Long) {
+        if (listSocket !== ws || listEpoch != epoch || !foreground || !state.value.paired) return
+        listReconnect?.cancel()
+        listReconnect = viewModelScope.launch {
+            delay(3000)
+            if (listEpoch == epoch && foreground && state.value.paired) connectSessionListStream()
+        }
     }
     private fun disconnect() {
         connectionEpoch++; snapshotRequest++
         heartbeat?.cancel(); reconnect?.cancel(); socket?.cancel(); socket = null
         state.update { it.copy(connected = false, desktopStatusKnown = false, revision = null) }
     }
-    fun stop() { foreground = false; rosterEpoch++; polling?.cancel(); polling = null; disconnect() }
+    fun stop() { foreground = false; rosterEpoch++; polling?.cancel(); polling = null; disconnect(); disconnectListStream() }
     fun pair(code: String, origin: String) = viewModelScope.launch {
         if (pairing) return@launch
         pairing = true
@@ -135,6 +175,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             val prs = data.array("prs").map(PullRequest::parse)
             val sessions = (data.array("sessions").map(Session::parse) + prs.flatMap { it.sessions }).distinctBy { it.id }
             state.update { it.copy(prs = prs, sessions = sessions, rosterStatus = RosterStatus.Ready, error = null) }
+            Notifications.reconcileFromBoard(getApplication(), sessions)
             if (restoreSelection) {
                 restoreSelection = false
                 navigation.value.selectedId?.let { id ->
