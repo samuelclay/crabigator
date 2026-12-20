@@ -74,6 +74,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
             await Notifications.shared.installCategories(); UIApplication.shared.registerForRemoteNotifications()
+            #if targetEnvironment(macCatalyst)
+            Notifications.shared.startStream()
+            #endif
             #if DEBUG
             // Posts a prompt notification from a snapshot, or from a live session's
             // current one, through the service extension's code, for device checks.
@@ -95,18 +98,32 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { Credentials.defaults.set(error.localizedDescription, forKey: "pushError") }
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any], fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
-        Task {
-            await NotificationContent.removeResolved(by: userInfo)
+        Task { @MainActor in
+            let removed = await NotificationContent.removeResolved(by: userInfo)
             // iOS can retain only the latest background push while we are suspended.
-            // Every wake must also clean up questions from the other sessions.
-            await Notifications.shared.reconcile()
-            completionHandler(.newData)
+            // Clean up any other delivered notifications within a tight budget so
+            // slow networks never penalize future silent push deliveries.
+            let remaining = await UNUserNotificationCenter.current().deliveredNotifications()
+            if !remaining.isEmpty {
+                await Notifications.shared.reconcileBackground(timeout: .seconds(5))
+            } else {
+                await Notifications.shared.refreshWatchActivity()
+            }
+            completionHandler(removed > 0 || !remaining.isEmpty ? .newData : .noData)
         }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        Task {
+        Task { @MainActor in
             let info = notification.request.content.userInfo
-            if let id = info["session_id"] as? String, let snap = try? await API.shared.snapshot(id), !snap.bool("attention_pending") { completionHandler([]); return }
+            if let id = info["session_id"] as? String, let snap = try? await API.shared.snapshot(id), !NotificationContent.answerable(snap) {
+                await NotificationContent.remove(id: id)
+                await Notifications.shared.refreshWatchActivity()
+                completionHandler([]); return
+            }
+            await Notifications.shared.refreshWatchActivity(expectingDelivery: true)
+            if notification.request.content.interruptionLevel == .passive && notification.request.content.sound == nil {
+                completionHandler([.list]); return
+            }
             completionHandler(notification.request.content.sound != nil ? [.banner, .list, .sound] : [.banner, .list])
         }
     }

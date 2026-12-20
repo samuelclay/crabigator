@@ -3,6 +3,10 @@ require 'xcodeproj'
 require 'fileutils'
 require 'digest'
 
+# Flip to true after Apple approves `com.apple.developer.usernotifications.filtering`
+# for `com.newsblur.crabigator.NotificationService`, then re-run this script.
+ENABLE_NOTIFICATION_FILTERING = false
+
 # Number objects in creation order instead of at random, so running this
 # script again produces the same project file.
 class Xcodeproj::Project
@@ -37,7 +41,10 @@ apply_base = lambda do |target|
       'ENABLE_USER_SCRIPT_SANDBOXING' => 'YES', 'SWIFT_EMIT_LOC_STRINGS' => 'YES',
       'ASSETCATALOG_COMPILER_APPICON_NAME' => target == app ? 'AppIcon' : '',
       'SWIFT_OPTIMIZATION_LEVEL' => config.name == 'Debug' ? '-Onone' : '-O',
-      'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => config.name == 'Debug' ? 'DEBUG' : '',
+      'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => [
+        (config.name == 'Debug' ? 'DEBUG' : nil),
+        (ENABLE_NOTIFICATION_FILTERING ? 'CRABIGATOR_NOTIFICATION_FILTERING' : nil),
+      ].compact.join(' '),
     })
   end
 end
@@ -123,6 +130,18 @@ content.add_system_framework('UserNotificationsUI')
 end
 app.add_dependency(content)
 phase.add_file_reference(content.product_reference).settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
+%w[NotificationService/NotificationService.entitlements NotificationService/NotificationService.mac.entitlements].each do |rel|
+  path = File.join(root, rel)
+  next unless File.exist?(path)
+  text = File.read(path)
+  entry = "\t<key>com.apple.developer.usernotifications.filtering</key>\n\t<true/>\n"
+  updated = if ENABLE_NOTIFICATION_FILTERING
+    text.include?('com.apple.developer.usernotifications.filtering') ? text : text.sub("</dict>", "#{entry}</dict>")
+  else
+    text.gsub(/\t<key>com\.apple\.developer\.usernotifications\.filtering<\/key>\n\t<true\/>\n/, '')
+  end
+  File.write(path, updated) if updated != text
+end
 project.root_object.attributes['TargetAttributes'] = { app.uuid => {'SystemCapabilities' => {'com.apple.Push' => {'enabled' => 1}, 'com.apple.ApplicationGroups.iOS' => {'enabled' => 1}}} }
 project.save
 scheme = Xcodeproj::XCScheme.new

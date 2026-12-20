@@ -264,9 +264,16 @@ import OSLog
                 try? await Task.sleep(for: .seconds(12))
             }
         }
-        stream.start(); Task { await Notifications.shared.register(); await Notifications.shared.reconcile() }
+        stream.start()
+        Notifications.shared.startStream()
+        Task { await Notifications.shared.register(); await Notifications.shared.reconcile() }
     }
-    func stop() { foreground = false; stream.foreground = false; epoch += 1; polling?.cancel(); polling = nil; stream.stop() }
+    func stop() {
+        foreground = false; stream.foreground = false; epoch += 1; polling?.cancel(); polling = nil; stream.stop()
+        #if !targetEnvironment(macCatalyst)
+        Notifications.shared.stopStream()
+        #endif
+    }
     func refresh() async {
         let generation = epoch
         if rosterStatus != .ready { rosterStatus = .loading }
@@ -278,6 +285,7 @@ import OSLog
             var seen = Set<String>()
             sessions = (result.array("sessions").map(Session.init) + prs.flatMap(\.sessions)).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
             rosterStatus = .ready; error = nil; updateOrder()
+            Task { await Notifications.shared.reconcileFromBoard(sessions) }
             if let id = pendingOpen {
                 pendingOpen = nil
                 if let session = sessions.first(where: { $0.id == id }) { select(session, order: sessions) }

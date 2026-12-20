@@ -1185,12 +1185,63 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(NotificationContent.content(snapshot, id: "s").body, "Which pizza crust?\n" + labels.joined(separator: " · "))
     }
     func testDelayedResolutionRemovesOnlyAnsweredRevisionsFromItsSession() {
+        let fallback = UNMutableNotificationContent()
+        fallback.userInfo = ["session_id": "session"]
+        let otherFallback = UNMutableNotificationContent()
+        otherFallback.userInfo = ["session_id": "other-session"]
         let requests = [("old", "session", 4), ("answered", "session", 5), ("new", "session", 6), ("other", "other-session", 4)].map { name, session, revision in
             UNNotificationRequest(identifier: name, content: NotificationContent.content(["prompt_revision": revision], id: session), trigger: nil)
-        }
-        XCTAssertEqual(NotificationContent.resolvedRequests(requests, by: ["session_id": "session", "resolved_revision": 5]), ["old", "answered"])
+        } + [
+            UNNotificationRequest(identifier: "fallback", content: fallback, trigger: nil),
+            UNNotificationRequest(identifier: "other-fallback", content: otherFallback, trigger: nil),
+        ]
+        XCTAssertEqual(NotificationContent.resolvedRequests(requests, by: ["session_id": "session", "resolved_revision": 5]), ["old", "answered", "fallback"])
         XCTAssertTrue(NotificationContent.resolvedRequests(requests, by: ["session_id": "session"]).isEmpty)
         XCTAssertTrue(NotificationContent.resolvedRequests(requests, by: ["session_id": "session", "resolved_revision": -1]).isEmpty)
+    }
+
+    func testSilentReplacementUpdatesOnPageChangeAndSkipsCursorMoves() {
+        let questions: [JSON] = [
+            ["question": "First?", "options": [["label": "A"], ["label": "B"]]],
+            ["question": "Second?", "options": [["label": "C"], ["label": "D"]]],
+        ]
+        let q1: JSON = ["title": "Session", "state": "question", "attention_pending": true, "desktop_connected": true,
+                        "prompt_revision": 10, "prompt": ["prompt_type": "question", "current_question": 0, "cursor_row": 1, "questions": questions]]
+        let q1Cursor: JSON = ["title": "Session", "state": "question", "attention_pending": true, "desktop_connected": true,
+                              "prompt_revision": 11, "prompt": ["prompt_type": "question", "current_question": 0, "cursor_row": 2, "questions": questions]]
+        let q2: JSON = ["title": "Session", "state": "question", "attention_pending": true, "desktop_connected": true,
+                        "prompt_revision": 12, "prompt": ["prompt_type": "question", "current_question": 1, "cursor_row": 1, "questions": questions]]
+        let review: JSON = ["title": "Session", "state": "question", "attention_pending": true, "desktop_connected": true,
+                            "prompt_revision": 13, "prompt": ["prompt_type": "question", "review": [["question": "First?", "answer": "A"]], "questions": questions]]
+        let deliveredQ1 = [UNNotificationRequest(identifier: "s1", content: NotificationContent.content(q1, id: "s1"), trigger: nil)]
+        let deliveredQ2 = [UNNotificationRequest(identifier: "s1", content: NotificationContent.content(q2, id: "s1", silent: true), trigger: nil)]
+
+        XCTAssertFalse(NotificationContent.needsReplacement(delivered: [], id: "s1", snapshot: q2))
+        XCTAssertFalse(NotificationContent.needsReplacement(delivered: deliveredQ1, id: "s1", snapshot: q1))
+        XCTAssertFalse(NotificationContent.needsReplacement(delivered: deliveredQ1, id: "s1", snapshot: q1Cursor))
+        XCTAssertTrue(NotificationContent.needsReplacement(delivered: deliveredQ1, id: "s1", snapshot: q2))
+        XCTAssertTrue(NotificationContent.needsReplacement(delivered: deliveredQ2, id: "s1", snapshot: review))
+        XCTAssertFalse(NotificationContent.needsReplacement(delivered: deliveredQ2, id: "s1", snapshot: q1))
+
+        let silentQ2 = NotificationContent.content(q2, id: "s1", silent: true)
+        XCTAssertNil(silentQ2.sound)
+        XCTAssertEqual(silentQ2.interruptionLevel, .passive)
+        XCTAssertEqual(silentQ2.subtitle, "Question 2 of 2")
+        XCTAssertNotNil(silentQ2.userInfo["page_id"] as? String)
+    }
+
+    @MainActor func testNotificationStreamActionClassifiesSessionEvents() {
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "connected"]), .reconcileAll)
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "attention_cleared", "session": ["id": "s1", "resolved_revision": 12]]), .removeResolved(id: "s1", revision: 12))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "attention_cleared", "session": ["id": "s1"]]), .reconcile(id: "s1"))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "prompt_updated", "session": ["id": "s1", "prompt_revision": 13]]), .reconcile(id: "s1"))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "question", "session": ["id": "s1"]]), .watch)
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "updated", "session": ["id": "s1", "state": "permission"]]), .watch)
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "updated", "session": ["id": "s1", "state": "thinking"]]), .reconcile(id: "s1"))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "updated", "session": ["id": "s1", "is_active": false]]), .remove(id: "s1"))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "updated", "session": ["id": "s1", "ended_at": 12345]]), .remove(id: "s1"))
+        XCTAssertEqual(Notifications.streamAction(for: ["type": "deleted", "session": ["id": "s1"]]), .remove(id: "s1"))
+        XCTAssertNil(Notifications.streamAction(for: ["type": "updated", "session": ["id": "s1", "completions_changed_at": 999]]))
     }
     func testNotificationCategoriesRemoveDuplicateActionsIncludingOldNotifications() {
         let categories = NotificationContent.categories()

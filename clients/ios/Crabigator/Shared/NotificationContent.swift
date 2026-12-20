@@ -31,10 +31,20 @@ enum NotificationContent {
 
     static let detailLimit = 2000
 
+    /// True when this build carries Apple's notification-filtering entitlement,
+    /// letting the service extension silently dismiss delivered notifications.
+    static var supportsFiltering: Bool {
+        #if CRABIGATOR_NOTIFICATION_FILTERING
+        true
+        #else
+        false
+        #endif
+    }
+
     static func prompt(_ snapshot: JSON) -> JSON { snapshot["prompt"] as? JSON ?? ["prompt_type": "text", "state": snapshot.text("state")] }
     /// A prompt is waiting and its desktop can still receive the answer.
     static func answerable(_ snapshot: JSON) -> Bool { snapshot.bool("attention_pending") && snapshot.bool("desktop_connected") }
-    static func content(_ snapshot: JSON, id: String) -> UNMutableNotificationContent {
+    static func content(_ snapshot: JSON, id: String, silent: Bool = false) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = snapshot.text("title", "Crabigator")
         let prompt = prompt(snapshot), questions = prompt.array("questions")
@@ -42,14 +52,40 @@ enum NotificationContent {
         content.body = body(prompt)
         content.categoryIdentifier = category
         content.threadIdentifier = id
-        var info: [String: Any] = ["session_id": id, "revision": snapshot.int("prompt_revision")]
+        var info: [String: Any] = ["session_id": id, "revision": snapshot.int("prompt_revision"), "page_id": PromptActions.pageID(prompt)]
         // The content extension draws this copy at once; it never leaves the device.
         if let data = try? JSONSerialization.data(withJSONObject: prompt), data.count <= 32_000 { info["prompt"] = String(decoding: data, as: UTF8.self) }
         content.userInfo = info
         let question = snapshot.text("state") == "question" || prompt.text("prompt_type") == "question"
-        content.sound = soundEnabled(question: question) ? .default : nil
-        content.interruptionLevel = .active
+        content.sound = !silent && soundEnabled(question: question) ? .default : nil
+        content.interruptionLevel = silent ? .passive : .active
         return content
+    }
+    /// Page identity of a previously delivered notification, if it carried one.
+    static func pageID(of request: UNNotificationRequest) -> String? {
+        let info = request.content.userInfo
+        if let pageID = info["page_id"] as? String, !pageID.isEmpty { return pageID }
+        if let text = info["prompt"] as? String,
+           let prompt = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSON {
+            return PromptActions.pageID(prompt)
+        }
+        return nil
+    }
+    /// Whether an already-delivered notification for `id` is showing an older page
+    /// (e.g., Question 1 while the session moved to Question 2 or Review) and should
+    /// be silently replaced in place. Never posts when no notification is delivered.
+    static func needsReplacement(delivered requests: [UNNotificationRequest], id: String, snapshot: JSON) -> Bool {
+        let matching = requests.filter { $0.content.userInfo["session_id"] as? String == id }
+        guard !matching.isEmpty else { return false }
+        let currentRevision = snapshot.int("prompt_revision")
+        let currentPage = PromptActions.pageID(prompt(snapshot))
+        if matching.contains(where: { ($0.content.userInfo["revision"] as? Int) == currentRevision }) { return false }
+        if matching.contains(where: {
+            guard let rev = $0.content.userInfo["revision"] as? Int else { return false }
+            if rev > currentRevision { return true }
+            return pageID(of: $0) == currentPage
+        }) { return false }
+        return true
     }
     /// The question first, then every choice on one line, so a collapsed banner keeps both.
     static func body(_ prompt: JSON) -> String {
@@ -99,29 +135,46 @@ enum NotificationContent {
     }
 
     /// A delayed dismissal must never remove a newer question from the same session.
-    static func resolvedRequests(_ requests: [UNNotificationRequest], by info: [AnyHashable: Any]) -> [String] {
-        guard let id = info["session_id"] as? String,
-              let resolved = info["resolved_revision"] as? Int, resolved >= 0 else { return [] }
+    /// Fallback or passive banners without a revision are always cleared for that session.
+    static func resolvedRequests(_ requests: [UNNotificationRequest], id: String, resolvedRevision: Int) -> [String] {
+        guard !id.isEmpty, resolvedRevision >= 0 else { return [] }
         return requests.filter {
             let shown = $0.content.userInfo
-            guard shown["session_id"] as? String == id, let revision = shown["revision"] as? Int else { return false }
-            return revision <= resolved
+            guard shown["session_id"] as? String == id else { return false }
+            guard let revision = shown["revision"] as? Int else { return true }
+            return revision <= resolvedRevision
         }.map(\.identifier)
     }
-    static func removeResolved(by info: [AnyHashable: Any]) async {
+    static func resolvedRequests(_ requests: [UNNotificationRequest], by info: [AnyHashable: Any]) -> [String] {
+        guard let id = info["session_id"] as? String,
+              let resolved = info["resolved_revision"] as? Int else { return [] }
+        return resolvedRequests(requests, id: id, resolvedRevision: resolved)
+    }
+    @discardableResult
+    static func removeResolved(id: String, resolvedRevision: Int) async -> Int {
         let center = UNUserNotificationCenter.current()
         let shown = await center.deliveredNotifications().map(\.request)
-        center.removeDeliveredNotifications(withIdentifiers: resolvedRequests(shown, by: info))
+        let deliveredIds = resolvedRequests(shown, id: id, resolvedRevision: resolvedRevision)
+        if !deliveredIds.isEmpty { center.removeDeliveredNotifications(withIdentifiers: deliveredIds) }
         let pending = await center.pendingNotificationRequests()
-        center.removePendingNotificationRequests(withIdentifiers: resolvedRequests(pending, by: info))
+        let pendingIds = resolvedRequests(pending, id: id, resolvedRevision: resolvedRevision)
+        if !pendingIds.isEmpty { center.removePendingNotificationRequests(withIdentifiers: pendingIds) }
+        return deliveredIds.count + pendingIds.count
+    }
+    @discardableResult
+    static func removeResolved(by info: [AnyHashable: Any]) async -> Int {
+        guard let id = info["session_id"] as? String,
+              let resolved = info["resolved_revision"] as? Int else { return 0 }
+        return await removeResolved(id: id, resolvedRevision: resolved)
     }
 
     /// An alert wakes the service extension even when iOS delays silent pushes.
     /// Use that opportunity to clear answered questions from other sessions too.
-    static func removeStale(excluding id: String) async {
+    static func removeStale(excluding id: String, timeout: Duration = .milliseconds(1200)) async {
         let center = UNUserNotificationCenter.current()
         let requests = await center.deliveredNotifications().map(\.request)
         let ids = Set(requests.compactMap { $0.content.userInfo["session_id"] as? String }).subtracting([id, ""])
+        guard !ids.isEmpty else { return }
         // Cleanup must not hold a new alert behind another session's slow request.
         await withTaskGroup(of: Void.self) { work in
             work.addTask {
@@ -131,8 +184,9 @@ enum NotificationContent {
                             do {
                                 let snapshot = try await API.shared.snapshot(session)
                                 guard !Task.isCancelled, !answerable(snapshot) else { return }
-                                let resolved: [AnyHashable: Any] = ["session_id": session, "resolved_revision": snapshot.int("prompt_revision")]
-                                center.removeDeliveredNotifications(withIdentifiers: resolvedRequests(requests, by: resolved))
+                                let resolved = snapshot.int("prompt_revision")
+                                let matching = resolvedRequests(requests, id: session, resolvedRevision: resolved)
+                                if !matching.isEmpty { center.removeDeliveredNotifications(withIdentifiers: matching) }
                             } catch {
                                 // Keep the notification if its state could not be read.
                             }
@@ -140,7 +194,7 @@ enum NotificationContent {
                     }
                 }
             }
-            work.addTask { try? await Task.sleep(for: .milliseconds(500)) }
+            work.addTask { try? await Task.sleep(for: timeout) }
             await work.next()
             work.cancelAll()
         }
