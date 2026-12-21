@@ -3651,10 +3651,16 @@ impl App {
     /// falling back to any native/default title until its first recap lands.
     /// Antigravity prefers its native conversation title, falling back to recap.
     fn compute_display_title(&self) -> Option<String> {
-        let native_title = self
-            .terminal_title
-            .as_deref()
-            .or(self.session_stats.platform_stats.native_title.as_deref());
+        let native_title = match self.platform.kind() {
+            PlatformKind::Antigravity => {
+                crate::title::antigravity_stable_osc_title(self.terminal_title.as_deref())
+                    .or(self.session_stats.platform_stats.native_title.as_deref())
+            }
+            _ => self
+                .terminal_title
+                .as_deref()
+                .or(self.session_stats.platform_stats.native_title.as_deref()),
+        };
         let recap_title = self
             .recap_manager
             .history()
@@ -3668,9 +3674,14 @@ impl App {
     /// record it in the title history, and publish it to the cloud/dashboard.
     fn refresh_display_title(&mut self) -> bool {
         let mut next = self.compute_display_title();
-        // Grok status OSC titles yield no stable name. Keep the last real title
-        // so the dashboard does not blank or bounce on every tool.
-        if next.is_none() && self.platform.kind() == crate::platforms::PlatformKind::Grok {
+        // Grok and Antigravity status OSC titles yield no stable name. Keep the
+        // last real title so the dashboard does not blank or bounce on updates.
+        if next.is_none()
+            && matches!(
+                self.platform.kind(),
+                PlatformKind::Grok | PlatformKind::Antigravity
+            )
+        {
             next = self.display_title.clone();
         }
         if next == self.display_title {

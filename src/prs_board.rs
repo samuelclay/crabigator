@@ -756,23 +756,30 @@ fn snapshot_from_instance(
     let activity = activity_times(&data, activity_history);
     let cwd = data.get("cwd").and_then(|v| v.as_str()).unwrap_or_default();
     let (repo_owner, repo_name) = activity_history.repository_identity(&data, cwd);
+    let platform = mirror_platform(&data);
     let title = data
         .get("terminal_title")
         .and_then(|v| v.as_str())
+        .map(|raw| crate::title::clean_stored_session_title(platform, raw))
+        .filter(|cleaned| !cleaned.is_empty())
         .or_else(|| {
             data.get("title_history")
                 .and_then(|v| v.as_array())
-                .and_then(|titles| titles.last())
-                .and_then(|v| v.as_str())
+                .and_then(|titles| {
+                    titles
+                        .iter()
+                        .rev()
+                        .filter_map(|v| v.as_str())
+                        .map(|raw| crate::title::clean_stored_session_title(platform, raw))
+                        .find(|cleaned| !cleaned.is_empty())
+                })
         })
-        .unwrap_or_default()
-        .to_string();
+        .unwrap_or_default();
     let latest_recap = data.pointer("/recap/latest").or_else(|| {
         data.get("recap_history")
             .and_then(|v| v.as_array())
             .and_then(|recaps| recaps.last())
     });
-    let platform = mirror_platform(&data);
     let title_set_at = data
         .get("terminal_title_changed_at")
         .and_then(|value| value.as_u64())
@@ -2145,6 +2152,8 @@ fn cloud_session_ref(session: crate::cloud::CloudBoardSession) -> SessionRef {
             },
         })
     });
+    let platform = cloud_session_platform(session.platform, &session.title);
+    let title = crate::title::clean_stored_session_title(platform, &session.title);
     SessionRef {
         pr_scope: if session.pr_scope.is_empty() {
             format!("session:{}", session.session_id)
@@ -2153,11 +2162,11 @@ fn cloud_session_ref(session: crate::cloud::CloudBoardSession) -> SessionRef {
         },
         mark: SessionMark::from_ids(&session.client_session_id, &session.session_id),
         session_id: session.session_id,
-        platform: cloud_session_platform(session.platform, &session.title),
+        platform,
         dir_name: session.dir_name,
         session_dir: None,
         title_set_at: session.title_set_at,
-        title: session.title,
+        title,
         branch: session.branch,
         recap,
         state,
@@ -2908,7 +2917,7 @@ fn latest_session_title(sessions: &[SessionRef]) -> Option<String> {
     sessions
         .iter()
         .filter_map(|session| {
-            let plain = crate::title::strip_provider_title_marker(&session.title);
+            let plain = crate::title::plain_session_title(session.platform, &session.title);
             (!plain.is_empty() && plain != session.dir_name).then(|| {
                 (
                     crate::title::mark_provider_title(session.platform, plain),
@@ -3415,7 +3424,7 @@ fn elsewhere_machine(sessions: &[SessionRef], local_machine: &str) -> Option<Str
 fn peek_target(session: &SessionRef) -> Option<PeekTarget> {
     let dir = session.session_dir.as_ref()?;
     dir.join("screen.txt").exists().then(|| {
-        let plain = crate::title::strip_provider_title_marker(&session.title);
+        let plain = crate::title::plain_session_title(session.platform, &session.title);
         let title = if plain.is_empty() {
             session.dir_name.clone()
         } else {
@@ -3436,7 +3445,7 @@ fn remote_peek_target(session: &SessionRef, local_machine: &str) -> Option<PeekT
     if !key.is_empty() && key == machine_key(local_machine) {
         return None;
     }
-    let plain = crate::title::strip_provider_title_marker(&session.title);
+    let plain = crate::title::plain_session_title(session.platform, &session.title);
     let title = if !plain.is_empty() {
         plain.to_string()
     } else if !session.dir_name.is_empty() {
@@ -3733,7 +3742,7 @@ fn render_session_view_block(
 /// A session's own title carrying its provider marker, falling back to the
 /// working directory when the assistant has not titled the session yet.
 fn marked_session_title(session: &SessionRef) -> String {
-    let plain = crate::title::strip_provider_title_marker(&session.title);
+    let plain = crate::title::plain_session_title(session.platform, &session.title);
     let name = if plain.is_empty() {
         session.dir_name.as_str()
     } else {
@@ -10768,6 +10777,47 @@ mod tests {
             mirror_platform(&serde_json::json!({ "terminal_title": "⟁  Existing title" })),
             PlatformKind::Codex
         );
+    }
+
+    #[test]
+    fn pr_board_strips_antigravity_cli_prefix_from_session_titles() {
+        let mut session = SessionRef {
+            pr_scope: "session:agy".into(),
+            mark: SessionMark::from_ids("agy", "agy"),
+            session_id: "agy".into(),
+            platform: PlatformKind::Antigravity,
+            dir_name: "crabigator".into(),
+            session_dir: None,
+            title_set_at: 100,
+            title: "⋀  Antigravity CLI · Cross-Platform Notification Syncing Fix".into(),
+            branch: "main".into(),
+            recap: None,
+            state: SessionState::Ready,
+            prompted_at: 0,
+            started_at: 0,
+            completed_at: 0,
+            ended: false,
+            device_name: "Studio".into(),
+        };
+        assert_eq!(
+            marked_session_title(&session),
+            "⋀  Cross-Platform Notification Syncing Fix"
+        );
+        assert_eq!(
+            latest_session_title(&[session.clone()]).as_deref(),
+            Some("⋀  Cross-Platform Notification Syncing Fix")
+        );
+
+        session.title =
+            "⋀  ⚑ 1 needs you · Antigravity CLI · Redesigning App Style Presets".into();
+        assert_eq!(
+            marked_session_title(&session),
+            "⋀  Redesigning App Style Presets"
+        );
+
+        session.title = "⋀  Antigravity CLI".into();
+        assert_eq!(marked_session_title(&session), "⋀  crabigator");
+        assert_eq!(latest_session_title(&[session]), None);
     }
 
     #[test]

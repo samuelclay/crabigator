@@ -160,10 +160,12 @@ pub(crate) fn display_title(
     let title = match platform {
         PlatformKind::Claude => native_title,
         PlatformKind::Codex => recap_title.or(native_title),
-        // opencode titles its sessions natively. Grok's OSC title is a live
-        // status line (`Running: grep - prompt - grok`); keep the prompt,
-        // not the status prefix, so the dashboard card does not bounce.
-        PlatformKind::Opencode | PlatformKind::Antigravity => native_title.or(recap_title),
+        // opencode titles its sessions natively. Antigravity's OSC title leads
+        // with `Antigravity CLI · ` (and optional `⚑ N needs you · `), and
+        // Grok's OSC title is a live status line (`Running: grep - prompt - grok`);
+        // keep only the conversation title so the board does not bounce.
+        PlatformKind::Opencode => native_title.or(recap_title),
+        PlatformKind::Antigravity => antigravity_stable_osc_title(native_title).or(recap_title),
         PlatformKind::Grok => grok_stable_osc_title(native_title).or(recap_title),
     };
     title.map(|title| mark_provider_title(platform, title))
@@ -207,6 +209,60 @@ pub(crate) fn grok_stable_osc_title(native: Option<&str>) -> Option<&str> {
         return None;
     }
     Some(text)
+}
+
+/// Pull the conversation title out of an Antigravity CLI OSC title, or `None`
+/// when the title is only the bare app name or a live status
+/// (`Antigravity CLI`, `⚑ 1 needs you · Antigravity CLI`, …).
+pub(crate) fn antigravity_stable_osc_title(native: Option<&str>) -> Option<&str> {
+    let text = strip_provider_title_marker(native?).trim();
+    if text.is_empty() {
+        return None;
+    }
+    let text = if let Some((first, after_first)) = text.split_once('·') {
+        if first.trim().eq_ignore_ascii_case("Antigravity CLI") {
+            after_first.trim()
+        } else if let Some((second, after_second)) = after_first.split_once('·') {
+            if second.trim().eq_ignore_ascii_case("Antigravity CLI") {
+                after_second.trim()
+            } else {
+                text
+            }
+        } else if after_first.trim().eq_ignore_ascii_case("Antigravity CLI") {
+            return None;
+        } else {
+            text
+        }
+    } else {
+        text
+    };
+    if text.is_empty()
+        || text.eq_ignore_ascii_case("Antigravity CLI")
+        || text.eq_ignore_ascii_case("Antigravity")
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// Strip the provider marker and any platform-specific OSC chrome (such as
+/// Antigravity's `Antigravity CLI · ` prefix) to obtain the plain title text.
+pub(crate) fn plain_session_title(platform: PlatformKind, title: &str) -> &str {
+    match platform {
+        PlatformKind::Antigravity => antigravity_stable_osc_title(Some(title)).unwrap_or(""),
+        _ => strip_provider_title_marker(title).trim(),
+    }
+}
+
+/// Normalize a stored or mirrored session title (from an older running session
+/// or cloud record) while keeping its provider marker intact.
+pub(crate) fn clean_stored_session_title(platform: PlatformKind, title: &str) -> String {
+    match platform {
+        PlatformKind::Antigravity => antigravity_stable_osc_title(Some(title))
+            .map(|plain| mark_provider_title(platform, plain))
+            .unwrap_or_default(),
+        _ => title.to_string(),
+    }
 }
 
 /// The two title levels shown for one session: the assistant's own title
@@ -363,6 +419,71 @@ mod tests {
         assert_eq!(
             display_title(PlatformKind::Antigravity, None, Some("Recap Title")).as_deref(),
             Some("⋀  Recap Title")
+        );
+    }
+
+    #[test]
+    fn antigravity_strips_cli_prefix_and_status_banner() {
+        assert_eq!(
+            antigravity_stable_osc_title(Some(
+                "Antigravity CLI · Investigate NewsBlur Reddit RSS Feeds"
+            )),
+            Some("Investigate NewsBlur Reddit RSS Feeds")
+        );
+        assert_eq!(
+            antigravity_stable_osc_title(Some(
+                "⋀  ⚑ 1 needs you · Antigravity CLI · Cross-Platform Notification Syncing Fix"
+            )),
+            Some("Cross-Platform Notification Syncing Fix")
+        );
+        assert_eq!(
+            antigravity_stable_osc_title(Some("Antigravity CLI · Redesign · Phase 2")),
+            Some("Redesign · Phase 2")
+        );
+        assert_eq!(
+            antigravity_stable_osc_title(Some("Fix Antigravity CLI rendering bug")),
+            Some("Fix Antigravity CLI rendering bug")
+        );
+        assert_eq!(
+            antigravity_stable_osc_title(Some("Fix Antigravity CLI · rendering bug")),
+            Some("Fix Antigravity CLI · rendering bug")
+        );
+        assert_eq!(antigravity_stable_osc_title(Some("Antigravity CLI")), None);
+        assert_eq!(
+            antigravity_stable_osc_title(Some("⚑ 1 needs you · Antigravity CLI")),
+            None
+        );
+        assert_eq!(
+            display_title(
+                PlatformKind::Antigravity,
+                Some("Antigravity CLI · Redesigning App Style Presets"),
+                Some("Ignored Recap")
+            )
+            .as_deref(),
+            Some("⋀  Redesigning App Style Presets")
+        );
+        assert_eq!(
+            display_title(
+                PlatformKind::Antigravity,
+                Some("⚑ 1 needs you · Antigravity CLI"),
+                Some("Recap Fallback")
+            )
+            .as_deref(),
+            Some("⋀  Recap Fallback")
+        );
+        assert_eq!(
+            clean_stored_session_title(
+                PlatformKind::Antigravity,
+                "⋀  Antigravity CLI · Mobile Homepage Copy Variants"
+            ),
+            "⋀  Mobile Homepage Copy Variants"
+        );
+        assert_eq!(
+            plain_session_title(
+                PlatformKind::Antigravity,
+                "⋀  ⚑ 1 needs you · Antigravity CLI · Mobile Homepage Copy Variants"
+            ),
+            "Mobile Homepage Copy Variants"
         );
     }
 
