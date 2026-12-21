@@ -116,6 +116,7 @@ private fun viewScope(page: String) = page.removePrefix("View ").takeIf { page.s
                             when (page) {
                                 "View List" -> BoardViewPanel(model, prefs, list = true)
                                 "View PR board" -> BoardViewPanel(model, prefs, list = false)
+                                "View Topline" -> BoardViewPanel(model, prefs, list = false, topline = true)
                                 "View Session" -> SessionViewPanel(prefs, model::style) { navigate("Session voice transcripts") }
                                 "Notifications" -> NotificationMenu(notifications)
                                 "Create session" -> BoardActionMenu(model, watch = false)

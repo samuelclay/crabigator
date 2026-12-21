@@ -46,6 +46,7 @@ data class UiPreferences(
     /** What a List row, a PR board row and the session's stats strip show. Null until first changed; see the three sets below. */
     val listRow: Set<String>? = null,
     val boardRow: Set<String>? = null,
+    val toplineRow: Set<String>? = null,
     val sessionStats: Set<String>? = null,
     val boardProjects: Set<String> = emptySet(),
     /** Row Flow starts on even on upgrades with a saved row set; null until explicitly toggled. */
@@ -81,6 +82,8 @@ data class UiPreferences(
         val base = boardRow ?: setOfNotNull("promptRecency", "completionRecency", "recap".takeIf { boardRecaps })
         return if (boardFlow != false) base + "flow" else base - "flow"
     }
+    /** Every part of a Topline row starts on (including Branch); the Topline View panel toggles them independently. */
+    val toplineRowItems: Set<String> get() = toplineRow ?: TOPLINE_ROW_ITEMS.toSet()
     /** Prompts and completions never had a switch, so they start on. */
     val sessionStatItems: Set<String> get() = sessionStats ?: oldStats(SESSION_STATS - "context", setOf("prompts", "completions")).toSet()
     /**
@@ -103,6 +106,7 @@ data class UiPreferences(
     } else {
         copy(boardRow = (boardRowItems - "flow").flip(key))
     }
+    fun toggleToplineRow(key: String) = copy(toplineRow = toplineRowItems.flip(key))
     fun toggleSessionStat(key: String) = copy(sessionStats = sessionStatItems.flip(key))
     private fun Set<String>.flip(key: String) = if (key in this) this - key else this + key
 
@@ -118,6 +122,7 @@ data class UiPreferences(
         /** Stats most people never need start hidden, even in settings saved before they existed. */
         val OPT_IN_STATS = setOf("context")
         val SESSION_STATS = listOf("sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions", "context")
+        val TOPLINE_ROW_ITEMS = listOf("chip", "title", "repo", "branch", "machine", "status", "promptRecency", "completionRecency", "prs", "flow")
     }
 }
 
@@ -148,7 +153,7 @@ internal fun preferencesFromJson(j: JSONObject): UiPreferences {
         j.text("boardComputer"), j.optBoolean("boardRecaps"), j.text("boardGrouping", "sessions"),
         j.optBoolean("groupByComputer", true),
         strings("shown") ?: emptySet(),
-        strings("listRow"), strings("boardRow"), strings("sessionStats"),
+        strings("listRow"), strings("boardRow"), strings("toplineRow"), strings("sessionStats"),
         BoardFilters.normalizeProjects(strings("boardProjects").orEmpty()).toSet(),
         if (j.has("listFlow") && !j.isNull("listFlow")) j.optBoolean("listFlow") else null,
         if (j.has("boardFlow") && !j.isNull("boardFlow")) j.optBoolean("boardFlow") else null,
@@ -168,6 +173,7 @@ internal fun UiPreferences.toJson(): JSONObject {
     p.listFlow?.let { j.put("listFlow", it) }
     p.boardRow?.let { j.put("boardRow", org.json.JSONArray(it.toList())) }
     p.boardFlow?.let { j.put("boardFlow", it) }
+    p.toplineRow?.let { j.put("toplineRow", org.json.JSONArray(it.toList())) }
     p.sessionStats?.let { j.put("sessionStats", org.json.JSONArray(it.toList())) }
     return j
 }

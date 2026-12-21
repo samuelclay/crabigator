@@ -205,4 +205,19 @@ class ToplineBoardTest {
         assertTrue(restoredRecap[1].topline?.needsYou == true)
         assertFalse(restoredRecap[1].topline?.handled == true)
     }
+
+    @Test
+    fun toplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() {
+        val prefs = UiPreferences()
+        assertEquals(UiPreferences.TOPLINE_ROW_ITEMS.toSet(), prefs.toplineRowItems)
+        assertTrue("branch" in prefs.toplineRowItems)
+
+        val updated = prefs.toggleToplineRow("branch").toggleToplineRow("prs").toggleToplineRow("flow")
+        val reloaded = preferencesFromJson(updated.toJson())
+        assertFalse("branch" in reloaded.toplineRowItems)
+        assertFalse("prs" in reloaded.toplineRowItems)
+        assertFalse("flow" in reloaded.toplineRowItems)
+        assertTrue("title" in reloaded.toplineRowItems)
+        assertTrue("flow" in reloaded.boardRowItems)
+    }
 }

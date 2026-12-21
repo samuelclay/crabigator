@@ -62,12 +62,13 @@ private val Tint = Accent.copy(alpha = .13f).compositeOver(TileFill)
 private val Screen = Color(0xFF0B0F14)
 
 private val ROW_LABELS = listOf("recap" to "Recap", "sessionTime" to "Session time", "thinkingTime" to "Thinking time", "promptRecency" to "Last prompt", "completionRecency" to "Last completion", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context", "git" to "Git status", "changes" to "Changes", "flow" to "Flow scene")
+private val TOPLINE_ROW_LABELS = listOf("chip" to "Identity chip", "title" to "Session title", "repo" to "Repository", "branch" to "Branch", "machine" to "Computer", "status" to "Status", "promptRecency" to "Last prompt", "completionRecency" to "Last completion", "prs" to "Pull requests", "flow" to "Flow scene")
 private val STAT_LABELS = listOf("sessionTime" to "Session time", "thinkingTime" to "Thinking time", "prompts" to "Prompts", "completions" to "Completions", "tools" to "Tools", "compactions" to "Compactions", "context" to "Context")
 /** The drawer's widgets, with the colour each one's heading takes in the drawer drawing. */
 private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", "Pull requests", 0xFFAF87FF), Triple("commits", "Commits", 0xFFFF8700), Triple("git", "Git status", 0xFF5FFF5F), Triple("changes", "Changes", 0xFFFF87D7), Triple("titles", "Titles", 0xFF58A6FF), Triple("flow", "Flow scene", 0xFFD7AF5F))
 
-/** What the List or the PR board shows: which sessions, how they are grouped, what a row holds and how large it is drawn. */
-@Composable internal fun BoardViewPanel(model: SessionModel, p: UiPreferences, list: Boolean) {
+/** What the List, PR board, or Topline shows: which sessions, how they are grouped, what a row holds and how large it is drawn. */
+@Composable internal fun BoardViewPanel(model: SessionModel, p: UiPreferences, list: Boolean, topline: Boolean = false) {
     val state by model.state.collectAsStateWithLifecycle()
     val update = model::style
     val computers = remember(state.sessions, p.boardComputer) { BoardFilters.computers(state.sessions, p.boardComputer) }
@@ -93,20 +94,27 @@ private val DRAWER = listOf(Triple("recap", "Recap", 0xFF5F87FF), Triple("prs", 
         if (list && current.project) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             FieldLabel("Sort projects")
             Segments(listOf("Most recent first", "A to Z"), if (p.order == "alpha") 1 else 0, Modifier.weight(1f), label = "Sort projects") { n -> update { it.copy(order = if (n == 1) "alpha" else "recent") } }
+        } else if (topline) {
+            Caption("Needs you stays pinned at the top; grouping applies to Active & recent.")
         } else if (!list) {
             Caption("The PR board always groups by time band.")
         }
     }
-    if (!list) ViewSection("Each block starts with") {
+    if (!list && !topline) ViewSection("Each block starts with") {
         TileRow {
             Tile("The session", p.boardGrouping != "prs", "Its pull requests sit under it", { update { it.copy(boardGrouping = "sessions") } }) { LeadThumbnail(pullRequest = false) }
             Tile("The pull request", p.boardGrouping == "prs", "Its sessions sit under it", { update { it.copy(boardGrouping = "prs") } }) { LeadThumbnail(pullRequest = true) }
         }
     }
-    ViewSection(if (list) "A List row shows" else "A PR board row shows") {
-        SampleRow(list, p)
-        ToggleChips(ROW_LABELS, if (list) p.listRowItems else p.boardRowItems) { key -> update { if (list) it.toggleListRow(key) else it.toggleBoardRow(key) } }
-        Caption(if (list) "The PR board keeps its own set." else "The List keeps its own set.")
+    ViewSection(if (topline) "A Topline row shows" else if (list) "A List row shows" else "A PR board row shows") {
+        SampleRow(list, topline, p)
+        ToggleChips(
+            if (topline) TOPLINE_ROW_LABELS else ROW_LABELS,
+            if (topline) p.toplineRowItems else if (list) p.listRowItems else p.boardRowItems,
+        ) { key ->
+            update { if (topline) it.toggleToplineRow(key) else if (list) it.toggleListRow(key) else it.toggleBoardRow(key) }
+        }
+        Caption(if (topline) "List and PR board keep their own sets." else if (list) "The PR board keeps its own set." else "The List keeps its own set.")
     }
     ViewSection("Size and spacing") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -185,22 +193,41 @@ private object SampleRows {
         if (board) "◆" else "◈", if (board) "#af87ff" else "#FFAA77", "Mapped every setting and drew four ways to arrange them.", "claude", if (board) "mobile-realtime" else "main", if (board) "#2A2440" else "#352B25",
         SessionStats(startedAt = now - 8040, workSeconds = 8040, thinkingSeconds = 2280, prompts = 14, completions = 13, promptAt = now - if (board) 1500 else 180, completionAt = now - if (board) 1440 else 60,
             tools = 212, compactions = 3, context = ContextUsage(186_000, 1_000_000)), uncommitted = 3, additions = 212, deletions = 48,
-        flow = SessionFlow("train", 737, 290.0, 6.0))
+        flow = SessionFlow("train", 737, 290.0, 6.0),
+        topline = SessionTopline("Live updates ready for review on mobile", kind = "ready", needsYou = false, updatedAt = now - 1440))
     fun board(now: Long): BoardSession = session(now, board = true).let { session ->
         BoardSession(session, listOf(PullRequest("example/app#2217", "Live updates and a new stories pill", "example/app", 2217, "OPEN", "●1 CI", "", listOf(session), branch = "mobile-realtime",
             additions = 9036, deletions = 117, mergeable = "MERGEABLE", primary = true, checksPending = 1)), now)
     }
+    fun topline(now: Long): ToplineEntry = board(now).let { b ->
+        ToplineEntry(b.session, b.prs, needsYou = false, rank = 4, activityAt = now - 1440, text = toplineDisplayText(b.session))
+    }
 }
 
 /** The real row view, drawn from a sample session at the chosen text size and spacing. It does not open anything. */
-@Composable private fun SampleRow(list: Boolean, p: UiPreferences) {
+@Composable private fun SampleRow(list: Boolean, topline: Boolean, p: UiPreferences) {
     val clock = remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     val density = LocalDensity.current
+    val rowItems = if (topline) p.toplineRowItems else if (list) p.listRowItems else p.boardRowItems
     BoxWithConstraints(Modifier.fillMaxWidth().background(Ink, RoundedCornerShape(12.dp)).clearAndSetSemantics { contentDescription = "Sample row" }) {
-        val sampleFlowWidth = if ("flow" in (if (list) p.listRowItems else p.boardRowItems)) (maxWidth * .15f).coerceAtLeast(44.dp) else 0.dp
+        val sampleFlowWidth = if ("flow" in rowItems) (maxWidth * .15f).coerceAtLeast(44.dp) else 0.dp
         CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * p.boardFontSize / 14f), LocalBoardSpacing provides animatedBoardSpacing(p.density)) {
             Box(Modifier.padding(if (list) 8.dp else 4.dp)) {
-                if (list) SessionCard(remember { SampleRows.session(clock.longValue, board = false) }, false, clock, p, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
+                if (topline) ToplineRow(
+                    entry = remember { SampleRows.topline(clock.longValue) },
+                    selected = false,
+                    clock = clock,
+                    showProject = true,
+                    showMachine = true,
+                    prColumn = false,
+                    showMergeColumn = false,
+                    sideTimes = false,
+                    flowWidth = sampleFlowWidth,
+                    flowPaused = false,
+                    projectLabels = emptyList(),
+                    shown = p.toplineRowItems,
+                ) {}
+                else if (list) SessionCard(remember { SampleRows.session(clock.longValue, board = false) }, false, clock, p, showMachine = !p.groupByComputer, flowWidth = sampleFlowWidth) {}
                 else BoardSessionBlock(remember { SampleRows.board(clock.longValue) }, false, false, clock, p.boardRowItems, showMachine = !p.groupByComputer, showRepo = p.grouping != "project", flowWidth = sampleFlowWidth) {}
             }
         }

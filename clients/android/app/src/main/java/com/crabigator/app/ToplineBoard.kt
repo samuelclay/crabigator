@@ -240,17 +240,20 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     val order = remember(bands.needsYou, activeGroups) {
         (bands.needsYou + activeGroups.flatMap { g -> g.projects.flatMap { it.entries } }).map { it.session }
     }
-    val showFlow = fullScreen && "flow" in prefs.boardRowItems
+    val shown = prefs.toplineRowItems
+    val showFlow = fullScreen && "flow" in shown
+    val showPrs = "prs" in shown
+    val showAnyTimes = "status" in shown || "promptRecency" in shown || "completionRecency" in shown
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val flowWidth = if (showFlow) maxWidth * .15f else 0.dp
         val contentWidth = maxWidth - 24.dp - if (flowWidth > 0.dp) flowWidth + 10.dp else 0.dp
-        val anyPrs = bands.needsYou.any { it.prs.isNotEmpty() } || bands.activeRecent.any { it.prs.isNotEmpty() }
-        val anyMergeWarning = (bands.needsYou + bands.activeRecent).any { entry ->
+        val anyPrs = showPrs && (bands.needsYou.any { it.prs.isNotEmpty() } || bands.activeRecent.any { it.prs.isNotEmpty() })
+        val anyMergeWarning = anyPrs && (bands.needsYou + bands.activeRecent).any { entry ->
             entry.prs.take(2).any { toplineMergeWarning(it).isNotEmpty() }
         }
         val prColumn = anyPrs && contentWidth >= if (anyMergeWarning) 780.dp else 720.dp
-        val sideTimes = contentWidth >= 480.dp
+        val sideTimes = showAnyTimes && contentWidth >= 480.dp
         if (bands.needsYou.isEmpty() && bands.activeRecent.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No sessions match your filters", color = Muted)
@@ -278,6 +281,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                         flowWidth = flowWidth,
                         flowPaused = flowPaused,
                         projectLabels = projectLabels,
+                        shown = shown,
                         openSwipeId = openSwipeId,
                         onOpenSwipeChange = { openSwipeId = it },
                         onSetHandled = onSetHandled,
@@ -324,6 +328,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     flowWidth = flowWidth,
                                     flowPaused = flowPaused,
                                     projectLabels = projectLabels,
+                                    shown = shown,
                                     openSwipeId = openSwipeId,
                                     onOpenSwipeChange = { openSwipeId = it },
                                     onSetHandled = onSetHandled,
@@ -355,7 +360,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-@Composable private fun ToplineRow(
+@Composable internal fun ToplineRow(
     entry: ToplineEntry,
     selected: Boolean,
     clock: State<Long>,
@@ -367,6 +372,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     flowWidth: Dp,
     flowPaused: Boolean,
     projectLabels: List<BoardFilters.ProjectOption>,
+    shown: Set<String> = UiPreferences.TOPLINE_ROW_ITEMS.toSet(),
     openSwipeId: String? = null,
     onOpenSwipeChange: (String?) -> Unit = {},
     onSetHandled: ((Session, Boolean) -> Unit)? = null,
@@ -374,8 +380,19 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
 ) {
     val spacing = LocalBoardSpacing.current
     val session = entry.session
-    val rowFlow = if (flowWidth > 0.dp && session.active) session.flow else null
-    val reserveFlow = flowWidth > 0.dp && (sideTimes || rowFlow != null)
+    val showChip = "chip" in shown
+    val showTitleItem = "title" in shown
+    val showRepoItem = "repo" in shown
+    val showBranchItem = "branch" in shown
+    val showMachineItem = "machine" in shown
+    val showStatusItem = "status" in shown
+    val showPromptItem = "promptRecency" in shown
+    val showCompletionItem = "completionRecency" in shown
+    val showPrsItem = "prs" in shown
+    val showFlowItem = "flow" in shown
+    val showAnyTimes = showStatusItem || showPromptItem || showCompletionItem
+    val rowFlow = if (showFlowItem && flowWidth > 0.dp && session.active) session.flow else null
+    val reserveFlow = showFlowItem && flowWidth > 0.dp && (sideTimes || rowFlow != null)
     val selection by animateFloatAsState(if (selected) 1f else 0f, tween(if (selected) 120 else 350), label = "Topline selection")
     val isRecapNeeds = entry.canMarkHandled
     val isLiveNeeds = entry.isInteractiveNeedsYou
@@ -396,10 +413,11 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
         isLiveNeeds -> Peach.copy(alpha = .42f)
         else -> Color.White.copy(alpha = .07f)
     }
-    val repo = if (showProject) BoardFilters.projectDisplayLabel(session.projectKey, projectLabels) else ""
-    val machine = if (showMachine) session.machineGroup else ""
+    val repo = if (showProject && showRepoItem) BoardFilters.projectDisplayLabel(session.projectKey, projectLabels) else ""
+    val branch = if (showBranchItem) session.branch.trim() else ""
+    val machine = if (showMachine && showMachineItem) session.machineGroup else ""
     val rawTitle = session.title.trim()
-    val title = if (rawTitle.equals(entry.text, ignoreCase = true) || (repo.isNotEmpty() && rawTitle.equals(repo, ignoreCase = true))) "" else rawTitle
+    val title = if (!showTitleItem || rawTitle.equals(entry.text, ignoreCase = true) || (repo.isNotEmpty() && rawTitle.equals(repo, ignoreCase = true))) "" else rawTitle
     val textColor = when {
         entry.needsYou -> Color(0xFFF7D2A8)
         session.active -> Color(0xFFE6EDF3)
@@ -590,16 +608,16 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                 },
                             )
                         }
-                        val headline = remember(entry.text) {
+                        val headline = remember(entry.text, showChip) {
                             buildAnnotatedString {
-                                appendInlineContent("chip", "")
+                                if (showChip) appendInlineContent("chip", "")
                                 append(entry.text)
                             }
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
                             Text(
                                 headline,
-                                inlineContent = inlineChip,
+                                inlineContent = if (showChip) inlineChip else emptyMap(),
                                 color = textColor,
                                 fontSize = titleSp,
                                 fontWeight = if (entry.needsYou) FontWeight.SemiBold else FontWeight.Medium,
@@ -607,7 +625,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (title.isNotEmpty() || repo.isNotEmpty() || machine.isNotEmpty()) {
+                            if (title.isNotEmpty() || repo.isNotEmpty() || branch.isNotEmpty() || machine.isNotEmpty()) {
                                 val meta = buildAnnotatedString {
                                     var added = false
                                     if (title.isNotEmpty()) {
@@ -617,6 +635,11 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     if (repo.isNotEmpty()) {
                                         if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
                                         withStyle(SpanStyle(color = CrabColors.Yellow)) { append(repo) }
+                                        added = true
+                                    }
+                                    if (branch.isNotEmpty()) {
+                                        if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
+                                        withStyle(SpanStyle(color = Color(0xFF7EE787))) { append("⎇ $branch") }
                                         added = true
                                     }
                                     if (machine.isNotEmpty()) {
@@ -632,14 +655,14 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (!sideTimes) {
-                                ToplineStatusAndBadge(entry, clock)
+                            if (!sideTimes && showAnyTimes) {
+                                ToplineStatusAndBadge(entry, clock, showStatusItem, showPromptItem, showCompletionItem)
                             }
-                            if (!prColumn && entry.prs.isNotEmpty()) {
+                            if (!prColumn && showPrsItem && entry.prs.isNotEmpty()) {
                                 ToplinePrColumn(entry.prs, aligned = false, showMergeColumn = false)
                             }
                         }
-                        if (prColumn) {
+                        if (prColumn && showPrsItem) {
                             ToplinePrColumn(
                                 entry.prs,
                                 aligned = true,
@@ -647,8 +670,8 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                 modifier = Modifier.width(if (showMergeColumn) 324.dp else 268.dp),
                             )
                         }
-                        if (sideTimes) {
-                            ToplineStatusAndBadge(entry, clock)
+                        if (sideTimes && showAnyTimes) {
+                            ToplineStatusAndBadge(entry, clock, showStatusItem, showPromptItem, showCompletionItem)
                         }
                     }
                     if (rowFlow != null) {
@@ -704,13 +727,19 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
 }
 
-@Composable private fun ToplineStatusAndBadge(entry: ToplineEntry, clock: State<Long>) {
+@Composable private fun ToplineStatusAndBadge(
+    entry: ToplineEntry,
+    clock: State<Long>,
+    showStatus: Boolean = true,
+    showPrompt: Boolean = true,
+    showCompletion: Boolean = true,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BoardRecency(entry.session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
-        when {
+        BoardRecency(entry.session, clock, showPrompt = showPrompt, showCompletion = showCompletion, showStatus = showStatus, fontSize = 12.sp)
+        if (showStatus) when {
             entry.isInteractiveNeedsYou -> {
                 val isPerm = entry.session.state == "permission"
                 val tone = if (isPerm) CrabColors.Yellow else CrabColors.DarkOrange

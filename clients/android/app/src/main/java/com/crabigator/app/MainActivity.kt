@@ -157,12 +157,12 @@ class MainActivity : ComponentActivity() {
                             model.refreshTopline()
                         }
                     }, if (wide) fullBoard else null, { model.navigate { it.copy(expanded = false) } },
-                        viewOpen = menu == "View List" || menu == "View PR board",
+                        viewOpen = menu == "View List" || menu == "View PR board" || menu == "View Topline",
                         flowPaused = (!wide && s.selected != null) || navigation.conductor,
                         newSession = { menuAnchor = it; menu = "Create session" },
                         watch = { menuAnchor = it; menu = "Watch PR" },
                         account = { menuAnchor = it; menu = "Account" },
-                        view = { menuAnchor = it; menu = if (!toplineMode && listMode) "View List" else "View PR board" })
+                        view = { menuAnchor = it; menu = if (toplineMode) "View Topline" else if (listMode) "View List" else "View PR board" })
             }
             val entrance = remember(s.selected != null) { Animatable(1f) }
             var swipe by remember(s.selected?.id) { mutableStateOf<Float?>(null) }
