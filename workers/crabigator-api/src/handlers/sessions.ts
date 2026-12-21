@@ -435,6 +435,9 @@ export async function updateSession(
     if (body.state !== undefined) {
         updates.push('state = ?');
         values.push(body.state);
+        if (body.state === 'thinking' || body.state === 'question' || body.state === 'permission') {
+            updates.push('done_prompt_at = NULL');
+        }
     }
 
     if (markJson) {
@@ -447,6 +450,9 @@ export async function updateSession(
             promptsChangedAt = now;
             updates.push('prompts_changed_at = ?');
             values.push(promptsChangedAt);
+            if (body.stats.prompts > session.prompts) {
+                updates.push('done_prompt_at = NULL');
+            }
         }
         if (body.stats.completions !== undefined && body.stats.completions !== session.completions) {
             completionsChangedAt = now;

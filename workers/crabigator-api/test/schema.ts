@@ -70,6 +70,7 @@ export async function ensureAccountSchema(env: Env): Promise<void> {
                 thinking_seconds INTEGER NOT NULL DEFAULT 0,
                 prompts_changed_at INTEGER,
                 completions_changed_at INTEGER,
+                done_prompt_at INTEGER,
                 titles TEXT,
                 titles_changed_at INTEGER,
                 recap TEXT,

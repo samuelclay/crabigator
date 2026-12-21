@@ -125,6 +125,7 @@ export const sseJs = `
                     break;
 
                 case 'topline_handled':
+                case 'topline_done':
                     if (typeof loadPrBoard === 'function') loadPrBoard(typeof toplineVisible !== 'undefined' && toplineVisible);
                     break;
 
@@ -143,6 +144,26 @@ export const sseJs = `
                         if ((event.session.state && !['question', 'permission'].includes(event.session.state))
                             || event.session.is_active === false || event.session.ended_at != null) {
                             if (typeof dismissQuestionNotification === 'function') dismissQuestionNotification(event.session.id);
+                        }
+                        if (['thinking', 'question', 'permission'].includes(event.session.state)) {
+                            const clearDoneLocal = list => {
+                                let cleared = false;
+                                for (const s of list || []) {
+                                    if (s && s.session_id === event.session.id && s.topline && s.topline.done) {
+                                        s.topline = { ...s.topline, done: false };
+                                        cleared = true;
+                                    }
+                                }
+                                return cleared;
+                            };
+                            let wasDone = clearDoneLocal(typeof prBoardSessions !== 'undefined' ? prBoardSessions : null);
+                            for (const entry of (typeof prBoardEntries !== 'undefined' ? prBoardEntries : [])) {
+                                if (clearDoneLocal(entry.sessions)) wasDone = true;
+                                if (clearDoneLocal(entry.touching)) wasDone = true;
+                            }
+                            if (wasDone && typeof toplineVisible !== 'undefined' && toplineVisible && typeof loadPrBoard === 'function') {
+                                loadPrBoard(true);
+                            }
                         }
                         mergeSessionListUpdate(event.session);
                         syncRenderedSessions();

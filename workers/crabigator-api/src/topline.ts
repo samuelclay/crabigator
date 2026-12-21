@@ -10,6 +10,7 @@ export interface SessionTopline {
     kind: ToplineKind;
     needs_you: boolean;
     handled?: boolean;
+    done?: boolean;
     updated_at: number;
 }
 

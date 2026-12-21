@@ -1049,6 +1049,12 @@ export class SessionDO implements DurableObject {
                     if (this.sessionInfo) {
                         this.notifySessionStateUpdate(this.sessionInfo.id, event.state);
                     }
+                    if ((event.state === 'thinking' || event.state === 'question' || event.state === 'permission')
+                        && this.persistentState.sessionId) {
+                        this.env.DB.prepare(
+                            'UPDATE sessions SET done_prompt_at = NULL WHERE id = ? AND done_prompt_at IS NOT NULL'
+                        ).bind(this.persistentState.sessionId).run().catch(() => {});
+                    }
                     this.publishMcp(McpEventName.stateChanged, {
                         previous_state: previousState,
                         state: event.state,
@@ -1270,11 +1276,20 @@ export class SessionDO implements DurableObject {
                             await this.env.DB.prepare(`
                                 UPDATE sessions
                                 SET prompts_changed_at = COALESCE(?, prompts_changed_at),
-                                    completions_changed_at = COALESCE(?, completions_changed_at)
+                                    completions_changed_at = COALESCE(?, completions_changed_at),
+                                    done_prompt_at = CASE
+                                        WHEN done_prompt_at IS NOT NULL
+                                             AND ? IS NOT NULL
+                                             AND ? > done_prompt_at
+                                        THEN NULL
+                                        ELSE done_prompt_at
+                                    END
                                 WHERE id = ?
                             `).bind(
                                 promptAt,
                                 completionAt,
+                                promptAt,
+                                promptAt,
                                 this.persistentState.sessionId,
                             ).run();
                             if (completionTimestampChanged && completionAt !== null) {
@@ -1312,6 +1327,11 @@ export class SessionDO implements DurableObject {
                     if (event.prompt) this.persistentState.unstructuredAttentionBlocked = true;
                     persistentChanged = true;
                     if (event.prompt) {
+                        if (this.persistentState.sessionId) {
+                            this.env.DB.prepare(
+                                'UPDATE sessions SET done_prompt_at = NULL WHERE id = ? AND done_prompt_at IS NOT NULL'
+                            ).bind(this.persistentState.sessionId).run().catch(() => {});
+                        }
                         this.publishMcp(McpEventName.prompt, promptEventData(event.prompt));
                     }
                 }

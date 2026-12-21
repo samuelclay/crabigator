@@ -159,11 +159,19 @@ export const toplineJs = `
             });
         }
 
+        function toplineIsDone(session) {
+            if (!session.active) return false;
+            const st = prbSessionState(session);
+            if (st === 'question' || st === 'permission' || st === 'thinking') return false;
+            return !!(session.topline && session.topline.done);
+        }
+
         function toplineNeedsYou(session) {
             if (!session.active) return false;
             const st = prbSessionState(session);
             if (st === 'question' || st === 'permission') return true;
             if (st === 'thinking') return false;
+            if (session.topline && session.topline.done) return false;
             return !!(session.topline && session.topline.needs_you);
         }
 
@@ -173,6 +181,7 @@ export const toplineJs = `
             if (st === 'permission') return 0;
             if (st === 'question') return 1;
             if (st === 'thinking') return 3;
+            if (session.topline && session.topline.done) return 5;
             if (session.topline && session.topline.needs_you) return 2;
             return 4;
         }
@@ -268,13 +277,15 @@ export const toplineJs = `
             });
 
             const needsYou = filtered.filter(({ session }) => toplineNeedsYou(session));
-            const activeRecent = filtered.filter(({ session }) => !toplineNeedsYou(session));
+            const doneSessions = filtered.filter(({ session }) => toplineIsDone(session));
+            const activeRecent = filtered.filter(({ session }) => !toplineNeedsYou(session) && !toplineIsDone(session));
 
             const summary = document.getElementById('tl-summary');
             if (summary) {
                 const parts = [];
                 if (needsYou.length) parts.push(needsYou.length + ' need' + (needsYou.length === 1 ? 's' : '') + ' you');
                 parts.push(filtered.length + ' ' + (filtered.length === 1 ? 'session' : 'sessions'));
+                if (doneSessions.length) parts.push(doneSessions.length + ' done');
                 summary.textContent = parts.join(' · ');
             }
 
@@ -364,8 +375,10 @@ export const toplineJs = `
             const renderRow = ({ session, prs }, needs, showProject, showMachine) => {
                 const st = prbSessionState(session);
                 const liveAttention = Boolean(session.active && (st === 'question' || st === 'permission'));
+                const isDone = toplineIsDone(session);
+                const canMarkDone = Boolean(!needs && !isDone && session.active && !liveAttention && st !== 'thinking');
                 const recapNeedsYou = Boolean(needs && !liveAttention && session.topline && session.topline.needs_you);
-                const handledRecap = Boolean(!needs && session.active && !liveAttention && session.topline && session.topline.handled);
+                const handledRecap = Boolean(!needs && !isDone && session.active && !liveAttention && session.topline && session.topline.handled);
                 const text = toplineTextFor(session);
                 const title = prbSessionTitle(session);
                 const projKey = projectKeyFromSession(session);
@@ -390,13 +403,21 @@ export const toplineJs = `
                 if (tlShow.repo && projLabel) metaParts.push('<span class="tl-proj">' + escapeHtml(projLabel) + '</span>');
                 if (tlShow.branch && branch) metaParts.push('<span class="tl-branch">⎇ ' + escapeHtml(branch) + '</span>');
                 if (tlShow.machine && machine) metaParts.push('<span class="tl-machine" style="color:' + computerColor(session.device_name || machine) + '">' + escapeHtml(machine) + '</span>');
-                const handleControl = recapNeedsYou
-                    ? '<button type="button" class="tl-handled-btn" data-handled="1" data-session-id="' + escapeHtml(session.session_id) + '" title="Mark this recap ask as handled">✓ Handled</button>'
-                    : handledRecap
-                        ? '<button type="button" class="tl-handled-btn tl-restore-btn" data-handled="0" data-session-id="' + escapeHtml(session.session_id) + '" title="Move back to Needs you">↩</button>'
-                        : '';
+                const controls = [];
+                if (recapNeedsYou) {
+                    controls.push('<button type="button" class="tl-handled-btn" data-handled="1" data-session-id="' + escapeHtml(session.session_id) + '" title="Mark this recap ask as handled">✓ Handled</button>');
+                } else if (handledRecap) {
+                    controls.push('<button type="button" class="tl-handled-btn tl-restore-btn" data-handled="0" data-session-id="' + escapeHtml(session.session_id) + '" title="Move back to Needs you">↩</button>');
+                }
+                if (canMarkDone) {
+                    controls.push('<button type="button" class="tl-done-btn" data-done="1" data-session-id="' + escapeHtml(session.session_id) + '" title="Move to Done until the next prompt">✓ Done</button>');
+                } else if (isDone) {
+                    controls.push('<button type="button" class="tl-done-btn tl-undone-btn" data-done="0" data-session-id="' + escapeHtml(session.session_id) + '" title="Move back to Active &amp; recent">↩ Active</button>');
+                }
+                const handleControl = controls.length ? '<div class="tl-actions">' + controls.join('') + '</div>' : '';
                 const itemClass = 'tl-item'
                     + (needs ? (recapNeedsYou ? ' needs recap-needs' : ' needs live-needs') : '')
+                    + (isDone ? ' done' : '')
                     + (!session.active ? ' stale' : '');
                 const flowHtml = tlShow.flow
                     ? (showFlow ? '<div class="tl-flow" id="topline-flow-' + escapeHtml(session.session_id) + '"><canvas></canvas></div>' : '<div class="tl-flow tl-flow-spacer" aria-hidden="true"></div>')
@@ -456,12 +477,49 @@ export const toplineJs = `
                 html += '<div class="tl-band active"><span>Active &amp; recent</span><span class="tl-band-count">' + activeRecent.length + '</span></div>';
                 html += renderGrouped(activeRecent);
             }
+            if (doneSessions.length) {
+                html += '<div class="tl-band done"><span>Done</span><span class="tl-band-count">' + doneSessions.length + '</span></div>';
+                html += doneSessions.map(item => renderRow(item, false, true, true)).join('');
+            }
             if (!html) {
                 html = '<div class="tl-empty">No sessions match your filters.</div>';
             }
 
-            toplineRenderedIds = filtered.map(({ session }) => session.session_id);
+            toplineRenderedIds = [...needsYou, ...activeRecent, ...doneSessions].map(({ session }) => session.session_id);
             body.innerHTML = html;
+
+            body.querySelectorAll('.tl-done-btn').forEach(btn => {
+                btn.addEventListener('click', async e => {
+                    e.stopPropagation();
+                    const id = btn.dataset.sessionId;
+                    const done = btn.dataset.done === '1';
+                    if (!id) return;
+                    const updateLocal = list => {
+                        for (const s of list || []) {
+                            if (s && s.session_id === id) {
+                                const base = s.topline || { text: toplineTextFor(s), kind: 'done', needs_you: false, updated_at: Math.floor(Date.now() / 1000) };
+                                s.topline = { ...base, done, needs_you: done ? false : base.needs_you, kind: done ? 'done' : base.kind };
+                            }
+                        }
+                    };
+                    updateLocal(prBoardSessions);
+                    for (const entry of prBoardEntries || []) {
+                        updateLocal(entry.sessions);
+                        updateLocal(entry.touching);
+                    }
+                    renderToplineBody();
+                    try {
+                        const res = await fetch('/api/sessions/' + encodeURIComponent(id) + '/topline/done', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                            body: JSON.stringify({ done }),
+                        });
+                        if (!res.ok && typeof loadPrBoard === 'function') loadPrBoard(true);
+                    } catch {
+                        if (typeof loadPrBoard === 'function') loadPrBoard(true);
+                    }
+                });
+            });
 
             body.querySelectorAll('.tl-handled-btn').forEach(btn => {
                 btn.addEventListener('click', async e => {

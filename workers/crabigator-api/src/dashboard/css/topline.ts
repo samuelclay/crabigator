@@ -101,6 +101,11 @@ export const toplineCss = `
     color: #9ac9df;
     border-left: 3px solid #537a8c;
 }
+.tl-band.done {
+    background: rgba(126, 231, 135, 0.10);
+    color: #7ee787;
+    border-left: 3px solid #3fb950;
+}
 .tl-band-count { opacity: 0.8; font-weight: 500; }
 
 .tl-group-machine {
@@ -165,6 +170,12 @@ export const toplineCss = `
     background: rgba(95, 255, 95, 0.12);
     color: #7ee787;
 }
+.tl-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
 .tl-handled-btn {
     flex: none;
     border: 1px solid rgba(95, 255, 95, 0.32);
@@ -183,6 +194,31 @@ export const toplineCss = `
     background: rgba(255, 255, 255, 0.05);
     color: var(--text-dim, #9aa3ad);
 }
+.tl-done-btn {
+    flex: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.035);
+    color: var(--text-dim, #9aa3ad);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.tl-done-btn:hover {
+    border-color: rgba(95, 255, 95, 0.36);
+    background: rgba(95, 255, 95, 0.14);
+    color: #7ee787;
+}
+.tl-undone-btn:hover {
+    border-color: rgba(154, 201, 223, 0.42);
+    background: rgba(154, 201, 223, 0.14);
+    color: #9ac9df;
+}
+.tl-item.done { opacity: 0.72; }
+.tl-item.done:hover { opacity: 0.92; }
 .tl-item.stale { opacity: 0.56; }
 @media (hover: hover) and (pointer: fine) {
     .tl-item:hover { background: rgba(255, 255, 255, 0.048); border-color: rgba(255, 255, 255, 0.12); }

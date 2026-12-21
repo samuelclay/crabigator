@@ -33,6 +33,7 @@ interface BoardSessionRow {
     completions: number;
     prompts_changed_at: number | null;
     completions_changed_at: number | null;
+    done_prompt_at: number | null;
     titles: string | null;
     titles_changed_at: number | null;
     recap: string | null;
@@ -662,7 +663,7 @@ async function buildPrBoard(
                 s.platform, s.cwd, s.project_folder, s.device_id, s.pr_scope, s.state AS session_state, s.is_active, s.last_seen_at,
                 s.started_at, s.ended_at, s.work_seconds, s.thinking_seconds, s.prompts, s.completions, s.tool_calls, s.compressions,
                 s.context_used, s.context_limit,
-                s.prompts_changed_at, s.completions_changed_at,
+                s.prompts_changed_at, s.completions_changed_at, s.done_prompt_at,
                 s.titles, s.titles_changed_at, s.recap,
                 s.repo_owner, s.repo_name, s.branch,
                 s.uncommitted_files, s.additions, s.deletions, s.slack_threads,
@@ -838,7 +839,7 @@ async function buildPrBoard(
                 s.is_active, s.last_seen_at,
                 s.started_at, s.ended_at, s.work_seconds, s.thinking_seconds, s.prompts, s.completions, s.tool_calls, s.compressions,
                 s.context_used, s.context_limit,
-                s.prompts_changed_at, s.completions_changed_at,
+                s.prompts_changed_at, s.completions_changed_at, s.done_prompt_at,
                 s.titles, s.titles_changed_at, s.recap,
                 s.repo_owner, s.repo_name, s.branch,
                 s.uncommitted_files, s.additions, s.deletions, s.slack_threads,
@@ -857,6 +858,13 @@ async function buildPrBoard(
     const slack = new Map<string, BoardSlackThread>();
     collectSlackThreads(rows.results ?? [], slack);
     collectSlackThreads(sessionRows.results ?? [], slack);
+
+    const donePromptAtBySession = new Map<string, number>();
+    for (const row of [...(rows.results ?? []), ...(sessionRows.results ?? [])]) {
+        if (typeof row.done_prompt_at === 'number' && Number.isFinite(row.done_prompt_at)) {
+            donePromptAtBySession.set(row.session_id, row.done_prompt_at);
+        }
+    }
 
     const markPool = [...sessions];
     for (const entry of prs) {
@@ -936,8 +944,36 @@ async function buildPrBoard(
         waitForRefresh: options.waitForRefresh,
         ctx: options.ctx,
     });
+    const nowSec = Math.floor(Date.now() / 1000);
     for (const session of markPool) {
-        session.topline = toplines.get(session.session_id) ?? null;
+        const base = toplines.get(session.session_id) ?? null;
+        const donePromptAt = donePromptAtBySession.get(session.session_id);
+        const livePrompt = session.active ? (prompts.get(session.session_id) ?? null) : null;
+        const liveAttention = session.active && (
+            session.state === 'question'
+            || session.state === 'permission'
+            || Boolean(livePrompt?.attentionPending)
+            || Boolean(livePrompt?.prompt)
+        );
+        const workingNow = session.active && session.state === 'thinking';
+        const userDone = session.active
+            && donePromptAt !== undefined
+            && !liveAttention
+            && !workingNow
+            && (session.prompts_changed_at || 0) <= donePromptAt;
+        if (userDone) {
+            session.topline = base
+                ? { ...base, kind: 'done', needs_you: false, done: true }
+                : {
+                    text: session.recap?.headline || session.title || session.branch || 'Done',
+                    kind: 'done',
+                    needs_you: false,
+                    done: true,
+                    updated_at: nowSec,
+                };
+        } else {
+            session.topline = base;
+        }
     }
 
     const marks = assignSessionMarks(markPool);
@@ -1033,4 +1069,105 @@ export async function setSessionToplineHandled(
     }
 
     return jsonResponse({ ok: true, session_id: sessionId, handled, updated });
+}
+
+/**
+ * POST /api/sessions/:id/topline/done - Move a completed/idle session into or
+ * out of the user's Topline "Done" band until the next prompt arrives.
+ * Live questions, permissions, and actively thinking sessions cannot be moved
+ * to Done.
+ */
+export async function setSessionToplineDone(
+    request: Request,
+    env: Env,
+    params: Record<string, string>,
+): Promise<Response> {
+    const groupId = await boardGroupId(request, env);
+    if (groupId instanceof Response) return groupId;
+
+    const sessionId = params.id;
+    if (!sessionId) return jsonResponse({ error: 'Missing session id' }, 400);
+
+    let done = true;
+    try {
+        const text = await request.text();
+        if (text.trim()) {
+            const body = JSON.parse(text) as { done?: unknown };
+            if (typeof body.done === 'boolean') done = body.done;
+        }
+    } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+
+    const row = await env.DB.prepare(
+        `SELECT s.id, s.state, s.is_active, s.prompts_changed_at
+         FROM sessions s
+         JOIN devices d ON d.id = s.device_id
+         WHERE s.id = ? AND d.group_id = ?`
+    )
+        .bind(sessionId, groupId)
+        .first<{ id: string; state: string | null; is_active: number | null; prompts_changed_at: number | null }>();
+    if (!row) return jsonResponse({ error: 'Session not found' }, 404);
+
+    if (done) {
+        let liveAttention = row.is_active === 1 && (row.state === 'question' || row.state === 'permission');
+        let thinkingNow = row.is_active === 1 && row.state === 'thinking';
+        try {
+            const stub = env.SESSION.get(env.SESSION.idFromName(sessionId));
+            const stateRes = await stub.fetch('https://internal/state');
+            if (stateRes.ok) {
+                const live = await stateRes.json() as {
+                    state?: string;
+                    attention_pending?: boolean;
+                    desktop_connected?: boolean;
+                };
+                if (live.desktop_connected) {
+                    liveAttention = Boolean(
+                        live.attention_pending
+                        || live.state === 'question'
+                        || live.state === 'permission'
+                    );
+                    thinkingNow = live.state === 'thinking';
+                }
+            }
+        } catch {
+            // Fall back to D1 state when DO is unavailable.
+        }
+        if (liveAttention) {
+            return jsonResponse({ error: 'Live questions and permissions cannot be moved to Done.' }, 409);
+        }
+        if (thinkingNow) {
+            return jsonResponse({ error: 'Active thinking sessions cannot be moved to Done.' }, 409);
+        }
+    }
+
+    if (done) {
+        await env.DB.prepare(
+            `UPDATE sessions
+             SET done_prompt_at = COALESCE(prompts_changed_at, 0)
+             WHERE id = ?`
+        ).bind(sessionId).run();
+    } else {
+        await env.DB.prepare(
+            `UPDATE sessions
+             SET done_prompt_at = NULL
+             WHERE id = ?`
+        ).bind(sessionId).run();
+    }
+
+    try {
+        const list = env.SESSION_LIST.get(env.SESSION_LIST.idFromName('global'));
+        await list.fetch('https://internal/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                type: 'topline_done',
+                session: { id: sessionId, group_id: groupId, done },
+            }),
+        });
+    } catch {
+        // Best-effort broadcast; polling clients still pick up the D1 change.
+    }
+
+    return jsonResponse({ ok: true, session_id: sessionId, done });
 }

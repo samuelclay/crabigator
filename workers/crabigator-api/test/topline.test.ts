@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
-import { getPrBoard, getTopline, setSessionToplineHandled } from '../src/handlers/pr-board';
+import { getPrBoard, getTopline, setSessionToplineDone, setSessionToplineHandled } from '../src/handlers/pr-board';
 import { dashboardJs } from '../src/dashboard/js/index';
 import { toplinePreviewHtml } from '../src/landing/topline-preview';
 import {
@@ -532,4 +532,101 @@ it('POST /api/sessions/:id/topline/handled rejects live prompts with 409 and all
     const rowAfterUndo = await testEnv.DB.prepare('SELECT handled_turn_key FROM session_toplines WHERE session_id = ?')
         .bind('h-inferred').first<{ handled_turn_key: string | null }>();
     expect(rowAfterUndo?.handled_turn_key).toBeNull();
+});
+
+it('POST /api/sessions/:id/topline/done moves completed sessions to Done until the next prompt and rejects live/thinking sessions', async () => {
+    const testEnv = env as Env;
+    await ensureAccountSchema(testEnv);
+    for (const stmt of [
+        'ALTER TABLE sessions ADD COLUMN work_seconds INTEGER',
+        'ALTER TABLE sessions ADD COLUMN compressions INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE sessions ADD COLUMN slack_threads TEXT',
+        'ALTER TABLE sessions ADD COLUMN context_used INTEGER',
+        'ALTER TABLE sessions ADD COLUMN context_limit INTEGER',
+        'CREATE TABLE IF NOT EXISTS pr_overrides (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, scope_key TEXT, disposition TEXT)',
+        'CREATE TABLE IF NOT EXISTS watched_prs (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, url TEXT, added_at INTEGER, data TEXT, refreshed_at INTEGER)',
+    ]) {
+        await testEnv.DB.prepare(stmt).run().catch(() => {});
+    }
+
+    const secret = 'e'.repeat(64);
+    const now = Math.floor(Date.now() / 1000);
+    await testEnv.DB.prepare("INSERT OR REPLACE INTO devices (id, secret_hash, group_id, name, display_name) VALUES ('d-dev', ?, 'd-group', 'mac.local', 'Mac')")
+        .bind(secret).run();
+    await testEnv.DB.prepare(`INSERT OR REPLACE INTO sessions
+        (id, device_id, client_session_id, cwd, platform, state, is_active, started_at, last_seen_at, prompts_changed_at, titles)
+        VALUES ('d-complete', 'd-dev', 'local-c', '/proj', 'claude', 'complete', 1, ?, ?, ?, ?),
+               ('d-thinking', 'd-dev', 'local-t', '/proj', 'claude', 'thinking', 1, ?, ?, ?, ?),
+               ('d-question', 'd-dev', 'local-q', '/proj', 'claude', 'question', 1, ?, ?, ?, ?)`)
+        .bind(
+            now - 300, now, now - 100, JSON.stringify(['Finished refactor']),
+            now - 200, now, now - 20, JSON.stringify(['Running tests']),
+            now - 150, now, now - 10, JSON.stringify(['Needs answer']),
+        ).run();
+
+    const signReq = async (method: string, path: string, body?: Record<string, unknown>) => {
+        const ts = String(Date.now());
+        const sig = await hmacSign(secret, `${method}:${path}:${ts}`);
+        return new Request(`https://example.com${path}`, {
+            method,
+            headers: {
+                ...(body ? { 'Content-Type': 'application/json' } : {}),
+                'X-Device-Id': 'd-dev',
+                'X-Timestamp': ts,
+                'X-Signature': sig,
+            },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+    };
+
+    // Sessions NEVER move themselves to Done automatically.
+    const beforeBoard = await (await getPrBoard(await signReq('GET', '/api/prs/board'), testEnv)).json() as any;
+    const beforeComplete = beforeBoard.sessions.find((s: any) => s.session_id === 'd-complete');
+    expect(beforeComplete?.topline?.done).toBeUndefined();
+
+    // Live question and thinking sessions are rejected with 409.
+    expect((await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-question/topline/done', { done: true }),
+        testEnv,
+        { id: 'd-question' },
+    )).status).toBe(409);
+    expect((await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-thinking/topline/done', { done: true }),
+        testEnv,
+        { id: 'd-thinking' },
+    )).status).toBe(409);
+
+    // Completed session moves to Done when explicitly requested by user.
+    const markRes = await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-complete/topline/done', { done: true }),
+        testEnv,
+        { id: 'd-complete' },
+    );
+    expect(markRes.status).toBe(200);
+
+    const afterDoneBoard = await (await getPrBoard(await signReq('GET', '/api/prs/board'), testEnv)).json() as any;
+    const doneSession = afterDoneBoard.sessions.find((s: any) => s.session_id === 'd-complete');
+    expect(doneSession?.topline?.done).toBe(true);
+    expect(doneSession?.topline?.needs_you).toBe(false);
+
+    // A new prompt automatically moves the session back out of Done.
+    await testEnv.DB.prepare('UPDATE sessions SET prompts_changed_at = ? WHERE id = ?')
+        .bind(now - 50, 'd-complete').run();
+    const afterPromptBoard = await (await getPrBoard(await signReq('GET', '/api/prs/board'), testEnv)).json() as any;
+    const activeAgain = afterPromptBoard.sessions.find((s: any) => s.session_id === 'd-complete');
+    expect(activeAgain?.topline?.done).toBeUndefined();
+
+    // Re-mark Done, then explicitly undo back to Active.
+    expect((await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-complete/topline/done', { done: true }),
+        testEnv,
+        { id: 'd-complete' },
+    )).status).toBe(200);
+    expect((await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-complete/topline/done', { done: false }),
+        testEnv,
+        { id: 'd-complete' },
+    )).status).toBe(200);
+    const afterUndoBoard = await (await getPrBoard(await signReq('GET', '/api/prs/board'), testEnv)).json() as any;
+    expect(afterUndoBoard.sessions.find((s: any) => s.session_id === 'd-complete')?.topline?.done).toBeUndefined();
 });
