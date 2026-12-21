@@ -60,27 +60,40 @@ internal data class ToplineEntry(
     val session: Session,
     val prs: List<PullRequest>,
     val needsYou: Boolean,
+    val isDone: Boolean = false,
     val rank: Int,
     val activityAt: Long,
     val text: String,
 ) {
-    /** Live CLI question or permission prompt — never dismissible as handled. */
+    /** Live CLI question or permission prompt — never dismissible as handled or Done. */
     val isInteractiveNeedsYou: Boolean get() = needsYou && session.attention
     /** Topline-inferred ask from recap/variants (no live CLI prompt) — dismissible as handled. */
     val canMarkHandled: Boolean get() = needsYou && !session.attention && session.topline?.needsYou == true
     /** Recap ask dismissed for this turn — shown in Active & recent and restorable. */
-    val canRestoreNeedsYou: Boolean get() = !needsYou && session.active && !session.attention && session.topline?.handled == true
+    val canRestoreNeedsYou: Boolean get() = !needsYou && !isDone && session.active && !session.attention && session.topline?.handled == true
+    /** Idle/completed active session movable to Done until the next prompt. */
+    val canMarkDone: Boolean get() = !isDone && session.active && !session.attention && session.state != "thinking"
+    /** User-marked Done session movable back to Active & recent. */
+    val canRestoreFromDone: Boolean get() = isDone
 }
 
 internal data class ToplineBands(
     val needsYou: List<ToplineEntry>,
     val activeRecent: List<ToplineEntry>,
+    val done: List<ToplineEntry> = emptyList(),
 )
+
+internal fun toplineIsDone(session: Session): Boolean {
+    if (!session.active) return false
+    if (session.attention || session.state == "thinking") return false
+    return session.topline?.done == true
+}
 
 internal fun toplineNeedsYou(session: Session, prs: List<PullRequest> = emptyList()): Boolean {
     if (!session.active) return false
     if (session.attention) return true
     if (session.state == "thinking") return false
+    if (session.topline?.done == true) return false
     return session.topline?.needsYou == true && session.topline.handled != true
 }
 
@@ -89,6 +102,7 @@ internal fun toplineRank(session: Session, prs: List<PullRequest> = emptyList())
     session.state == "permission" -> 0
     session.state == "question" -> 1
     session.state == "thinking" -> 3
+    session.topline?.done == true -> 5
     session.topline?.needsYou == true -> 2
     else -> 4
 }
@@ -147,6 +161,7 @@ internal fun buildToplineBands(
             .filter { it.visibleOnBoard(session.id) }
             .sortedWith(compareByDescending<PullRequest> { it.primary }.thenByDescending { it.updatedAt })
         val needs = toplineNeedsYou(session, sessionPrs)
+        val done = toplineIsDone(session)
         if (prefs.boardComputer.isNotBlank() && session.machineGroup != prefs.boardComputer) continue
         if (prefs.boardProjects.isNotEmpty()
             && !prefs.includesProject(session.projectKey)
@@ -171,6 +186,7 @@ internal fun buildToplineBands(
                 session = session,
                 prs = sessionPrs,
                 needsYou = needs,
+                isDone = done,
                 rank = toplineRank(session, sessionPrs),
                 activityAt = activity,
                 text = text,
@@ -184,7 +200,8 @@ internal fun buildToplineBands(
     )
     return ToplineBands(
         needsYou = entries.filter { it.needsYou },
-        activeRecent = entries.filter { !it.needsYou },
+        activeRecent = entries.filter { !it.needsYou && !it.isDone },
+        done = entries.filter { it.isDone },
     )
 }
 
@@ -225,6 +242,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     flowPaused: Boolean = false,
     projectLabels: List<BoardFilters.ProjectOption> = emptyList(),
     onSetHandled: ((Session, Boolean) -> Unit)? = null,
+    onSetDone: ((Session, Boolean) -> Unit)? = null,
 ) {
     val spacing = LocalBoardSpacing.current
     val bands = remember(roster, pullRequests, prefs, query, clock.value / 15) {
@@ -237,8 +255,8 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var openSwipeId by remember { mutableStateOf<String?>(null) }
-    val order = remember(bands.needsYou, activeGroups) {
-        (bands.needsYou + activeGroups.flatMap { g -> g.projects.flatMap { it.entries } }).map { it.session }
+    val order = remember(bands.needsYou, activeGroups, bands.done) {
+        (bands.needsYou + activeGroups.flatMap { g -> g.projects.flatMap { it.entries } } + bands.done).map { it.session }
     }
     val shown = prefs.toplineRowItems
     val showFlow = fullScreen && "flow" in shown
@@ -248,13 +266,14 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val flowWidth = if (showFlow) maxWidth * .15f else 0.dp
         val contentWidth = maxWidth - 24.dp - if (flowWidth > 0.dp) flowWidth + 10.dp else 0.dp
-        val anyPrs = showPrs && (bands.needsYou.any { it.prs.isNotEmpty() } || bands.activeRecent.any { it.prs.isNotEmpty() })
-        val anyMergeWarning = anyPrs && (bands.needsYou + bands.activeRecent).any { entry ->
+        val allEntries = bands.needsYou + bands.activeRecent + bands.done
+        val anyPrs = showPrs && allEntries.any { it.prs.isNotEmpty() }
+        val anyMergeWarning = anyPrs && allEntries.any { entry ->
             entry.prs.take(2).any { toplineMergeWarning(it).isNotEmpty() }
         }
         val prColumn = anyPrs && contentWidth >= if (anyMergeWarning) 780.dp else 720.dp
         val sideTimes = showAnyTimes && contentWidth >= 480.dp
-        if (bands.needsYou.isEmpty() && bands.activeRecent.isEmpty()) {
+        if (bands.needsYou.isEmpty() && bands.activeRecent.isEmpty() && bands.done.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No sessions match your filters", color = Muted)
             }
@@ -285,6 +304,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                         openSwipeId = openSwipeId,
                         onOpenSwipeChange = { openSwipeId = it },
                         onSetHandled = onSetHandled,
+                        onSetDone = onSetDone,
                     ) { select(entry.session, order) }
                 }
             }
@@ -332,10 +352,36 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     openSwipeId = openSwipeId,
                                     onOpenSwipeChange = { openSwipeId = it },
                                     onSetHandled = onSetHandled,
+                                    onSetDone = onSetDone,
                                 ) { select(entry.session, order) }
                             }
                         }
                     }
+                }
+            }
+            if (bands.done.isNotEmpty()) {
+                item(key = "band-done", contentType = "band") {
+                    ToplineBandHeader("Done", bands.done.size, CrabColors.Green)
+                }
+                items(bands.done, key = { "tl-${it.session.id}" }, contentType = { "row" }) { entry ->
+                    ToplineRow(
+                        entry = entry,
+                        selected = selectedId == entry.session.id,
+                        clock = clock,
+                        showProject = true,
+                        showMachine = prefs.boardComputer.isBlank(),
+                        prColumn = prColumn,
+                        showMergeColumn = anyMergeWarning,
+                        sideTimes = sideTimes,
+                        flowWidth = flowWidth,
+                        flowPaused = flowPaused,
+                        projectLabels = projectLabels,
+                        shown = shown,
+                        openSwipeId = openSwipeId,
+                        onOpenSwipeChange = { openSwipeId = it },
+                        onSetHandled = onSetHandled,
+                        onSetDone = onSetDone,
+                    ) { select(entry.session, order) }
                 }
             }
         }
@@ -359,6 +405,15 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
 }
 
+private data class ToplineSwipeAction(
+    val glyph: String,
+    val label: String,
+    val restingBg: Color,
+    val commitBg: Color,
+    val restingFg: Color,
+    val perform: () -> Unit,
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ToplineRow(
     entry: ToplineEntry,
@@ -376,6 +431,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     openSwipeId: String? = null,
     onOpenSwipeChange: (String?) -> Unit = {},
     onSetHandled: ((Session, Boolean) -> Unit)? = null,
+    onSetDone: ((Session, Boolean) -> Unit)? = null,
     open: () -> Unit,
 ) {
     val spacing = LocalBoardSpacing.current
@@ -424,7 +480,36 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
         else -> Muted
     }
 
-    val swipeEnabled = isRecapNeeds && onSetHandled != null
+    val swipeAction: ToplineSwipeAction? = when {
+        isRecapNeeds && onSetHandled != null -> ToplineSwipeAction(
+            glyph = "✓",
+            label = "Handled",
+            restingBg = Color(0xFF1B4D2E),
+            commitBg = Color(0xFF277844),
+            restingFg = Color(0xFFB9FFD0),
+            perform = { onSetHandled(session, true) },
+        )
+        !entry.needsYou && entry.canMarkDone && onSetDone != null -> ToplineSwipeAction(
+            glyph = "✓",
+            label = "Done",
+            restingBg = Color(0xFF1B4D2E),
+            commitBg = Color(0xFF277844),
+            restingFg = Color(0xFFB9FFD0),
+            perform = { onSetDone(session, true) },
+        )
+        entry.canRestoreFromDone && onSetDone != null -> ToplineSwipeAction(
+            glyph = "↩",
+            label = "Active",
+            restingBg = Color(0xFF1A3A4A),
+            commitBg = Color(0xFF24556D),
+            restingFg = Color(0xFFBFE8FA),
+            perform = { onSetDone(session, false) },
+        )
+        else -> null
+    }
+    val swipeEnabled = swipeAction != null
+    val hasContextActions = ((entry.canMarkHandled || entry.canRestoreNeedsYou) && onSetHandled != null) ||
+        ((entry.canMarkDone || entry.canRestoreFromDone) && onSetDone != null)
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -448,29 +533,29 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
             .fillMaxWidth()
             .clip(shape),
     ) {
-        if (swipeEnabled && revealPx > 1f) {
+        if (swipeAction != null && revealPx > 1f) {
             Box(
                 Modifier
                     .matchParentSize()
-                    .background(if (commitReady) Color(0xFF277844) else Color(0xFF1B4D2E))
+                    .background(if (commitReady) swipeAction.commitBg else swipeAction.restingBg)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onOpenSwipeChange(null)
-                        onSetHandled?.invoke(session, true)
+                        swipeAction.perform()
                     }
                     .padding(end = 16.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "✓",
-                        color = if (commitReady) Color.White else Color(0xFFB9FFD0),
+                        swipeAction.glyph,
+                        color = if (commitReady) Color.White else swipeAction.restingFg,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Handled",
-                        color = if (commitReady) Color.White else Color(0xFFB9FFD0),
+                        swipeAction.label,
+                        color = if (commitReady) Color.White else swipeAction.restingFg,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -483,8 +568,8 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .then(
-                    if (swipeEnabled) {
-                        Modifier.pointerInput(session.id) {
+                    if (swipeAction != null) {
+                        Modifier.pointerInput(session.id, swipeAction.label) {
                             var crossed = false
                             detectHorizontalDragGestures(
                                 onDragStart = {
@@ -517,7 +602,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onOpenSwipeChange(null)
                                         scope.launch { offsetX.snapTo(0f) }
-                                        onSetHandled?.invoke(session, true)
+                                        swipeAction.perform()
                                     } else if (-current >= openWidthPx * 0.5f) {
                                         onOpenSwipeChange(session.id)
                                         scope.launch { offsetX.animateTo(-openWidthPx, spring(stiffness = 420f)) }
@@ -537,7 +622,11 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                 shape = shape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (session.active) 1f else .58f)
+                    .alpha(when {
+                        !session.active -> .58f
+                        entry.isDone -> .72f
+                        else -> 1f
+                    })
                     .semantics { this.selected = selected }
                     .combinedClickable(
                         onClick = {
@@ -548,7 +637,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                 open()
                             }
                         },
-                        onLongClick = if ((entry.canMarkHandled || entry.canRestoreNeedsYou) && onSetHandled != null) {
+                        onLongClick = if (hasContextActions) {
                             {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 menuOpen = true
@@ -697,21 +786,40 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
             }
 
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (entry.canMarkHandled) {
+                if (entry.canMarkHandled && onSetHandled != null) {
                     DropdownMenuItem(
                         text = { Text("Mark as handled", color = CrabColors.Green, fontWeight = FontWeight.SemiBold) },
                         onClick = {
                             menuOpen = false
                             onOpenSwipeChange(null)
-                            onSetHandled?.invoke(session, true)
+                            onSetHandled(session, true)
                         },
                     )
-                } else if (entry.canRestoreNeedsYou) {
+                } else if (entry.canRestoreNeedsYou && onSetHandled != null) {
                     DropdownMenuItem(
                         text = { Text("Move back to Needs you", color = Peach, fontWeight = FontWeight.Medium) },
                         onClick = {
                             menuOpen = false
-                            onSetHandled?.invoke(session, false)
+                            onSetHandled(session, false)
+                        },
+                    )
+                }
+                if (entry.canMarkDone && onSetDone != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move to Done", color = CrabColors.Green, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSwipeChange(null)
+                            onSetDone(session, true)
+                        },
+                    )
+                } else if (entry.canRestoreFromDone && onSetDone != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move back to Active", color = CrabColors.Cyan, fontWeight = FontWeight.Medium) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSwipeChange(null)
+                            onSetDone(session, false)
                         },
                     )
                 }
@@ -808,7 +916,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
             ) {
                 Text("✓", color = CrabColors.Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "Marked as handled",
+                    undo?.message.orEmpty(),
                     color = Color(0xFFE6EDF3),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,

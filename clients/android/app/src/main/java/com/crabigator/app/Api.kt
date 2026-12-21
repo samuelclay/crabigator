@@ -212,6 +212,7 @@ data class SessionTopline(
     val kind: String = "done",
     val needsYou: Boolean = false,
     val handled: Boolean = false,
+    val done: Boolean = false,
     val updatedAt: Long = 0,
 ) {
     companion object {
@@ -223,6 +224,7 @@ data class SessionTopline(
                 kind = j.text("kind", "done"),
                 needsYou = j.optBoolean("needs_you"),
                 handled = j.optBoolean("handled"),
+                done = j.optBoolean("done"),
                 updatedAt = j.optLong("updated_at"),
             )
         }

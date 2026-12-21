@@ -207,6 +207,62 @@ class ToplineBoardTest {
     }
 
     @Test
+    fun doneBandIsUserOnlyAndAutoExitsOnThinkingOrLivePrompt() {
+        val now = 2_000_000L
+        val completed = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-comp", "state" to "complete", "active" to true, "title" to "Refactor",
+            "prompts_changed_at" to (now - 120L),
+            "topline" to JSONObject(mapOf("text" to "Finished auth refactor", "kind" to "done", "needs_you" to false, "updated_at" to now)),
+        )))
+        val userDone = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-done", "state" to "complete", "active" to true, "title" to "Shipped",
+            "prompts_changed_at" to (now - 200L),
+            "topline" to JSONObject(mapOf("text" to "Merged PR #101", "kind" to "done", "needs_you" to false, "done" to true, "updated_at" to now)),
+        )))
+        val thinkingWithDone = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-think", "state" to "thinking", "active" to true, "title" to "New turn",
+            "prompts_changed_at" to (now - 5L),
+            "topline" to JSONObject(mapOf("text" to "Working on next prompt", "kind" to "done", "needs_you" to false, "done" to true, "updated_at" to now)),
+        )))
+        val liveWithDone = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-live", "state" to "question", "active" to true, "title" to "Live ask",
+            "prompts_changed_at" to (now - 5L),
+            "topline" to JSONObject(mapOf("text" to "Deploy now?", "kind" to "done", "needs_you" to false, "done" to true, "updated_at" to now)),
+        )))
+
+        val bands = buildToplineBands(
+            sessions = listOf(completed, userDone, thinkingWithDone, liveWithDone),
+            prs = emptyList(),
+            prefs = UiPreferences(),
+            query = "",
+            now = now,
+        )
+        assertEquals(listOf("s-live"), bands.needsYou.map { it.session.id })
+        assertEquals(listOf("s-think", "s-comp"), bands.activeRecent.map { it.session.id })
+        assertEquals(listOf("s-done"), bands.done.map { it.session.id })
+        assertTrue(bands.activeRecent.last().canMarkDone)
+        assertFalse(bands.activeRecent.first().canMarkDone)
+        assertTrue(bands.done.first().canRestoreFromDone)
+
+        val base = listOf(completed, thinkingWithDone, liveWithDone)
+        val afterBlocked = applyToplineDoneToList(
+            applyToplineDoneToList(base, "s-think", done = true, now = now),
+            "s-live",
+            done = true,
+            now = now,
+        )
+        val afterMark = applyToplineDoneToList(afterBlocked, "s-comp", done = true, now = now)
+        assertEquals(true, afterMark[0].topline?.done)
+
+        val rebuilt = buildToplineBands(afterMark, emptyList(), UiPreferences(), "", now)
+        assertEquals(listOf("s-comp"), rebuilt.done.map { it.session.id })
+        assertEquals(listOf("s-live"), rebuilt.needsYou.map { it.session.id })
+
+        val afterRestore = applyToplineDoneToList(afterMark, "s-comp", done = false, now = now)
+        assertEquals(false, afterRestore[0].topline?.done)
+    }
+
+    @Test
     fun toplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() {
         val prefs = UiPreferences()
         assertEquals(UiPreferences.TOPLINE_ROW_ITEMS.toSet(), prefs.toplineRowItems)

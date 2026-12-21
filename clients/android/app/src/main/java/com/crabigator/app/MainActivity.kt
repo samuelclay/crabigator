@@ -317,6 +317,7 @@ class MainActivity : ComponentActivity() {
                     flowPaused = flowPaused,
                     projectLabels = projects,
                     onSetHandled = { session, handled -> model.setToplineHandled(session, handled) },
+                    onSetDone = { session, done -> model.setToplineDone(session, done) },
                 )
                 else if (list) BoxWithConstraints(Modifier.weight(1f)) {
                     val count = if (prefs.columns == 0) (maxWidth.value / 320).toInt().coerceAtLeast(1) else prefs.columns.coerceAtMost((maxWidth.value / 280).toInt().coerceAtLeast(1))
@@ -375,7 +376,7 @@ class MainActivity : ComponentActivity() {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ToplineUndoToast(toplineUndo, visible = topline) { model.undoToplineHandled() }
+            ToplineUndoToast(toplineUndo, visible = topline) { model.undoToplineAction() }
             BoardModeFooter(list, mode, expanded, Modifier.padding(horizontal = 12.dp), onConductor = { model.navigate { it.copy(conductor = true) } }, topline = topline, onTopline = onTopline, needsCount = needsCount)
         }
     }

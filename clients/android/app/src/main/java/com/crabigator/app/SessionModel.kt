@@ -11,7 +11,18 @@ import org.json.JSONObject
 
 enum class RosterStatus { Loading, Ready, Failed }
 data class SessionLaunch(val computer: String = "", val computerName: String = "", val path: String = "", val platform: String = "codex", val busy: Boolean = false, val message: String = "", val failed: Boolean = false)
-data class ToplineUndo(val sessionId: String, val text: String)
+enum class ToplineUndoKind { Handled, Done, RestoredFromDone }
+data class ToplineUndo(
+    val sessionId: String,
+    val text: String,
+    val kind: ToplineUndoKind = ToplineUndoKind.Handled,
+) {
+    val message: String get() = when (kind) {
+        ToplineUndoKind.Handled -> "Marked as handled"
+        ToplineUndoKind.Done -> "Moved to Done"
+        ToplineUndoKind.RestoredFromDone -> "Moved back to Active"
+    }
+}
 
 internal fun applyToplineHandledToList(sessions: List<Session>, sessionId: String, handled: Boolean): List<Session> =
     sessions.map { s ->
@@ -19,6 +30,36 @@ internal fun applyToplineHandledToList(sessions: List<Session>, sessionId: Strin
         else s.topline?.let { tl ->
             s.copy(topline = tl.copy(needsYou = !handled, handled = handled, kind = if (handled) "done" else "ask"))
         } ?: s
+    }
+
+internal fun applyToplineDoneToList(
+    sessions: List<Session>,
+    sessionId: String,
+    done: Boolean,
+    now: Long = System.currentTimeMillis() / 1000L,
+): List<Session> =
+    sessions.map { s ->
+        if (s.id != sessionId) s
+        else if (done && (s.attention || s.state == "thinking")) s
+        else {
+            val tl = s.topline
+            if (tl != null) {
+                s.copy(topline = tl.copy(
+                    done = done,
+                    needsYou = if (done) false else tl.needsYou,
+                    kind = if (done) "done" else tl.kind,
+                ))
+            } else if (done) {
+                s.copy(topline = SessionTopline(
+                    text = toplineDisplayText(s),
+                    kind = "done",
+                    needsYou = false,
+                    handled = false,
+                    done = true,
+                    updatedAt = now,
+                ))
+            } else s
+        }
     }
 
 data class AppState(val paired: Boolean = false, val sessions: List<Session> = emptyList(), val prs: List<PullRequest> = emptyList(), val loading: Boolean = false, val rosterStatus: RosterStatus = RosterStatus.Loading, val error: String? = null, val selected: Session? = null, val screen: String = "", val history: String = "", val historyLoaded: Boolean = false, val screenLoaded: Boolean = false, val details: Map<String, JSONObject> = emptyMap(), val prompt: JSONObject? = null, val revision: Long? = null, val suggestion: String? = null, val connected: Boolean = false, val desktopStatusKnown: Boolean = false, val sending: Boolean = false, val pageDirection: Int = 1, val navigationId: Long = 0)
@@ -91,12 +132,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             )
         }
         if (handled) {
-            undoJob?.cancel()
-            toplineUndo.value = ToplineUndo(session.id, toplineDisplayText(session))
-            undoJob = viewModelScope.launch {
-                delay(5500)
-                if (toplineUndo.value?.sessionId == session.id) toplineUndo.value = null
-            }
+            showToplineUndo(session.id, toplineDisplayText(session), ToplineUndoKind.Handled)
         } else if (toplineUndo.value?.sessionId == session.id) {
             dismissToplineUndo()
         }
@@ -111,17 +147,68 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun undoToplineHandled() {
+    fun setToplineDone(session: Session, done: Boolean, showUndo: Boolean = true) {
+        if (done && (session.attention || session.state == "thinking")) return
+        state.update { s ->
+            s.copy(
+                sessions = applyToplineDoneToList(s.sessions, session.id, done),
+                prs = s.prs.map { pr -> pr.copy(sessions = applyToplineDoneToList(pr.sessions, session.id, done)) },
+            )
+        }
+        if (showUndo) {
+            showToplineUndo(
+                session.id,
+                toplineDisplayText(session),
+                if (done) ToplineUndoKind.Done else ToplineUndoKind.RestoredFromDone,
+            )
+        } else if (toplineUndo.value?.sessionId == session.id) {
+            dismissToplineUndo()
+        }
+        viewModelScope.launch {
+            try {
+                api.call("/api/sessions/${session.id}/topline/done", JSONObject().put("done", done))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (toplineUndo.value?.sessionId == session.id) dismissToplineUndo()
+                failure(e)
+                refresh()
+            }
+        }
+    }
+    fun undoToplineAction() {
         val undo = toplineUndo.value ?: return
         dismissToplineUndo()
         val session = state.value.sessions.find { it.id == undo.sessionId }
-        if (session != null) {
-            setToplineHandled(session, handled = false)
-        } else {
-            viewModelScope.launch {
-                runCatching { api.call("/api/sessions/${undo.sessionId}/topline/handled", JSONObject().put("handled", false)) }
-                refresh()
+        when (undo.kind) {
+            ToplineUndoKind.Handled -> {
+                if (session != null) {
+                    setToplineHandled(session, handled = false)
+                } else {
+                    viewModelScope.launch {
+                        runCatching { api.call("/api/sessions/${undo.sessionId}/topline/handled", JSONObject().put("handled", false)) }
+                        refresh()
+                    }
+                }
             }
+            ToplineUndoKind.Done, ToplineUndoKind.RestoredFromDone -> {
+                val revertDone = undo.kind == ToplineUndoKind.RestoredFromDone
+                if (session != null) {
+                    setToplineDone(session, done = revertDone, showUndo = false)
+                } else {
+                    viewModelScope.launch {
+                        runCatching { api.call("/api/sessions/${undo.sessionId}/topline/done", JSONObject().put("done", revertDone)) }
+                        refresh()
+                    }
+                }
+            }
+        }
+    }
+    private fun showToplineUndo(sessionId: String, text: String, kind: ToplineUndoKind) {
+        undoJob?.cancel()
+        toplineUndo.value = ToplineUndo(sessionId, text, kind)
+        undoJob = viewModelScope.launch {
+            delay(5500)
+            if (toplineUndo.value?.sessionId == sessionId) toplineUndo.value = null
         }
     }
     fun dismissToplineUndo() {
@@ -171,9 +258,26 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch {
                     if (listSocket !== webSocket || listEpoch != epoch) return@launch
                     runCatching { JSONObject(text) }.onSuccess { event ->
-                        if (event.optString("type") == "topline_handled") {
+                        val eventType = event.optString("type")
+                        if (eventType == "topline_handled" || eventType == "topline_done") {
                             refresh()
                             return@onSuccess
+                        }
+                        if (eventType == "updated") {
+                            val sess = event.optJSONObject("session")
+                            val id = sess?.optString("id").orEmpty()
+                            val nextState = sess?.optString("state").orEmpty()
+                            if (id.isNotEmpty() && nextState in listOf("thinking", "question", "permission")
+                                && state.value.sessions.any { it.id == id && it.topline?.done == true }
+                            ) {
+                                state.update { s ->
+                                    s.copy(
+                                        sessions = applyToplineDoneToList(s.sessions, id, done = false),
+                                        prs = s.prs.map { pr -> pr.copy(sessions = applyToplineDoneToList(pr.sessions, id, done = false)) },
+                                    )
+                                }
+                                refresh()
+                            }
                         }
                         when (val action = notificationStreamAction(event)) {
                             NotificationStreamAction.ReconcileAll -> Notifications.reconcile(getApplication())
