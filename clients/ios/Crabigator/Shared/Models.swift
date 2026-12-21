@@ -39,7 +39,16 @@ struct SessionTopline: Equatable {
     var kind: String
     var needsYou: Bool
     var handled: Bool = false
+    var done: Bool = false
     var updatedAt: Int
+    init(text: String, kind: String, needsYou: Bool, handled: Bool = false, done: Bool = false, updatedAt: Int) {
+        self.text = text
+        self.kind = kind
+        self.needsYou = needsYou
+        self.handled = handled
+        self.done = done
+        self.updatedAt = updatedAt
+    }
     init?(_ j: JSON) {
         let value = j.text("text").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
@@ -47,6 +56,7 @@ struct SessionTopline: Equatable {
         kind = j.text("kind", "done")
         needsYou = j.bool("needs_you")
         handled = j.bool("handled")
+        done = j.bool("done")
         updatedAt = j.int("updated_at")
     }
 }
@@ -188,22 +198,34 @@ struct ToplineEntry: Identifiable, Equatable {
     var session: Session
     var prs: [PullRequest]
     var needsYou: Bool
+    var isDone: Bool = false
     var rank: Int
     var activityAt: Int
     var text: String
     var id: String { session.id }
-    /// Live CLI question or permission prompt — never dismissible as handled.
+    /// Live CLI question or permission prompt — never dismissible as handled or Done.
     var isInteractiveNeedsYou: Bool { needsYou && session.attention }
     /// Topline-inferred ask from recap/variants (no live CLI prompt) — dismissible as handled.
     var canMarkHandled: Bool { needsYou && !session.attention && session.topline?.needsYou == true }
     /// Recap ask dismissed for this turn — shown in Active & recent and restorable.
-    var canRestoreNeedsYou: Bool { !needsYou && session.active && !session.attention && session.topline?.handled == true }
+    var canRestoreNeedsYou: Bool { !needsYou && !isDone && session.active && !session.attention && session.topline?.handled == true }
+    /// Active non-thinking, non-interactive session that can be moved to Done until the next prompt.
+    var canMarkDone: Bool { !isDone && session.active && !session.attention && session.state != "thinking" }
+    /// User-marked Done session — movable back to Active & recent.
+    var canRestoreFromDone: Bool { isDone }
+}
+
+func toplineIsDone(_ session: Session) -> Bool {
+    guard session.active else { return false }
+    if session.attention || session.state == "thinking" { return false }
+    return session.topline?.done == true
 }
 
 func toplineNeedsYou(_ session: Session, prs: [PullRequest] = []) -> Bool {
     guard session.active else { return false }
     if session.attention { return true }
     if session.state == "thinking" { return false }
+    if session.topline?.done == true { return false }
     return session.topline?.needsYou == true && session.topline?.handled != true
 }
 
@@ -212,6 +234,7 @@ func toplineRank(_ session: Session, prs: [PullRequest] = []) -> Int {
     if session.state == "permission" { return 0 }
     if session.state == "question" { return 1 }
     if session.state == "thinking" { return 3 }
+    if session.topline?.done == true { return 5 }
     if session.topline?.needsYou == true { return 2 }
     return 4
 }
@@ -250,7 +273,7 @@ func buildToplineBands(
     preferences: Preferences,
     query: String,
     now: Int
-) -> (needsYou: [ToplineEntry], activeRecent: [ToplineEntry]) {
+) -> (needsYou: [ToplineEntry], activeRecent: [ToplineEntry], done: [ToplineEntry]) {
     var entries: [ToplineEntry] = []
     for session in sessions {
         if !preferences.showEnded && !session.active { continue }
@@ -258,6 +281,7 @@ func buildToplineBands(
             .filter { $0.visibleOnBoard(for: session.id) }
             .sorted { ($0.primary ? 1 : 0, $0.updatedAt) > ($1.primary ? 1 : 0, $1.updatedAt) }
         let needs = toplineNeedsYou(session, prs: prs)
+        let done = toplineIsDone(session)
         if !preferences.boardComputer.isEmpty && session.machine != preferences.boardComputer { continue }
         if !preferences.boardProjects.isEmpty
             && !preferences.includesProject(session.projectKey)
@@ -271,6 +295,7 @@ func buildToplineBands(
             session: session,
             prs: prs,
             needsYou: needs,
+            isDone: done,
             rank: toplineRank(session, prs: prs),
             activityAt: activity,
             text: toplineDisplayText(session)
@@ -281,7 +306,11 @@ func buildToplineBands(
         if a.activityAt != b.activityAt { return a.activityAt > b.activityAt }
         return a.session.id < b.session.id
     }
-    return (entries.filter(\.needsYou), entries.filter { !$0.needsYou })
+    return (
+        entries.filter(\.needsYou),
+        entries.filter { !$0.needsYou && !$0.isDone },
+        entries.filter(\.isDone)
+    )
 }
 
 struct NavigationState: Codable, Equatable {

@@ -225,8 +225,20 @@ import OSLog
     }
 
     struct ToplineUndo: Equatable {
+        enum Kind: Equatable {
+            case handled
+            case done(targetDone: Bool)
+        }
         var sessionID: String
         var text: String
+        var kind: Kind = .handled
+        var message: String {
+            switch kind {
+            case .handled: return "Marked as handled"
+            case .done(true): return "Moved to Done"
+            case .done(false): return "Moved back to Active"
+            }
+        }
     }
     enum RosterStatus { case loading, ready, failed }
     @Published var paired = !Credentials.shared.connection().token.isEmpty
@@ -273,6 +285,16 @@ import OSLog
         stream.start()
         Notifications.shared.onToplineHandled = { [weak self] in
             Task { @MainActor [weak self] in await self?.refresh() }
+        }
+        Notifications.shared.onSessionStateUpdated = { [weak self] id, state in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if ["thinking", "question", "permission"].contains(state),
+                   self.sessions.contains(where: { $0.id == id && $0.topline?.done == true }) {
+                    self.applyToplineDoneLocally(sessionID: id, done: false)
+                    await self.refresh()
+                }
+            }
         }
         Notifications.shared.startStream()
         Task { await Notifications.shared.register(); await Notifications.shared.reconcile() }
@@ -321,7 +343,7 @@ import OSLog
         if handled && session.attention { return }
         applyToplineHandledLocally(sessionID: session.id, handled: handled)
         if handled {
-            showToplineUndo(sessionID: session.id, text: toplineDisplayText(session))
+            showToplineUndo(sessionID: session.id, text: toplineDisplayText(session), kind: .handled)
         } else if toplineUndo?.sessionID == session.id {
             dismissToplineUndo()
         }
@@ -349,15 +371,77 @@ import OSLog
         for i in prs.indices { update(&prs[i].sessions) }
         updateOrder()
     }
-    func undoToplineHandled() {
+    /// Moves a completed/idle session into or out of the Topline "Done" band
+    /// until its next prompt arrives. Live prompts and actively thinking
+    /// sessions cannot be moved to Done.
+    func setToplineDone(_ session: Session, done: Bool, showUndo: Bool = true) {
+        if done && (session.attention || session.state == "thinking") { return }
+        applyToplineDoneLocally(sessionID: session.id, done: done)
+        if showUndo {
+            showToplineUndo(sessionID: session.id, text: toplineDisplayText(session), kind: .done(targetDone: done))
+        } else if toplineUndo?.sessionID == session.id {
+            dismissToplineUndo()
+        }
+        Task {
+            do {
+                _ = try await api.call("/api/sessions/\(session.id)/topline/done", body: ["done": done])
+            } catch {
+                if toplineUndo?.sessionID == session.id { dismissToplineUndo() }
+                self.error = error.localizedDescription
+                await refresh()
+            }
+        }
+    }
+    func applyToplineDoneLocally(sessionID: String, done: Bool) {
+        let now = Int(Date().timeIntervalSince1970)
+        func update(_ list: inout [Session]) {
+            for i in list.indices where list[i].id == sessionID {
+                if done && (list[i].attention || list[i].state == "thinking") { continue }
+                if var tl = list[i].topline {
+                    tl.done = done
+                    if done {
+                        tl.needsYou = false
+                        tl.kind = "done"
+                    }
+                    list[i].topline = tl
+                } else if done {
+                    list[i].topline = SessionTopline(
+                        text: toplineDisplayText(list[i]),
+                        kind: "done",
+                        needsYou: false,
+                        handled: false,
+                        done: true,
+                        updatedAt: now
+                    )
+                }
+            }
+        }
+        update(&sessions)
+        for i in prs.indices { update(&prs[i].sessions) }
+        updateOrder()
+    }
+    func undoToplineAction() {
         guard let undo = toplineUndo else { return }
         dismissToplineUndo()
-        if let session = sessions.first(where: { $0.id == undo.sessionID }) {
-            setToplineHandled(session, handled: false)
-        } else {
-            Task {
-                _ = try? await api.call("/api/sessions/\(undo.sessionID)/topline/handled", body: ["handled": false])
-                await refresh()
+        switch undo.kind {
+        case .handled:
+            if let session = sessions.first(where: { $0.id == undo.sessionID }) {
+                setToplineHandled(session, handled: false)
+            } else {
+                Task {
+                    _ = try? await api.call("/api/sessions/\(undo.sessionID)/topline/handled", body: ["handled": false])
+                    await refresh()
+                }
+            }
+        case .done(let targetDone):
+            let revertDone = !targetDone
+            if let session = sessions.first(where: { $0.id == undo.sessionID }) {
+                setToplineDone(session, done: revertDone, showUndo: false)
+            } else {
+                Task {
+                    _ = try? await api.call("/api/sessions/\(undo.sessionID)/topline/done", body: ["done": revertDone])
+                    await refresh()
+                }
             }
         }
     }
@@ -365,9 +449,9 @@ import OSLog
         undoTask?.cancel(); undoTask = nil
         toplineUndo = nil
     }
-    private func showToplineUndo(sessionID: String, text: String) {
+    private func showToplineUndo(sessionID: String, text: String, kind: ToplineUndo.Kind) {
         undoTask?.cancel()
-        toplineUndo = ToplineUndo(sessionID: sessionID, text: text)
+        toplineUndo = ToplineUndo(sessionID: sessionID, text: text, kind: kind)
         undoTask = Task {
             try? await Task.sleep(for: .seconds(5.5))
             guard !Task.isCancelled else { return }

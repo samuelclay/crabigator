@@ -208,7 +208,7 @@ struct DemoView: View {
         }
     }
 
-    private func toplineRows(bands: (needsYou: [ToplineEntry], activeRecent: [ToplineEntry]), width: CGFloat, fullScreen: Bool) -> some View {
+    private func toplineRows(bands: (needsYou: [ToplineEntry], activeRecent: [ToplineEntry], done: [ToplineEntry]), width: CGFloat, fullScreen: Bool) -> some View {
         let shown = workspace.preferences.shown(.toplineRow)
         let flowWidth: CGFloat = fullScreen && shown.contains("flow")
             ? min(130, (width * 0.16).rounded()) : 0
@@ -233,6 +233,13 @@ struct DemoView: View {
                 bandHeader("Active & recent", count: bands.activeRecent.count, accent: Crab.cyan)
                     .padding(.top, 4)
                 ForEach(bands.activeRecent) { entry in
+                    toplineCard(entry, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth)
+                }
+            }
+            if !bands.done.isEmpty {
+                bandHeader("Done", count: bands.done.count, accent: Crab.mint)
+                    .padding(.top, 4)
+                ForEach(bands.done) { entry in
                     toplineCard(entry, prColumn: prColumn, sideTimes: sideTimes, flowWidth: flowWidth)
                 }
             }

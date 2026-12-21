@@ -132,7 +132,7 @@ struct BoardView: View {
                         if toplineMode, let undo = model.toplineUndo {
                             ToplineUndoToast(undo: undo) {
                                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
-                                    model.undoToplineHandled()
+                                    model.undoToplineAction()
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -319,15 +319,16 @@ struct BoardView: View {
         let byComputer = model.preferences.groupByComputer
         let byProject = model.preferences.grouping == "project"
         let activeGroups = toplineActiveGroups(bands.activeRecent, byComputer: byComputer, byProject: byProject)
-        let order = (bands.needsYou + activeGroups.flatMap { $0.projects.flatMap(\.entries) }).map(\.session)
+        let order = (bands.needsYou + activeGroups.flatMap { $0.projects.flatMap(\.entries) } + bands.done).map(\.session)
         let shown = model.preferences.shown(.toplineRow)
         let flowWidth: CGFloat = fullScreen && shown.contains("flow")
             ? (width * 0.15).rounded() : 0
         let paused = !toplineMode || model.navigation.conductor || (!wide && model.selectionID != nil)
         let contentWidth = width - 24 - (flowWidth > 0 ? flowWidth + 10 : 0)
         let showPrs = shown.contains("prs")
-        let anyPrs = showPrs && (bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty })
-        let anyMergeWarning = anyPrs && (bands.needsYou + bands.activeRecent).contains { entry in
+        let allToplineEntries = bands.needsYou + bands.activeRecent + bands.done
+        let anyPrs = showPrs && allToplineEntries.contains { !$0.prs.isEmpty }
+        let anyMergeWarning = anyPrs && allToplineEntries.contains { entry in
             entry.prs.prefix(2).contains { !toplineMergeWarning($0).isEmpty }
         }
         let showAnyTimes = shown.contains("status") || shown.contains("promptRecency") || shown.contains("completionRecency")
@@ -380,7 +381,14 @@ struct BoardView: View {
                         }
                     }
                 }
-                if bands.needsYou.isEmpty && bands.activeRecent.isEmpty {
+                if !bands.done.isEmpty {
+                    toplineBandHeader(title: "Done", count: bands.done.count, accent: Crab.mint)
+                        .padding(.top, 4)
+                    ForEach(bands.done) { entry in
+                        toplineButton(entry, showProject: true, showMachine: true, prColumn: prColumn, showMergeColumn: anyMergeWarning, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                    }
+                }
+                if bands.needsYou.isEmpty && bands.activeRecent.isEmpty && bands.done.isEmpty {
                     Text("No sessions match your filters").foregroundStyle(Crab.muted).padding(24)
                 }
             }
@@ -506,7 +514,7 @@ struct BoardView: View {
             .overlay {
                 shape.strokeBorder(cardBorder, lineWidth: selected ? 2 : 0.75)
             }
-            .opacity(session.active ? 1 : 0.58)
+            .opacity(!session.active ? 0.58 : (entry.isDone ? 0.72 : 1))
             .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
         }.buttonStyle(.plain)
             .accessibilityIdentifier("Topline \(session.id)")
@@ -531,19 +539,78 @@ struct BoardView: View {
                         Label("Move back to Needs you", systemImage: "arrow.uturn.backward")
                     }
                 }
+                if entry.canMarkDone {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            openSwipeID = nil
+                            model.setToplineDone(session, done: true)
+                        }
+                    } label: {
+                        Label("Move to Done", systemImage: "checkmark.circle.fill")
+                    }
+                } else if entry.canRestoreFromDone {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            openSwipeID = nil
+                            model.setToplineDone(session, done: false)
+                        }
+                    } label: {
+                        Label("Move back to Active", systemImage: "arrow.uturn.backward")
+                    }
+                }
                 Button { select(session, order) } label: {
                     Label("Open session", systemImage: "terminal")
                 }
             }
-        return ToplineSwipeRow(
-            id: session.id,
-            enabled: entry.canMarkHandled,
-            openSwipeID: $openSwipeID,
-            onHandle: {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                    model.setToplineHandled(session, handled: true)
+        let swipeAction: ToplineSwipeAction? = {
+            if entry.canMarkHandled {
+                return ToplineSwipeAction(
+                    label: "Handled",
+                    accessibilityLabel: "Mark as handled",
+                    icon: "checkmark.circle.fill",
+                    restingBg: Crab.hex("1B4D2E"),
+                    commitBg: Crab.hex("277844"),
+                    restingFg: Crab.hex("B9FFD0")
+                ) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        model.setToplineHandled(session, handled: true)
+                    }
                 }
             }
+            if !entry.needsYou && entry.canMarkDone {
+                return ToplineSwipeAction(
+                    label: "Done",
+                    accessibilityLabel: "Move to Done",
+                    icon: "checkmark.circle.fill",
+                    restingBg: Crab.hex("1B4D2E"),
+                    commitBg: Crab.hex("277844"),
+                    restingFg: Crab.hex("B9FFD0")
+                ) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        model.setToplineDone(session, done: true)
+                    }
+                }
+            }
+            if entry.canRestoreFromDone {
+                return ToplineSwipeAction(
+                    label: "Active",
+                    accessibilityLabel: "Move back to Active",
+                    icon: "arrow.uturn.backward.circle.fill",
+                    restingBg: Crab.hex("1A3A4A"),
+                    commitBg: Crab.hex("24556D"),
+                    restingFg: Crab.hex("BFE8FA")
+                ) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        model.setToplineDone(session, done: false)
+                    }
+                }
+            }
+            return nil
+        }()
+        return ToplineSwipeRow(
+            id: session.id,
+            action: swipeAction,
+            openSwipeID: $openSwipeID
         ) { card }
     }
     func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil, projectOptions: [ProjectFilterOption] = []) -> some View {
@@ -884,11 +951,20 @@ struct ToplineRow: View {
     }
 }
 
+private struct ToplineSwipeAction {
+    let label: String
+    let accessibilityLabel: String
+    let icon: String
+    let restingBg: Color
+    let commitBg: Color
+    let restingFg: Color
+    let perform: () -> Void
+}
+
 private struct ToplineSwipeRow<Content: View>: View {
     let id: String
-    let enabled: Bool
+    let action: ToplineSwipeAction?
     @Binding var openSwipeID: String?
-    let onHandle: () -> Void
     @ViewBuilder let content: () -> Content
 
     @State private var dragOffset: CGFloat = 0
@@ -899,6 +975,7 @@ private struct ToplineSwipeRow<Content: View>: View {
     private let openWidth: CGFloat = 96
     private let fullThreshold: CGFloat = 148
 
+    private var enabled: Bool { action != nil }
     private var baseOffset: CGFloat { openSwipeID == id ? -openWidth : 0 }
     private var totalOffset: CGFloat {
         guard enabled else { return 0 }
@@ -913,30 +990,30 @@ private struct ToplineSwipeRow<Content: View>: View {
         let revealWidth = max(0, -offset)
         let readyToCommit = revealWidth >= fullThreshold
         ZStack(alignment: .trailing) {
-            if enabled && revealWidth > 1 {
+            if let action, revealWidth > 1 {
                 Button {
                     #if !targetEnvironment(macCatalyst)
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     #endif
                     openSwipeID = nil
                     dragOffset = 0
-                    onHandle()
+                    action.perform()
                 } label: {
                     VStack(spacing: 3) {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: action.icon)
                             .font(.system(size: 16, weight: .semibold))
-                        Text("Handled")
+                        Text(action.label)
                             .font(.system(size: 11.5, weight: .bold))
                     }
-                    .foregroundStyle(readyToCommit ? Color.white : Crab.hex("B9FFD0"))
+                    .foregroundStyle(readyToCommit ? Color.white : action.restingFg)
                     .frame(width: readyToCommit ? revealWidth : max(openWidth, revealWidth))
                     .frame(maxHeight: .infinity)
-                    .background(readyToCommit ? Crab.hex("277844") : Crab.hex("1B4D2E"))
+                    .background(readyToCommit ? action.commitBg : action.restingBg)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel("Mark as handled")
+                .accessibilityLabel(action.accessibilityLabel)
             }
             content()
                 .offset(x: offset)
@@ -963,7 +1040,7 @@ private struct ToplineSwipeRow<Content: View>: View {
                             }
                         }
                         .onEnded { value in
-                            guard isHorizontal else { return }
+                            guard isHorizontal, let action else { return }
                             let projected = baseOffset + value.predictedEndTranslation.width
                             let current = baseOffset + value.translation.width
                             isHorizontal = false
@@ -976,7 +1053,7 @@ private struct ToplineSwipeRow<Content: View>: View {
                                     dragOffset = 0
                                     openSwipeID = nil
                                 }
-                                onHandle()
+                                action.perform()
                             } else if current <= -48 {
                                 withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                                     dragOffset = 0
@@ -1003,7 +1080,7 @@ private struct ToplineUndoToast: View {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(Crab.mint)
                 .font(.system(size: 14))
-            Text("Marked as handled")
+            Text(undo.message)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Crab.text)
                 .lineLimit(1)

@@ -1376,6 +1376,65 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertTrue(model.sessions[1].topline?.needsYou == true)
         XCTAssertFalse(model.sessions[1].topline?.handled == true)
     }
+    @MainActor
+    func testToplineDoneBandIsUserOnlyAndAutoExitsOnThinkingOrLivePrompt() {
+        let now = Int(Date().timeIntervalSince1970)
+        let completed = Session([
+            "session_id": "s-comp", "state": "complete", "active": true, "title": "Refactor",
+            "prompts_changed_at": now - 120,
+            "topline": ["text": "Finished auth refactor", "kind": "done", "needs_you": false, "updated_at": now],
+        ])
+        let userDone = Session([
+            "session_id": "s-done", "state": "complete", "active": true, "title": "Shipped",
+            "prompts_changed_at": now - 200,
+            "topline": ["text": "Merged PR #101", "kind": "done", "needs_you": false, "done": true, "updated_at": now],
+        ])
+        let thinkingEvenWithDone = Session([
+            "session_id": "s-think", "state": "thinking", "active": true, "title": "New turn",
+            "prompts_changed_at": now - 5,
+            "topline": ["text": "Working on next prompt", "kind": "done", "needs_you": false, "done": true, "updated_at": now],
+        ])
+        let liveEvenWithDone = Session([
+            "session_id": "s-live", "state": "question", "active": true, "title": "Live ask",
+            "prompts_changed_at": now - 5,
+            "topline": ["text": "Deploy now?", "kind": "done", "needs_you": false, "done": true, "updated_at": now],
+        ])
+
+        let bands = buildToplineBands(
+            sessions: [completed, userDone, thinkingEvenWithDone, liveEvenWithDone],
+            prsBySession: [:],
+            preferences: Preferences(),
+            query: "",
+            now: now
+        )
+        // Only explicitly marked Done (and not thinking/live) lands in Done.
+        XCTAssertEqual(bands.needsYou.map(\.id), ["s-live"])
+        XCTAssertEqual(bands.activeRecent.map(\.id), ["s-think", "s-comp"])
+        XCTAssertEqual(bands.done.map(\.id), ["s-done"])
+        XCTAssertTrue(bands.activeRecent.last?.canMarkDone == true)
+        XCTAssertFalse(bands.activeRecent.first?.canMarkDone == true)
+        XCTAssertTrue(bands.done.first?.canRestoreFromDone == true)
+
+        let model = SessionModel()
+        model.sessions = [completed, thinkingEvenWithDone, liveEvenWithDone]
+        model.applyToplineDoneLocally(sessionID: "s-think", done: true)
+        model.applyToplineDoneLocally(sessionID: "s-live", done: true)
+        model.applyToplineDoneLocally(sessionID: "s-comp", done: true)
+        XCTAssertEqual(model.sessions[0].topline?.done, true)
+
+        let afterMove = buildToplineBands(
+            sessions: model.sessions,
+            prsBySession: [:],
+            preferences: Preferences(),
+            query: "",
+            now: now
+        )
+        XCTAssertEqual(afterMove.done.map(\.id), ["s-comp"])
+        XCTAssertEqual(afterMove.needsYou.map(\.id), ["s-live"])
+
+        model.applyToplineDoneLocally(sessionID: "s-comp", done: false)
+        XCTAssertEqual(model.sessions[0].topline?.done, false)
+    }
     func testToplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() throws {
         var prefs = Preferences()
         let expected = Set(["chip", "title", "repo", "branch", "machine", "status", "promptRecency", "completionRecency", "prs", "flow"])

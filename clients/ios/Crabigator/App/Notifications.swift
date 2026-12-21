@@ -13,6 +13,7 @@ import UserNotifications
 
     static let shared = Notifications()
     var onToplineHandled: (() -> Void)?
+    var onSessionStateUpdated: ((String, String) -> Void)?
     private let api = API.shared
     private var generation = 0
     private var dirty = Set<String>()
@@ -163,9 +164,18 @@ import UserNotifications
     }
 
     func handleStreamEvent(_ event: JSON) async {
-        if event.text("type") == "topline_handled" {
+        let eventType = event.text("type")
+        if eventType == "topline_handled" || eventType == "topline_done" {
             onToplineHandled?()
             return
+        }
+        if eventType == "updated" {
+            let session = event.object("session")
+            let id = session.text("id")
+            let state = session.text("state")
+            if !id.isEmpty && !state.isEmpty {
+                onSessionStateUpdated?(id, state)
+            }
         }
         guard let action = Self.streamAction(for: event) else { return }
         switch action {
