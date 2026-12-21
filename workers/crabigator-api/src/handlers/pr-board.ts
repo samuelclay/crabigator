@@ -1,7 +1,7 @@
 import { projectFolder } from './project-folders';
 import { hasRecapContent } from '../recap';
 import { sessionPresence } from '../session-presence';
-import { resolveToplines, type SessionTopline, type ToplineSessionInput } from '../topline';
+import { resolveToplines, setToplineHandled, type SessionTopline, type ToplineSessionInput } from '../topline';
 import type { Env } from '../types/env';
 import type { FlowEvent, SessionPr } from '../types/session';
 import { jsonResponse } from '../router';
@@ -910,6 +910,11 @@ async function buildPrBoard(
             session.started_at || 0,
             prActivity,
         );
+        const turnAt = Math.max(
+            session.prompts_changed_at || 0,
+            session.completions_changed_at || 0,
+            Math.floor((session.recap?.generated_at || 0) / 1000),
+        );
         return {
             session_id: session.session_id,
             active: session.active,
@@ -921,6 +926,7 @@ async function buildPrBoard(
             additions: session.additions,
             deletions: session.deletions,
             activity_at: activityAt,
+            turn_at: turnAt,
             recap: session.recap,
             prs: sessionPrs,
             livePrompt: session.active ? (prompts.get(session.session_id) ?? null) : null,
@@ -945,4 +951,86 @@ async function buildPrBoard(
         sessions: sessions.map((session) => withSessionMark(session, marks)),
         slack: [...slack.values()],
     });
+}
+
+/**
+ * POST /api/sessions/:id/topline/handled - Mark or unmark a session's
+ * Topline-inferred "Needs you" ask as handled for its current turn.
+ * Live CLI questions and permissions cannot be dismissed as handled.
+ */
+export async function setSessionToplineHandled(
+    request: Request,
+    env: Env,
+    params: Record<string, string>,
+): Promise<Response> {
+    const groupId = await boardGroupId(request, env);
+    if (groupId instanceof Response) return groupId;
+
+    const sessionId = params.id;
+    if (!sessionId) return jsonResponse({ error: 'Missing session id' }, 400);
+
+    let handled = true;
+    try {
+        const text = await request.text();
+        if (text.trim()) {
+            const body = JSON.parse(text) as { handled?: unknown };
+            if (typeof body.handled === 'boolean') handled = body.handled;
+        }
+    } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+
+    const row = await env.DB.prepare(
+        `SELECT s.id, s.state, s.is_active
+         FROM sessions s
+         JOIN devices d ON d.id = s.device_id
+         WHERE s.id = ? AND d.group_id = ?`
+    )
+        .bind(sessionId, groupId)
+        .first<{ id: string; state: string | null; is_active: number | null }>();
+    if (!row) return jsonResponse({ error: 'Session not found' }, 404);
+
+    if (handled) {
+        let liveAttention = row.is_active === 1 && (row.state === 'question' || row.state === 'permission');
+        try {
+            const stub = env.SESSION.get(env.SESSION.idFromName(sessionId));
+            const stateRes = await stub.fetch('https://internal/state');
+            if (stateRes.ok) {
+                const live = await stateRes.json() as {
+                    state?: string;
+                    attention_pending?: boolean;
+                    desktop_connected?: boolean;
+                };
+                if (live.desktop_connected) {
+                    liveAttention = Boolean(
+                        live.attention_pending
+                        || live.state === 'question'
+                        || live.state === 'permission'
+                    );
+                }
+            }
+        } catch {
+            // Fall back to D1 state when DO is unavailable.
+        }
+        if (liveAttention) {
+            return jsonResponse({ error: 'Live questions and permissions cannot be marked handled.' }, 409);
+        }
+    }
+
+    const updated = await setToplineHandled(env, sessionId, handled);
+    try {
+        const list = env.SESSION_LIST.get(env.SESSION_LIST.idFromName('global'));
+        await list.fetch('https://internal/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                type: 'topline_handled',
+                session: { id: sessionId, group_id: groupId, handled },
+            }),
+        });
+    } catch {
+        // Best-effort broadcast; polling clients still pick up the D1 change.
+    }
+
+    return jsonResponse({ ok: true, session_id: sessionId, handled, updated });
 }

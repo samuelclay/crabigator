@@ -136,13 +136,58 @@ export const toplineCss = `
     transition: background 120ms ease, border-color 120ms ease;
 }
 .tl-item.needs {
-    border-color: rgba(237, 181, 131, 0.28);
-    background: rgba(237, 181, 131, 0.055);
+    border-color: rgba(237, 181, 131, 0.34);
+    background: rgba(237, 181, 131, 0.06);
+    border-left: 3px solid #ff8700;
+}
+.tl-item.needs.recap-needs {
+    border-color: rgba(95, 135, 255, 0.32);
+    background: rgba(95, 135, 255, 0.055);
+    border-left: 3px solid #5f87ff;
+}
+.tl-kind-pill {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    vertical-align: 1px;
+}
+.tl-kind-live {
+    background: rgba(255, 135, 0, 0.16);
+    color: #ff9d3b;
+}
+.tl-kind-recap {
+    background: rgba(95, 135, 255, 0.16);
+    color: #82aaff;
+}
+.tl-kind-handled {
+    background: rgba(95, 255, 95, 0.12);
+    color: #7ee787;
+}
+.tl-handled-btn {
+    flex: none;
+    border: 1px solid rgba(95, 255, 95, 0.32);
+    background: rgba(95, 255, 95, 0.10);
+    color: #7ee787;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+.tl-handled-btn:hover { background: rgba(95, 255, 95, 0.2); }
+.tl-restore-btn {
+    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-dim, #9aa3ad);
 }
 .tl-item.stale { opacity: 0.56; }
 @media (hover: hover) and (pointer: fine) {
     .tl-item:hover { background: rgba(255, 255, 255, 0.048); border-color: rgba(255, 255, 255, 0.12); }
-    .tl-item.needs:hover { background: rgba(237, 181, 131, 0.09); border-color: rgba(237, 181, 131, 0.42); }
+    .tl-item.needs:hover { background: rgba(237, 181, 131, 0.09); border-color: rgba(237, 181, 131, 0.46); border-left-color: #ff8700; }
+    .tl-item.needs.recap-needs:hover { background: rgba(95, 135, 255, 0.095); border-color: rgba(95, 135, 255, 0.46); border-left-color: #5f87ff; }
     .tl-item.stale:hover { opacity: 0.82; }
 }
 

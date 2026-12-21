@@ -124,6 +124,10 @@ export const sseJs = `
                     }
                     break;
 
+                case 'topline_handled':
+                    if (typeof loadPrBoard === 'function') loadPrBoard(typeof toplineVisible !== 'undefined' && toplineVisible);
+                    break;
+
                 case 'created':
                     // New session - keep the full list, then render only sessions allowed by plan.
                     if (event.session) {

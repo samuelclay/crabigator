@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
-import { getPrBoard, getTopline } from '../src/handlers/pr-board';
+import { getPrBoard, getTopline, setSessionToplineHandled } from '../src/handlers/pr-board';
 import { dashboardJs } from '../src/dashboard/js/index';
 import { toplinePreviewHtml } from '../src/landing/topline-preview';
 import {
@@ -9,6 +9,7 @@ import {
     fallbackTopline,
     resolveToplines,
     sanitizeToplineText,
+    setToplineHandled,
     type ToplineSessionInput,
 } from '../src/topline';
 import type { Env } from '../src/types/env';
@@ -327,4 +328,208 @@ it('bundles dashboardJs with valid JavaScript syntax including Topline helpers',
     expect(toplinePreviewHtml).toContain('Conflicts');
     expect(toplinePreviewHtml).toContain('Behind');
     expect(toplinePreviewHtml).not.toContain('>Clean<');
+});
+
+it('suppresses inferred needs_you asks when marked handled, survives PR updates, re-arms on new turns, and never hides live prompts', async () => {
+    const testEnv = { ...(env as Env), OPENAI_API_KEY: 'test-key' } as Env;
+    await ensureAccountSchema(testEnv);
+    const now = Math.floor(Date.now() / 1000);
+    const baseInput = makeInput({
+        session_id: 'handled-sess',
+        state: 'complete',
+        turn_at: now - 120,
+        recap: {
+            headline: 'Should I merge PR #2444 after CI finishes?',
+            bullets: ['Pushed poller fix'],
+            next_prompt_notes: [],
+            generated_at: (now - 120) * 1000,
+        },
+        prs: [{
+            owner: 'samuelclay',
+            repo: 'NewsBlur',
+            number: 2444,
+            url: 'https://github.com/samuelclay/NewsBlur/pull/2444',
+            title: 'Fix Reddit poller',
+            state: 'OPEN',
+            is_draft: false,
+            checks_total: 1,
+            checks_pending: 1,
+            checks_failed: 0,
+            unresolved_comments: 0,
+            review_decision: '',
+            mergeable: 'MERGEABLE',
+            merge_state_status: 'CLEAN',
+            primary: true,
+        }],
+    });
+    const fakeOpenAi: typeof fetch = async () => new Response(JSON.stringify({
+        choices: [{
+            message: {
+                content: JSON.stringify({
+                    items: [{
+                        id: 'handled-sess',
+                        text: 'Merge PR #2444 after CI finishes?',
+                        kind: 'ask',
+                        needs_you: true,
+                    }],
+                }),
+            },
+        }],
+    }), { headers: { 'Content-Type': 'application/json' } });
+
+    const initial = await resolveToplines(testEnv, 'g-handled', [baseInput], {
+        waitForRefresh: true,
+        now,
+        fetcher: fakeOpenAi,
+    });
+    expect(initial.get('handled-sess')).toMatchObject({
+        text: 'Merge PR #2444 after CI finishes?',
+        kind: 'ask',
+        needs_you: true,
+    });
+    expect(initial.get('handled-sess')?.handled).toBeUndefined();
+
+    // Mark handled -> moves out of Needs you with handled=true.
+    expect(await setToplineHandled(testEnv, 'handled-sess', true)).toBe(true);
+    const afterHandled = await resolveToplines(testEnv, 'g-handled', [baseInput], {
+        waitForRefresh: true,
+        now: now + 5,
+        fetcher: fakeOpenAi,
+    });
+    expect(afterHandled.get('handled-sess')).toMatchObject({
+        kind: 'done',
+        needs_you: false,
+        handled: true,
+    });
+
+    // Background PR CI change refreshes fingerprint, but same turn_key keeps it handled.
+    const prCiFinished = {
+        ...baseInput,
+        prs: [{ ...baseInput.prs[0], checks_pending: 0 }],
+    };
+    const afterPrUpdate = await resolveToplines(testEnv, 'g-handled', [prCiFinished], {
+        waitForRefresh: true,
+        now: now + 30,
+        fetcher: fakeOpenAi,
+    });
+    expect(afterPrUpdate.get('handled-sess')).toMatchObject({
+        kind: 'done',
+        needs_you: false,
+        handled: true,
+    });
+
+    // Undo / restore -> immediately returns to Needs you without calling OpenAI.
+    expect(await setToplineHandled(testEnv, 'handled-sess', false)).toBe(true);
+    const afterUndo = await resolveToplines(testEnv, 'g-handled', [prCiFinished], {
+        waitForRefresh: true,
+        now: now + 35,
+        fetcher: async () => { throw new Error('should use cache on undo'); },
+    });
+    expect(afterUndo.get('handled-sess')).toMatchObject({
+        kind: 'ask',
+        needs_you: true,
+    });
+    expect(afterUndo.get('handled-sess')?.handled).toBeUndefined();
+
+    // Re-handle, then advance turn_at + recap -> auto-rearms Needs you.
+    await setToplineHandled(testEnv, 'handled-sess', true);
+    const nextTurn = {
+        ...prCiFinished,
+        turn_at: now + 90,
+        recap: {
+            headline: 'Deploy the updated worker now?',
+            bullets: ['Added tests'],
+            next_prompt_notes: [],
+            generated_at: (now + 90) * 1000,
+        },
+    };
+    const afterNextTurn = await resolveToplines(testEnv, 'g-handled', [nextTurn], {
+        waitForRefresh: true,
+        now: now + 95,
+        fetcher: fakeOpenAi,
+    });
+    expect(afterNextTurn.get('handled-sess')).toMatchObject({
+        kind: 'ask',
+        needs_you: true,
+    });
+    expect(afterNextTurn.get('handled-sess')?.handled).toBeUndefined();
+
+    // Live question prompt is NEVER suppressed even if handled_turn_key was set.
+    await setToplineHandled(testEnv, 'handled-sess', true);
+    const liveAsk = {
+        ...nextTurn,
+        state: 'question',
+        livePrompt: {
+            attentionPending: true,
+            notificationPrompt: 'Proceed with migration?',
+            prompt: {
+                prompt_type: 'question',
+                questions: [{ question: 'Proceed with migration?', options: [{ label: 'Yes', value: '1' }] }],
+            },
+        },
+    };
+    const liveResult = await resolveToplines(testEnv, 'g-handled', [liveAsk], {
+        waitForRefresh: true,
+        now: now + 100,
+        fetcher: fakeOpenAi,
+    });
+    expect(liveResult.get('handled-sess')).toMatchObject({
+        kind: 'ask',
+        needs_you: true,
+    });
+    expect(liveResult.get('handled-sess')?.handled).toBeUndefined();
+});
+
+it('POST /api/sessions/:id/topline/handled rejects live prompts with 409 and allows toggling inferred asks', async () => {
+    const testEnv = env as Env;
+    await ensureAccountSchema(testEnv);
+    const secret = 'd'.repeat(64);
+    const now = Math.floor(Date.now() / 1000);
+    await testEnv.DB.prepare("INSERT OR REPLACE INTO devices (id, secret_hash, group_id, name, display_name) VALUES ('h-dev', ?, 'h-group', 'mac.local', 'Mac')")
+        .bind(secret).run();
+    await testEnv.DB.prepare(`INSERT OR REPLACE INTO sessions
+        (id, device_id, client_session_id, cwd, platform, state, is_active, started_at, last_seen_at)
+        VALUES ('h-inferred', 'h-dev', 'local-1', '/proj', 'claude', 'complete', 1, ?, ?),
+               ('h-live', 'h-dev', 'local-2', '/proj', 'claude', 'question', 1, ?, ?)`)
+        .bind(now - 200, now, now - 100, now).run();
+    await testEnv.DB.prepare(`INSERT OR REPLACE INTO session_toplines
+        (session_id, fingerprint, turn_key, text, kind, needs_you, updated_at)
+        VALUES ('h-inferred', 'fp-1', 'tk-1', 'Merge PR #10?', 'ask', 1, ?),
+               ('h-live', 'fp-2', 'tk-2', 'Choose an option?', 'ask', 1, ?)`)
+        .bind(now, now).run();
+
+    const post = async (id: string, body: Record<string, unknown>) => {
+        const path = `/api/sessions/${id}/topline/handled`;
+        const ts = String(Date.now());
+        const sig = await hmacSign(secret, `POST:${path}:${ts}`);
+        return setSessionToplineHandled(
+            new Request(`https://example.com${path}`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Device-Id': 'h-dev',
+                    'X-Timestamp': ts,
+                    'X-Signature': sig,
+                },
+                body: JSON.stringify(body),
+            }),
+            testEnv,
+            { id },
+        );
+    };
+
+    const liveRes = await post('h-live', { handled: true });
+    expect(liveRes.status).toBe(409);
+
+    const okRes = await post('h-inferred', { handled: true });
+    expect(okRes.status).toBe(200);
+    const rowAfterHandle = await testEnv.DB.prepare('SELECT handled_turn_key FROM session_toplines WHERE session_id = ?')
+        .bind('h-inferred').first<{ handled_turn_key: string | null }>();
+    expect(rowAfterHandle?.handled_turn_key).toBe('tk-1');
+
+    const undoRes = await post('h-inferred', { handled: false });
+    expect(undoRes.status).toBe(200);
+    const rowAfterUndo = await testEnv.DB.prepare('SELECT handled_turn_key FROM session_toplines WHERE session_id = ?')
+        .bind('h-inferred').first<{ handled_turn_key: string | null }>();
+    expect(rowAfterUndo?.handled_turn_key).toBeNull();
 });

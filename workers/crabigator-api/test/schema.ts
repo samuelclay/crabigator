@@ -104,6 +104,8 @@ export async function ensureAccountSchema(env: Env): Promise<void> {
             CREATE TABLE IF NOT EXISTS session_toplines (
                 session_id TEXT PRIMARY KEY,
                 fingerprint TEXT NOT NULL,
+                turn_key TEXT,
+                handled_turn_key TEXT,
                 text TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 needs_you INTEGER NOT NULL DEFAULT 0,

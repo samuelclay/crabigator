@@ -357,6 +357,9 @@ export const toplineJs = `
 
             const renderRow = ({ session, prs }, needs, showProject, showMachine) => {
                 const st = prbSessionState(session);
+                const liveAttention = Boolean(session.active && (st === 'question' || st === 'permission'));
+                const recapNeedsYou = Boolean(needs && !liveAttention && session.topline && session.topline.needs_you);
+                const handledRecap = Boolean(!needs && session.active && !liveAttention && session.topline && session.topline.handled);
                 const text = toplineTextFor(session);
                 const title = prbSessionTitle(session);
                 const projKey = projectKeyFromSession(session);
@@ -364,13 +367,28 @@ export const toplineJs = `
                 const machine = showMachine && !computer ? prbDeviceLabel(session) : '';
                 const showFlow = !!(session.active && session.flow && session.flow.scene);
                 const metaParts = [];
+                if (liveAttention) {
+                    metaParts.push('<span class="tl-kind-pill tl-kind-live">' + (st === 'permission' ? 'Permission' : 'Live prompt') + '</span>');
+                } else if (recapNeedsYou) {
+                    metaParts.push('<span class="tl-kind-pill tl-kind-recap">Recap</span>');
+                } else if (handledRecap) {
+                    metaParts.push('<span class="tl-kind-pill tl-kind-handled">✓ Handled</span>');
+                }
                 if (title && title.toLowerCase() !== text.toLowerCase()
                     && (!projLabel || title.toLowerCase() !== projLabel.toLowerCase())) {
                     metaParts.push('<span class="tl-title">' + escapeHtml(title) + '</span>');
                 }
                 if (projLabel) metaParts.push('<span class="tl-proj">' + escapeHtml(projLabel) + '</span>');
                 if (machine) metaParts.push('<span class="tl-machine" style="color:' + computerColor(session.device_name || machine) + '">' + escapeHtml(machine) + '</span>');
-                return '<div class="tl-item' + (needs ? ' needs' : '') + (!session.active ? ' stale' : '') + '" data-session-id="' + escapeHtml(session.session_id) + '">'
+                const handleControl = recapNeedsYou
+                    ? '<button type="button" class="tl-handled-btn" data-handled="1" data-session-id="' + escapeHtml(session.session_id) + '" title="Mark this recap ask as handled">✓ Handled</button>'
+                    : handledRecap
+                        ? '<button type="button" class="tl-handled-btn tl-restore-btn" data-handled="0" data-session-id="' + escapeHtml(session.session_id) + '" title="Move back to Needs you">↩</button>'
+                        : '';
+                const itemClass = 'tl-item'
+                    + (needs ? (recapNeedsYou ? ' needs recap-needs' : ' needs live-needs') : '')
+                    + (!session.active ? ' stale' : '');
+                return '<div class="' + itemClass + '" data-session-id="' + escapeHtml(session.session_id) + '">'
                     + '<div class="tl-row" role="button" tabindex="0" aria-expanded="' + String(expandedSessions.has(session.session_id)) + '">'
                     + '<div class="tl-main">'
                     + '<div class="tl-text">' + sessionMarkChipHtml(session) + escapeHtml(text) + '</div>'
@@ -378,6 +396,7 @@ export const toplineJs = `
                     + '</div>'
                     + renderPrColumn(prs)
                     + renderTimes(session, st)
+                    + handleControl
                     + (showFlow ? '<div class="tl-flow" id="topline-flow-' + escapeHtml(session.session_id) + '"><canvas></canvas></div>' : '<div class="tl-flow tl-flow-spacer" aria-hidden="true"></div>')
                     + '</div></div>';
             };
@@ -431,11 +450,43 @@ export const toplineJs = `
             toplineRenderedIds = filtered.map(({ session }) => session.session_id);
             body.innerHTML = html;
 
+            body.querySelectorAll('.tl-handled-btn').forEach(btn => {
+                btn.addEventListener('click', async e => {
+                    e.stopPropagation();
+                    const id = btn.dataset.sessionId;
+                    const handled = btn.dataset.handled === '1';
+                    if (!id) return;
+                    const updateLocal = list => {
+                        for (const s of list || []) {
+                            if (s && s.session_id === id && s.topline) {
+                                s.topline = { ...s.topline, needs_you: !handled, handled, kind: handled ? 'done' : 'ask' };
+                            }
+                        }
+                    };
+                    updateLocal(prBoardSessions);
+                    for (const entry of prBoardEntries || []) {
+                        updateLocal(entry.sessions);
+                        updateLocal(entry.touching);
+                    }
+                    renderToplineBody();
+                    try {
+                        const res = await fetch('/api/sessions/' + encodeURIComponent(id) + '/topline/handled', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                            body: JSON.stringify({ handled }),
+                        });
+                        if (!res.ok && typeof loadPrBoard === 'function') loadPrBoard(true);
+                    } catch {
+                        if (typeof loadPrBoard === 'function') loadPrBoard(true);
+                    }
+                });
+            });
+
             body.querySelectorAll('.tl-item').forEach(el => {
                 const id = el.dataset.sessionId;
                 const row = el.querySelector('.tl-row');
                 const openSession = e => {
-                    if (e.target && e.target.closest('a')) return;
+                    if (e.target && e.target.closest('a, button')) return;
                     if (!sessions.has(id)) {
                         window.open('/dashboard?session=' + encodeURIComponent(id), '_blank', 'noopener');
                         return;
