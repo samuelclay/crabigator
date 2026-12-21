@@ -20,6 +20,7 @@ export const viewPanelJs = `
         const VIEW_SCOPES = {
             list: { name: 'List', label: 'View options for the List' },
             board: { name: 'PR board', label: 'View options for the PR board' },
+            topline: { name: 'Topline', label: 'View options for Topline' },
             session: { name: 'Session', label: 'View options for the session screen' },
         };
 
@@ -29,7 +30,8 @@ export const viewPanelJs = `
         // before pairing, in Conductor, and in the single-session view.
         function boardScope() {
             if (!isPaired || conductorVisible || isFocusedMode()) return null;
-            return (prBoardVisible || (typeof toplineVisible !== 'undefined' && toplineVisible)) ? 'board' : 'list';
+            if (typeof toplineVisible !== 'undefined' && toplineVisible) return 'topline';
+            return prBoardVisible ? 'board' : 'list';
         }
 
         // Every computer the account's sessions run on, by name.
@@ -65,7 +67,7 @@ export const viewPanelJs = `
                 for (const session of prbContributorSessions(entry)) allKeys.push(projectKeyFromSession(session));
             }
             const visibleKeys = [];
-            if (scope === 'board') {
+            if (scope === 'board' || scope === 'topline') {
                 const activeRepos = new Set();
                 for (const s of prBoardSessions) {
                     if (s.active && s.repo_name) {
@@ -444,7 +446,7 @@ export const viewPanelJs = `
             }
             const computers = [['', 'All computers']]
                 .concat(knownComputers().map(computer => [computer, computer, computerColor(computer)]));
-            const onBoard = scope === 'board';
+            const onBoard = scope === 'board' || scope === 'topline';
             return vpSection('Which sessions', ruler
                 + '<span class="vp-label">Projects</span>'
                 + vpChips('project', projectItems, projectSet, 'Projects')
@@ -457,6 +459,12 @@ export const viewPanelJs = `
         // ── View panel: the three scopes ───────────────────────────────
 
         function vpRowSection(scope) {
+            if (scope === 'topline') {
+                return vpSection('A Topline row shows',
+                    '<div class="vp-sample vp-sample-topline" id="vp-row-sample" inert aria-hidden="true"></div>'
+                    + vpChips('row', TOPLINE_ROW_ITEMS, viewSets.topline, 'Shown on a Topline row')
+                    + vpNote('List and PR board keep their own sets.'));
+            }
             const onBoard = scope === 'board';
             return vpSection(onBoard ? 'A PR board row shows' : 'A List row shows',
                 '<div class="vp-sample vp-sample-' + scope + '" id="vp-row-sample" inert aria-hidden="true"></div>'
@@ -491,6 +499,19 @@ export const viewPanelJs = `
                         + '</div>' : ''))
                 + vpRowSection('list')
                 + vpSizeSection('list');
+        }
+
+        function vpToplineHtml() {
+            const choice = groupByChoice(groupByComputer, groupingMode);
+            return vpWhichSessions('topline')
+                + vpSection('Group by', '<div class="vp-tiles vp-tiles-4">'
+                    + vpTile('group', 'none', choice, 'One list')
+                    + vpTile('group', 'computer', choice, 'Computer')
+                    + vpTile('group', 'project', choice, 'Project')
+                    + vpTile('group', 'both', choice, 'Computer, then project') + '</div>'
+                    + vpNote('Needs you stays pinned at the top; grouping applies to Active & recent.'))
+                + vpRowSection('topline')
+                + vpSizeSection('topline');
         }
 
         function vpBoardHtml() {
@@ -590,7 +611,12 @@ export const viewPanelJs = `
         function paintViewSamples(panel, scope) {
             const now = Math.floor(Date.now() / 1000);
             const row = panel.querySelector('#vp-row-sample');
-            if (row && scope === 'board') {
+            if (row && scope === 'topline' && typeof toplineSampleRowHtml === 'function') {
+                const sample = viewSampleSession('board', now);
+                sample.topline = { text: 'Live updates ready for review on mobile', kind: 'ready', needs_you: false, updated_at: now };
+                row.innerHTML = '<div class="tl-body' + (viewSets.topline.prs ? ' has-prs' : '') + '">'
+                    + toplineSampleRowHtml(sample, now) + '</div>';
+            } else if (row && scope === 'board') {
                 row.innerHTML = '<div class="pr-board"><div class="prb-body">'
                     + prbSampleRowHtml(viewSampleSession('board', now), now) + '</div></div>';
             } else if (row) {
@@ -691,6 +717,7 @@ export const viewPanelJs = `
         }
 
         function viewPanelBodyHtml(scope) {
+            if (scope === 'topline') return vpToplineHtml();
             if (scope === 'board') return vpBoardHtml();
             if (scope === 'session') return vpSessionHtml();
             return vpListHtml();
@@ -717,6 +744,10 @@ export const viewPanelJs = `
 
         // Every row on screen follows a change to its set at once.
         function applyRowSet(scope) {
+            if (scope === 'topline') {
+                if (typeof renderToplineBody === 'function') renderToplineBody();
+                return;
+            }
             if (scope === 'board') {
                 renderPrBoard();
                 return;

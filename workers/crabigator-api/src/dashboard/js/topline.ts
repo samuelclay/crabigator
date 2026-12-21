@@ -280,14 +280,19 @@ export const toplineJs = `
 
             parkToplineTerminals();
 
-            const anyHasPrs = filtered.some(({ prs }) => prs && prs.length > 0);
-            const anyMergeWarning = filtered.some(({ prs }) => (prs || []).slice(0, 2).some(pr =>
+            const tlShow = (typeof viewSets !== 'undefined' && viewSets.topline) ? viewSets.topline : {
+                chip: true, title: true, repo: true, branch: true, machine: true,
+                status: true, promptRecency: true, completionRecency: true, prs: true, flow: true,
+            };
+            const anyHasPrs = !!tlShow.prs && filtered.some(({ prs }) => prs && prs.length > 0);
+            const anyMergeWarning = anyHasPrs && filtered.some(({ prs }) => (prs || []).slice(0, 2).some(pr =>
                 pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.merge_state_status === 'BEHIND')
             ));
             body.classList.toggle('has-prs', anyHasPrs);
             body.classList.toggle('has-pr-merge', anyMergeWarning);
 
             const renderPrColumn = prs => {
+                if (!tlShow.prs) return '';
                 if (!prs || !prs.length) return anyHasPrs ? '<div class="tl-prs tl-prs-empty"></div>' : '';
                 const shown = prs.slice(0, 2);
                 const overflow = Math.max(0, prs.length - shown.length);
@@ -344,14 +349,15 @@ export const toplineJs = `
             };
 
             const renderTimes = (session, st) => {
+                if (!tlShow.status && !tlShow.promptRecency && !tlShow.completionRecency) return '';
                 const promptAt = session.prompts_changed_at || 0;
                 const completionAt = session.completions_changed_at || 0;
                 const promptVal = promptAt ? rowAge(promptAt) : '—';
                 const completionVal = completionAt ? rowAge(completionAt) : '—';
                 return '<div class="tl-times">'
-                    + '<span class="tl-status">' + prbStateIcon(st) + '</span>'
-                    + '<span class="tl-recency tl-prompt" style="color:' + ROW_TONES.prompt + '" title="Last prompt">⟩ ' + promptVal + '</span>'
-                    + '<span class="tl-recency tl-completion" style="color:' + ROW_TONES.completion + '" title="Last completion">⋖ ' + completionVal + '</span>'
+                    + (tlShow.status ? '<span class="tl-status">' + prbStateIcon(st) + '</span>' : '')
+                    + (tlShow.promptRecency ? '<span class="tl-recency tl-prompt" style="color:' + ROW_TONES.prompt + '" title="Last prompt">⟩ ' + promptVal + '</span>' : '')
+                    + (tlShow.completionRecency ? '<span class="tl-recency tl-completion" style="color:' + ROW_TONES.completion + '" title="Last completion">⋖ ' + completionVal + '</span>' : '')
                     + '</div>';
             };
 
@@ -364,22 +370,26 @@ export const toplineJs = `
                 const title = prbSessionTitle(session);
                 const projKey = projectKeyFromSession(session);
                 const projLabel = showProject && projKey ? displayProject(projKey) : '';
+                const branch = String(session.branch || '').trim();
                 const machine = showMachine && !computer ? prbDeviceLabel(session) : '';
-                const showFlow = !!(session.active && session.flow && session.flow.scene);
+                const showFlow = !!(tlShow.flow && session.active && session.flow && session.flow.scene);
                 const metaParts = [];
-                if (liveAttention) {
-                    metaParts.push('<span class="tl-kind-pill tl-kind-live">' + (st === 'permission' ? 'Permission' : 'Live prompt') + '</span>');
-                } else if (recapNeedsYou) {
-                    metaParts.push('<span class="tl-kind-pill tl-kind-recap">Recap</span>');
-                } else if (handledRecap) {
-                    metaParts.push('<span class="tl-kind-pill tl-kind-handled">✓ Handled</span>');
+                if (tlShow.status) {
+                    if (liveAttention) {
+                        metaParts.push('<span class="tl-kind-pill tl-kind-live">' + (st === 'permission' ? 'Permission' : 'Live prompt') + '</span>');
+                    } else if (recapNeedsYou) {
+                        metaParts.push('<span class="tl-kind-pill tl-kind-recap">Recap</span>');
+                    } else if (handledRecap) {
+                        metaParts.push('<span class="tl-kind-pill tl-kind-handled">✓ Handled</span>');
+                    }
                 }
-                if (title && title.toLowerCase() !== text.toLowerCase()
+                if (tlShow.title && title && title.toLowerCase() !== text.toLowerCase()
                     && (!projLabel || title.toLowerCase() !== projLabel.toLowerCase())) {
                     metaParts.push('<span class="tl-title">' + escapeHtml(title) + '</span>');
                 }
-                if (projLabel) metaParts.push('<span class="tl-proj">' + escapeHtml(projLabel) + '</span>');
-                if (machine) metaParts.push('<span class="tl-machine" style="color:' + computerColor(session.device_name || machine) + '">' + escapeHtml(machine) + '</span>');
+                if (tlShow.repo && projLabel) metaParts.push('<span class="tl-proj">' + escapeHtml(projLabel) + '</span>');
+                if (tlShow.branch && branch) metaParts.push('<span class="tl-branch">⎇ ' + escapeHtml(branch) + '</span>');
+                if (tlShow.machine && machine) metaParts.push('<span class="tl-machine" style="color:' + computerColor(session.device_name || machine) + '">' + escapeHtml(machine) + '</span>');
                 const handleControl = recapNeedsYou
                     ? '<button type="button" class="tl-handled-btn" data-handled="1" data-session-id="' + escapeHtml(session.session_id) + '" title="Mark this recap ask as handled">✓ Handled</button>'
                     : handledRecap
@@ -388,16 +398,19 @@ export const toplineJs = `
                 const itemClass = 'tl-item'
                     + (needs ? (recapNeedsYou ? ' needs recap-needs' : ' needs live-needs') : '')
                     + (!session.active ? ' stale' : '');
+                const flowHtml = tlShow.flow
+                    ? (showFlow ? '<div class="tl-flow" id="topline-flow-' + escapeHtml(session.session_id) + '"><canvas></canvas></div>' : '<div class="tl-flow tl-flow-spacer" aria-hidden="true"></div>')
+                    : '';
                 return '<div class="' + itemClass + '" data-session-id="' + escapeHtml(session.session_id) + '">'
                     + '<div class="tl-row" role="button" tabindex="0" aria-expanded="' + String(expandedSessions.has(session.session_id)) + '">'
                     + '<div class="tl-main">'
-                    + '<div class="tl-text">' + sessionMarkChipHtml(session) + escapeHtml(text) + '</div>'
+                    + '<div class="tl-text">' + (tlShow.chip ? sessionMarkChipHtml(session) : '') + escapeHtml(text) + '</div>'
                     + (metaParts.length ? '<div class="tl-meta">' + metaParts.join('<span class="tl-sep"> · </span>') + '</div>' : '')
                     + '</div>'
                     + renderPrColumn(prs)
                     + renderTimes(session, st)
                     + handleControl
-                    + (showFlow ? '<div class="tl-flow" id="topline-flow-' + escapeHtml(session.session_id) + '"><canvas></canvas></div>' : '<div class="tl-flow tl-flow-spacer" aria-hidden="true"></div>')
+                    + flowHtml
                     + '</div></div>';
             };
 
@@ -503,12 +516,44 @@ export const toplineJs = `
             });
 
             for (const { session } of filtered) {
-                if (session.active && session.flow && session.flow.scene) {
+                if (tlShow.flow && session.active && session.flow && session.flow.scene) {
                     const box = document.getElementById('topline-flow-' + session.session_id);
                     if (box) mountFlowCanvas('topline:' + session.session_id, box, session.flow);
                 }
             }
             mountToplineTerminals();
+        }
+
+        function toplineSampleRowHtml(sample, now) {
+            const tlShow = (typeof viewSets !== 'undefined' && viewSets.topline) ? viewSets.topline : {};
+            const metaParts = [];
+            if (tlShow.title && sample.title) metaParts.push('<span class="tl-title">' + escapeHtml(sample.title) + '</span>');
+            if (tlShow.repo && sample.dir_name) metaParts.push('<span class="tl-proj">' + escapeHtml(sample.dir_name) + '</span>');
+            if (tlShow.branch && sample.branch) metaParts.push('<span class="tl-branch">⎇ ' + escapeHtml(sample.branch) + '</span>');
+            if (tlShow.machine && sample.device_name) metaParts.push('<span class="tl-machine" style="color:' + computerColor(sample.device_name) + '">' + escapeHtml(sample.device_name) + '</span>');
+            const times = (tlShow.status || tlShow.promptRecency || tlShow.completionRecency)
+                ? '<div class="tl-times">'
+                    + (tlShow.status ? '<span class="tl-status">' + prbStateIcon(sample.state) + '</span>' : '')
+                    + (tlShow.promptRecency ? '<span class="tl-recency tl-prompt" style="color:' + ROW_TONES.prompt + '">⟩ 25m ago</span>' : '')
+                    + (tlShow.completionRecency ? '<span class="tl-recency tl-completion" style="color:' + ROW_TONES.completion + '">⋖ 24m ago</span>' : '')
+                    + '</div>'
+                : '';
+            const prHtml = tlShow.prs
+                ? '<div class="tl-prs"><div class="tl-pr-line"><span class="tl-pr-num" style="color:' + PRB_C.purple + '">#2217</span>'
+                    + '<span class="tl-pr-state" style="color:' + PRB_C.green + ';background:' + PRB_C.green + '1f">Open</span>'
+                    + '<span class="tl-pr-diff"><span class="tl-pr-add">+212</span> <span class="tl-pr-del">−48</span></span>'
+                    + '<span class="tl-pr-ci" style="color:' + PRB_C.yellow + '">●1 CI</span></div></div>'
+                : '';
+            const flowHtml = tlShow.flow
+                ? '<div class="tl-flow" style="background:linear-gradient(135deg,#182436,#27344a);border-color:rgba(255,255,255,0.12)"></div>'
+                : '';
+            return '<div class="tl-item"><div class="tl-row">'
+                + '<div class="tl-main">'
+                + '<div class="tl-text">' + (tlShow.chip ? sessionMarkChipHtml(sample) : '') + escapeHtml(sample.topline?.text || sample.title) + '</div>'
+                + (metaParts.length ? '<div class="tl-meta">' + metaParts.join('<span class="tl-sep"> · </span>') + '</div>' : '')
+                + '</div>'
+                + prHtml + times + flowHtml
+                + '</div></div>';
         }
 
         document.addEventListener('keydown', e => {

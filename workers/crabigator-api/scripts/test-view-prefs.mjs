@@ -50,6 +50,21 @@ test('sets that were never saved start from the old switches, so each screen loo
         compactions: false, context: false, promptRecency: true, completionRecency: true,
     });
     assert.equal(viewPrefs({}, OLD_STATS).viewSets.board.recap, false, 'Recaps stay off when the old switch was off');
+    assert.deepEqual(plain(viewSets.topline), {
+        chip: true, title: true, repo: true, branch: true, machine: true,
+        status: true, promptRecency: true, completionRecency: true, prs: true, flow: true,
+    });
+});
+
+test('Topline row toggles persist independently of List and PR board', () => {
+    const first = viewPrefs({}, FRESH);
+    first.toggleViewSetItem('topline', 'branch');
+    first.toggleViewSetItem('topline', 'prs');
+    const reloaded = viewPrefs(Object.fromEntries(first.storage), FRESH).viewSets;
+    assert.equal(reloaded.topline.branch, false);
+    assert.equal(reloaded.topline.prs, false);
+    assert.equal(reloaded.topline.title, true);
+    assert.equal(reloaded.board.promptRecency, true);
 });
 
 test('Context starts on where no stat was hidden, off on the PR board, and a saved choice sticks', () => {

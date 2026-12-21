@@ -218,6 +218,18 @@ export const viewPrefsJs = `
             ['prompts', 'Prompt count'],
             ['completions', 'Completion count'],
         ]);
+        const TOPLINE_ROW_ITEMS = [
+            ['chip', 'Identity chip'],
+            ['title', 'Session title'],
+            ['repo', 'Repository'],
+            ['branch', 'Branch'],
+            ['machine', 'Computer'],
+            ['status', 'Status'],
+            ['promptRecency', 'Last prompt'],
+            ['completionRecency', 'Last completion'],
+            ['prs', 'Pull requests'],
+            ['flow', 'Flow scene'],
+        ];
         const SESSION_STATS_ITEMS = [
             ['sessionTime', 'Session time'],
             ['thinkingTime', 'Thinking time'],
@@ -271,6 +283,11 @@ export const viewPrefsJs = `
             set.completionRecency = true;
             return set;
         }
+        function deriveToplineRow() {
+            const set = {};
+            for (const [key] of TOPLINE_ROW_ITEMS) set[key] = true;
+            return set;
+        }
         function deriveSessionStats(oldStats) {
             const old = oldStats || {};
             const set = {};
@@ -295,6 +312,7 @@ export const viewPrefsJs = `
         const VIEW_SET_KEYS = {
             list: 'crabigator-list-row',
             board: 'crabigator-board-row',
+            topline: 'crabigator-topline-row',
             session: 'crabigator-session-stats',
         };
         function storedViewSet(which) {
@@ -303,6 +321,7 @@ export const viewPrefsJs = `
         const viewSets = {
             list: readViewSet(storedViewSet('list'), LIST_ROW_ITEMS, () => deriveListRow(sidebarVisibleStats)),
             board: readViewSet(storedViewSet('board'), ROW_ITEMS, () => deriveBoardRow(prBoardViewPrefs.detail === 1)),
+            topline: readViewSet(storedViewSet('topline'), TOPLINE_ROW_ITEMS, () => deriveToplineRow()),
             session: readViewSet(storedViewSet('session'), SESSION_STATS_ITEMS, () => deriveSessionStats(sidebarVisibleStats)),
         };
         function toggleViewSetItem(which, key) {

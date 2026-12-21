@@ -248,6 +248,7 @@ body[data-row-spacing="relaxed"] .tl-row { padding: 14px 14px; min-height: 62px;
 .tl-title { color: var(--accent-blue, #79c0ff); }
 .tl-sep { color: var(--text-dim, #6e7681); opacity: 0.7; }
 .tl-proj { color: var(--accent-yellow, #e7c78c); font-weight: 600; }
+.tl-branch { color: #7ee787; }
 .tl-machine { opacity: 0.92; }
 
 .tl-prs {
