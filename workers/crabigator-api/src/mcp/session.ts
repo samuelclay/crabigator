@@ -2,6 +2,7 @@ import type { Env } from '../types/env';
 import type { MobileAuth } from '../types/api';
 import { assignSessionMarks, parseStoredSessionMark, withSessionMark } from '../session-mark';
 import { mcpSpan } from './log';
+import { cleanSessionTitle, cleanTitleHistory } from '../title';
 
 export interface McpAuth extends MobileAuth {
     group_id: string;
@@ -51,12 +52,10 @@ function placeholders(count: number): string {
     return Array.from({ length: count }, () => '?').join(', ');
 }
 
-function currentTitle(raw: string | null): { title: string; title_history: string[] } {
+function currentTitle(raw: string | null, platform?: string | null): { title: string; title_history: string[] } {
     try {
         const parsed: unknown = JSON.parse(raw || '[]');
-        const title_history = Array.isArray(parsed)
-            ? parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
-            : [];
+        const { history: title_history } = cleanTitleHistory(parsed, platform);
         return { title: title_history[title_history.length - 1] || '', title_history };
     } catch {
         return { title: '', title_history: [] };
@@ -137,11 +136,12 @@ async function enrichSessionsInner(
     const merged = sessions.map((session) => {
         const id = String(session.id || session.session_id || '');
         const row = metaById.get(id);
-        const titles = currentTitle(row?.titles ?? null);
+        const platform = typeof session.platform === 'string' ? session.platform : null;
+        const titles = currentTitle(row?.titles ?? null, platform);
         return {
             ...session,
             client_session_id: row?.client_session_id || session.client_session_id || '',
-            title: titles.title || session.title || '',
+            title: titles.title || cleanSessionTitle(typeof session.title === 'string' ? session.title : '', platform) || '',
             title_history: titles.title_history,
             title_set_at: row?.titles_changed_at || 0,
             recap: row?.recap ? safeJson(row.recap) : session.recap ?? null,

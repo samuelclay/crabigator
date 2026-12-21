@@ -1,5 +1,6 @@
 import { SessionArchive } from './session-archive';
 import { cleanRecap, cleanRecapEvent, hasRecapContent } from '../recap';
+import { cleanSessionTitle, cleanTitleHistory } from '../title';
 import { SESSION_DISCONNECT_GRACE_MS } from '../session-presence';
 import { notifyMobilePrompt } from '../mobile-push';
 import { loadToplineHistory } from '../topline';
@@ -612,7 +613,7 @@ export class SessionDO implements DurableObject {
                 session_id: sessionId,
                 platform: this.sessionInfo?.platform || '',
                 cwd: this.sessionInfo?.cwd || '',
-                title: this.persistentState.lastTitle || '',
+                title: this.normalizedTitle(this.persistentState.lastTitle) || '',
                 ...(url ? { url } : {}),
                 ...data,
             },
@@ -1024,6 +1025,7 @@ export class SessionDO implements DurableObject {
             ? JSON.stringify([this.persistentState.state, this.persistentState.currentPrompt])
             : null;
         let persistentChanged = false;
+        let suppressBroadcast = false;
         let attentionTurnChanged = false;
         let newQuestion = false;
         const postBroadcastEvents: SessionEvent[] = [];
@@ -1072,24 +1074,40 @@ export class SessionDO implements DurableObject {
                     setScreenRequestedAt(this.desktopWs, undefined);
                 }
                 break;
-            case 'title':
-                if (this.persistentState.lastTitle !== event.title) {
-                    const previousTitle = this.persistentState.lastTitle || '';
-                    this.persistentState.lastTitle = event.title;
+            case 'title': {
+                const cleaned = cleanSessionTitle(event.title, this.sessionInfo?.platform);
+                if (!cleaned) {
+                    suppressBroadcast = true;
+                    break;
+                }
+                event = { ...event, title: cleaned };
+                if (this.persistentState.lastTitle !== cleaned) {
+                    const previousTitle = this.normalizedTitle(this.persistentState.lastTitle) || '';
+                    this.persistentState.lastTitle = cleaned;
                     persistentChanged = true;
                     this.publishMcp(McpEventName.titleChanged, {
-                        title: event.title,
+                        title: cleaned,
                         previous_title: previousTitle,
                     });
                 }
                 break;
+            }
             case 'title_history': {
-                const incomingHistory = event.history || [];
+                const cleaned = cleanTitleHistory(
+                    event.history || [],
+                    this.sessionInfo?.platform,
+                    Array.isArray(event.timestamps) ? event.timestamps : undefined,
+                );
+                const incomingHistory = cleaned.history;
+                if (incomingHistory.length === 0) {
+                    suppressBroadcast = true;
+                    break;
+                }
                 const history = JSON.stringify(incomingHistory);
                 const changed = history !== JSON.stringify(this.persistentState.lastTitleHistory);
                 this.persistentState.lastTitleHistory = incomingHistory;
                 const tsMap = { ...(this.persistentState.lastTitleTimestamps || {}) };
-                const incomingTs = Array.isArray(event.timestamps) ? event.timestamps : [];
+                const incomingTs = cleaned.timestamps;
                 const nowSec = Math.floor(Date.now() / 1000);
                 for (let i = 0; i < incomingHistory.length; i++) {
                     const title = incomingHistory[i];
@@ -1103,12 +1121,13 @@ export class SessionDO implements DurableObject {
                 this.persistentState.lastTitleTimestamps = tsMap;
                 event = {
                     ...event,
+                    history: incomingHistory,
                     timestamps: this.titleTimestampsFor(incomingHistory),
                 };
                 persistentChanged = true;
                 const newest = incomingHistory[incomingHistory.length - 1] || '';
-                if (changed && newest && newest !== (this.persistentState.lastTitle || '')) {
-                    const previousTitle = this.persistentState.lastTitle || '';
+                if (changed && newest && newest !== (this.normalizedTitle(this.persistentState.lastTitle) || '')) {
+                    const previousTitle = this.normalizedTitle(this.persistentState.lastTitle) || '';
                     this.persistentState.lastTitle = newest;
                     this.publishMcp(McpEventName.titleChanged, {
                         title: newest,
@@ -1371,7 +1390,9 @@ export class SessionDO implements DurableObject {
             const excludeMobileId = (pageAdvanced || attentionClearedNow) ? this.recentAnswererMobileId() : undefined;
             this.notifyMobileAttention(excludeMobileId);
         }
-        this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
+        if (!suppressBroadcast) {
+            this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
+        }
         if (newQuestion) {
             const stats = this.latestStats();
             if (stats) this.broadcast(stats);
@@ -1464,20 +1485,22 @@ export class SessionDO implements DurableObject {
         this.sendViewerEvent(viewer, stateEvent);
 
         // Send current title if available (persistent)
-        if (this.persistentState.lastTitle) {
+        const currentTitle = this.normalizedTitle(this.persistentState.lastTitle);
+        if (currentTitle) {
             const titleEvent: SessionEvent = {
                 type: 'title',
-                title: this.persistentState.lastTitle,
+                title: currentTitle,
             };
             this.sendViewerEvent(viewer, titleEvent);
         }
 
         // Send title history if available (persistent)
-        if (this.persistentState.lastTitleHistory && this.persistentState.lastTitleHistory.length > 0) {
+        const currentTitleHistory = this.normalizedTitleHistory(this.persistentState.lastTitleHistory);
+        if (currentTitleHistory && currentTitleHistory.length > 0) {
             const titleHistoryEvent: SessionEvent = {
                 type: 'title_history',
-                history: this.persistentState.lastTitleHistory,
-                timestamps: this.titleTimestampsFor(this.persistentState.lastTitleHistory),
+                history: currentTitleHistory,
+                timestamps: this.titleTimestampsFor(currentTitleHistory),
             };
             this.sendViewerEvent(viewer, titleHistoryEvent);
         }
@@ -2060,6 +2083,17 @@ export class SessionDO implements DurableObject {
         this.archiveDirty.clear();
     }
 
+    private normalizedTitle(title: string | null | undefined): string | null {
+        const cleaned = cleanSessionTitle(title, this.sessionInfo?.platform);
+        return cleaned || null;
+    }
+
+    private normalizedTitleHistory(history: string[] | null | undefined): string[] | null {
+        if (!history) return null;
+        const { history: cleaned } = cleanTitleHistory(history, this.sessionInfo?.platform);
+        return cleaned.length > 0 ? cleaned : null;
+    }
+
     private titleTimestampsFor(history: string[] | null | undefined): number[] {
         if (!history?.length) return [];
         const map = this.persistentState.lastTitleTimestamps || {};
@@ -2153,9 +2187,11 @@ export class SessionDO implements DurableObject {
             live[field] ?? this.archive.getJson<typeof live[K]>(field);
         const stats = this.latestStats();
         const history = this.archive.page(url.searchParams.get('generation'), Number(url.searchParams.get('cursor')));
+        const title = this.normalizedTitle(saved.lastTitle);
+        const titles = this.normalizedTitleHistory(saved.lastTitleHistory);
         return Response.json({
-            title: saved.lastTitle, titles: saved.lastTitleHistory,
-            title_timestamps: this.titleTimestampsFor(saved.lastTitleHistory),
+            title, titles,
+            title_timestamps: this.titleTimestampsFor(titles),
             topline_history: saved.lastToplineHistory || [],
             state: saved.state,
             connected: this.liveDesktopSocket() !== null,
@@ -2185,6 +2221,8 @@ export class SessionDO implements DurableObject {
     private async handleSnapshot(): Promise<Response> {
         const draft = await this.state.storage.get<string>('draft') || '';
         const attentionPending = this.hasPendingAttention();
+        const title = this.normalizedTitle(this.persistentState.lastTitle);
+        const titleHistory = this.normalizedTitleHistory(this.persistentState.lastTitleHistory);
         return new Response(
             JSON.stringify({
                 id: this.persistentState.sessionId || this.sessionInfo?.id || null,
@@ -2195,9 +2233,9 @@ export class SessionDO implements DurableObject {
                 desktop_connected: this.liveDesktopSocket() !== null,
                 disconnected_at: this.disconnectedAt,
                 state: this.persistentState.state,
-                title: this.persistentState.lastTitle,
-                title_history: this.persistentState.lastTitleHistory,
-                title_timestamps: this.titleTimestampsFor(this.persistentState.lastTitleHistory),
+                title,
+                title_history: titleHistory,
+                title_timestamps: this.titleTimestampsFor(titleHistory),
                 topline_history: this.persistentState.lastToplineHistory || [],
                 prompt: attentionPending ? this.persistentState.currentPrompt : null,
                 prompt_revision: this.persistentState.promptRevision || 0,
@@ -2238,7 +2276,7 @@ export class SessionDO implements DurableObject {
                 state: this.persistentState.state,
                 scrollback_lines: this.ephemeralState.lastScrollbackLine,
                 has_screen: this.ephemeralState.lastScreen !== null,
-                title: this.persistentState.lastTitle,
+                title: this.normalizedTitle(this.persistentState.lastTitle),
                 event_sequence: this.ephemeralState.eventSequence,
                 prompt_revision: this.persistentState.promptRevision || 0,
                 answered_prompt_revision: this.persistentState.answeredRevision ?? null,

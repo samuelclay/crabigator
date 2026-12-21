@@ -63,6 +63,38 @@ export const eventsJs = `
             return String(platform).toLowerCase() === 'grok';
         }
 
+        function antigravityStableTitle(title) {
+            let text = String(title || '').replace(/^[ᛝ⟁↯✦✧▣⋀]+\\s+/, '').trim();
+            if (!text) return null;
+            const firstDot = text.indexOf('·');
+            if (firstDot !== -1) {
+                const first = text.slice(0, firstDot).trim();
+                const afterFirst = text.slice(firstDot + 1);
+                if (first.toLowerCase() === 'antigravity cli') {
+                    text = afterFirst.trim();
+                } else {
+                    const secondDot = afterFirst.indexOf('·');
+                    if (secondDot !== -1) {
+                        if (afterFirst.slice(0, secondDot).trim().toLowerCase() === 'antigravity cli') {
+                            text = afterFirst.slice(secondDot + 1).trim();
+                        }
+                    } else if (afterFirst.trim().toLowerCase() === 'antigravity cli') {
+                        return null;
+                    }
+                }
+            }
+            const lower = text.toLowerCase();
+            if (!text || lower === 'antigravity cli' || lower === 'antigravity') return null;
+            return '⋀  ' + text;
+        }
+
+        function sessionLooksLikeAntigravity(sessionId) {
+            const sessionData = sessions.get(sessionId);
+            const card = document.getElementById('session-' + sessionId);
+            const platform = sessionData?.platform || card?.dataset?.platform || '';
+            return String(platform).toLowerCase() === 'antigravity';
+        }
+
         function isActiveRecapTurnState(state) {
             return state === 'thinking' || state === 'permission' || state === 'question';
         }
@@ -300,6 +332,9 @@ export const eventsJs = `
                         if (sessionLooksLikeGrok(sessionId)) {
                             title = grokStableTitle(title);
                             if (!title) break;
+                        } else if (sessionLooksLikeAntigravity(sessionId)) {
+                            title = antigravityStableTitle(title);
+                            if (!title) break;
                         }
                         if (sessionData && sessionData.title === title) {
                             break;
@@ -372,6 +407,17 @@ export const eventsJs = `
                                 const stable = grokStableTitle(event.history[i]);
                                 if (stable && !seen.has(stable)) {
                                     seen.add(stable);
+                                    history.push(stable);
+                                    nextTs.push(timestamps[i] || 0);
+                                }
+                            }
+                            timestamps = nextTs;
+                        } else if (sessionLooksLikeAntigravity(sessionId) && Array.isArray(history)) {
+                            history = [];
+                            const nextTs = [];
+                            for (let i = 0; i < event.history.length; i++) {
+                                const stable = antigravityStableTitle(event.history[i]);
+                                if (stable && history[history.length - 1] !== stable) {
                                     history.push(stable);
                                     nextTs.push(timestamps[i] || 0);
                                 }

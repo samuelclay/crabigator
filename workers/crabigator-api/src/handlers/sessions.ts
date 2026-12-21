@@ -14,6 +14,7 @@ import { jsonResponse } from '../router';
 import { requireAuth, requireDeviceAuth } from '../auth/middleware';
 import { generateUUID } from '../auth/tokens';
 import { parseStoredSessionMark, sessionMarkJson } from '../session-mark';
+import { cleanTitleHistory } from '../title';
 
 /**
  * Notify the SessionListDO about session changes for real-time dashboard updates.
@@ -464,8 +465,11 @@ export async function updateSession(
             }
         }
         if (body.stats.titles && body.stats.titles.length > 0) {
-            updates.push('titles = ?');
-            values.push(JSON.stringify(body.stats.titles));
+            const { history } = cleanTitleHistory(body.stats.titles);
+            if (history.length > 0) {
+                updates.push('titles = ?');
+                values.push(JSON.stringify(history));
+            }
         }
     }
 

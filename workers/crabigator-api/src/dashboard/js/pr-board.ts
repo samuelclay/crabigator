@@ -646,7 +646,25 @@ export const prBoardJs = `
 
         // Provider markers: ᛝ Claude, ⟁ Codex, ↯ Grok, ▣ opencode, ⋀ Antigravity.
         function prbStripMarker(title) {
-            return String(title || '').replace(/^[ᛝ⟁↯✦✧▣⋀]+\\s+/, '').trim();
+            let text = String(title || '').replace(/^[ᛝ⟁↯✦✧▣⋀]+\\s+/, '').trim();
+            const firstDot = text.indexOf('·');
+            if (firstDot !== -1) {
+                const first = text.slice(0, firstDot).trim();
+                const afterFirst = text.slice(firstDot + 1);
+                if (first.toLowerCase() === 'antigravity cli') {
+                    text = afterFirst.trim();
+                } else {
+                    const secondDot = afterFirst.indexOf('·');
+                    if (secondDot !== -1 && afterFirst.slice(0, secondDot).trim().toLowerCase() === 'antigravity cli') {
+                        text = afterFirst.slice(secondDot + 1).trim();
+                    } else if (secondDot === -1 && afterFirst.trim().toLowerCase() === 'antigravity cli') {
+                        return '';
+                    }
+                }
+            }
+            const lower = text.toLowerCase();
+            if (lower === 'antigravity cli' || lower === 'antigravity') return '';
+            return text;
         }
         function prbMarker(platform) {
             if (platform === 'codex') return '⟁ ';

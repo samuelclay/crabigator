@@ -1,5 +1,6 @@
 import type { Env } from './types/env';
 import type { CloudPromptData, SessionPr } from './types/session';
+import { antigravityStableTitle } from './title';
 import type { SessionLivePrompt } from './session-presence';
 
 export type ToplineKind = 'ask' | 'ready' | 'working' | 'done';
@@ -108,8 +109,12 @@ function extractToolDetail(input: unknown): string {
 }
 
 function cleanSpaces(text: string): string {
-    return String(text || '')
-        .replace(/^[ᛝ⟁✧◈●○◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+/, '')
+    const raw = String(text || '');
+    const normalized = /(?:^|[ᛝ⟁↯✦✧▣⋀\s·])Antigravity CLI(?:\s*·|$)/i.test(raw)
+        ? (antigravityStableTitle(raw) || '')
+        : raw;
+    return normalized
+        .replace(/^[ᛝ⟁↯✦✧▣⋀◈●○◉⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+/, '')
         .replace(/^\[[^\]]{1,6}\]\s*/, '')
         .replace(/\s+/g, ' ')
         .trim();

@@ -3,6 +3,7 @@ import { authenticate } from './auth/middleware';
 import { ConductorArchive } from './conductor-archive';
 import { parseStoredSessionMark, sessionMarkFromSeed } from './session-mark';
 import { presentConductorEntry } from './conductor-content';
+import { latestSessionTitle } from './title';
 
 export interface ConductorMessage { id: string; role: 'user' | 'assistant'; text: string; at: number; highlights?: Record<string, any>[] }
 export interface ConductorTrack {
@@ -80,11 +81,10 @@ export async function handleConductor(request: Request, env: Env, storage: Durab
         const previousEntries = archiveEntries();
         const previousIdentity = JSON.stringify(previousEntries);
         const metadata = (row: Record<string, any>) => {
-            let titles: string[] = [], recap: Record<string, any> = {};
-            try { titles = JSON.parse(row.titles || '[]'); } catch {}
+            let recap: Record<string, any> = {};
             try { recap = JSON.parse(row.recap || '{}') || {}; } catch {}
             return { project: [row.repo_owner, row.repo_name].filter(Boolean).join('/') || String(row.cwd || '').split('/').filter(Boolean).pop() || 'Unknown project',
-                session_title: Array.isArray(titles) ? String(titles.at(-1) || '') : '', platform: row.platform || '', device_name: row.device_name || '',
+                session_title: latestSessionTitle(row.titles, row.platform), platform: row.platform || '', device_name: row.device_name || '',
                 session_mark: parseStoredSessionMark(row.session_mark) || sessionMarkFromSeed(row.client_session_id || row.session_id || row.id || ''),
                 recap: String(recap.headline || ''), additions: row.additions || 0, deletions: row.deletions || 0,
                 session_state: row.state || '', prompts: row.prompts || 0, completions: row.completions || 0, thinking_seconds: row.thinking_seconds || 0 };

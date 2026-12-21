@@ -8,6 +8,7 @@ import { jsonResponse } from '../router';
 import { requireDeviceAuth, requireMobileAuth } from '../auth/middleware';
 import { watchedPrRows, watchedPlaceholderPr } from './watched-prs';
 import { assignSessionMarks, parseStoredSessionMark, withSessionMark, type SessionMark } from '../session-mark';
+import { latestSessionTitle } from '../title';
 
 interface BoardSessionRow {
     session_id: string;
@@ -335,15 +336,8 @@ interface BoardEntry {
 
 type BoardSession = BoardEntry['sessions'][number];
 
-function sessionTitle(raw: string | null): string {
-    try {
-        const titles: unknown = JSON.parse(raw || '[]');
-        return Array.isArray(titles) && titles.length > 0
-            ? String(titles[titles.length - 1])
-            : '';
-    } catch {
-        return '';
-    }
+function sessionTitle(raw: string | null, platform?: string | null): string {
+    return latestSessionTitle(raw, platform);
 }
 
 function sessionRecap(raw: string | null): SessionRecapBrief | null {
@@ -448,7 +442,7 @@ function boardSession(row: BoardSessionRow, primary: boolean): BoardSession {
         },
         prompts_changed_at: row.prompts_changed_at || 0,
         completions_changed_at: row.completions_changed_at || 0,
-        title: sessionTitle(row.titles),
+        title: sessionTitle(row.titles, row.platform),
         title_set_at: row.titles_changed_at || 0,
         uncommitted: row.uncommitted_files || 0,
         additions: row.additions || 0,
