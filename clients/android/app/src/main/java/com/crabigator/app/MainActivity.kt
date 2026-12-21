@@ -250,6 +250,7 @@ class MainActivity : ComponentActivity() {
     var newSessionAnchor by remember { mutableStateOf(Rect.Zero) }
     var addMenu by remember { mutableStateOf(false) }
     val prefs by model.preferences.collectAsStateWithLifecycle()
+    val toplineUndo by model.toplineUndo.collectAsStateWithLifecycle()
     val all = prefs.showEnded
     val idMatches = remember(roster, query) {
         val id = query.trim()
@@ -315,6 +316,7 @@ class MainActivity : ComponentActivity() {
                     fullScreen = expanded != false,
                     flowPaused = flowPaused,
                     projectLabels = projects,
+                    onSetHandled = { session, handled -> model.setToplineHandled(session, handled) },
                 )
                 else if (list) BoxWithConstraints(Modifier.weight(1f)) {
                     val count = if (prefs.columns == 0) (maxWidth.value / 320).toInt().coerceAtLeast(1) else prefs.columns.coerceAtMost((maxWidth.value / 280).toInt().coerceAtLeast(1))
@@ -368,7 +370,14 @@ class MainActivity : ComponentActivity() {
                 Control(R.drawable.ic_account, "Account and notifications", modifier = Modifier.onGloballyPositioned { accountAnchor = it.boundsInRoot() }) { account(accountAnchor) }
             }
         }
-        BoardModeFooter(list, mode, expanded, Modifier.align(Alignment.BottomCenter).padding(12.dp), onConductor = { model.navigate { it.copy(conductor = true) } }, topline = topline, onTopline = onTopline, needsCount = needsCount)
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ToplineUndoToast(toplineUndo, visible = topline) { model.undoToplineHandled() }
+            BoardModeFooter(list, mode, expanded, Modifier.padding(horizontal = 12.dp), onConductor = { model.navigate { it.copy(conductor = true) } }, topline = topline, onTopline = onTopline, needsCount = needsCount)
+        }
     }
 }
 @Composable internal fun MachineHeader(name: String, count: Int, collapsed: Boolean, modifier: Modifier = Modifier, countNoun: String = "session", toggle: () -> Unit) {

@@ -2,6 +2,7 @@ package com.crabigator.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -148,5 +149,60 @@ class ToplineBoardTest {
             )),
         )))
         assertEquals("", toplineMergeWarning(merged))
+    }
+
+    @Test
+    fun handledAppliesOnlyToRecapAsksAndNeverLivePrompts() {
+        val now = 2_000_000L
+        val liveQ = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-live-q", "state" to "question", "active" to true, "title" to "Auth",
+            "prompts_changed_at" to (now - 60L),
+            "topline" to JSONObject(mapOf("text" to "Allow pushing to main?", "kind" to "ask", "needs_you" to true, "updated_at" to now)),
+        )))
+        val liveP = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-live-p", "state" to "permission", "active" to true, "title" to "Deploy",
+            "prompts_changed_at" to (now - 50L),
+            "topline" to JSONObject(mapOf("text" to "Run wrangler deploy?", "kind" to "ask", "needs_you" to true, "updated_at" to now)),
+        )))
+        val recap = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-recap", "state" to "complete", "active" to true, "title" to "Variants",
+            "prompts_changed_at" to (now - 120L),
+            "topline" to JSONObject(mapOf("text" to "Pick one of 6 Needs You variants", "kind" to "ask", "needs_you" to true, "updated_at" to now)),
+        )))
+        val handled = Session.parse(JSONObject(mapOf(
+            "session_id" to "s-handled", "state" to "complete", "active" to true, "title" to "Old",
+            "prompts_changed_at" to (now - 180L),
+            "topline" to JSONObject(mapOf("text" to "Merge PR #2444 after CI?", "kind" to "done", "needs_you" to false, "handled" to true, "updated_at" to now)),
+        )))
+
+        val bands = buildToplineBands(
+            sessions = listOf(handled, recap, liveQ, liveP),
+            prs = emptyList(),
+            prefs = UiPreferences(),
+            query = "",
+            now = now,
+        )
+        assertEquals(listOf("s-live-p", "s-live-q", "s-recap"), bands.needsYou.map { it.session.id })
+        assertTrue(bands.needsYou[0].isInteractiveNeedsYou)
+        assertFalse(bands.needsYou[0].canMarkHandled)
+        assertTrue(bands.needsYou[1].isInteractiveNeedsYou)
+        assertFalse(bands.needsYou[1].canMarkHandled)
+        assertFalse(bands.needsYou[2].isInteractiveNeedsYou)
+        assertTrue(bands.needsYou[2].canMarkHandled)
+
+        assertEquals(listOf("s-handled"), bands.activeRecent.map { it.session.id })
+        assertTrue(bands.activeRecent[0].canRestoreNeedsYou)
+
+        val untouchedLive = applyToplineHandledToList(listOf(liveQ, recap), "s-live-q", handled = true)
+        assertTrue(untouchedLive[0].topline?.needsYou == true)
+        assertFalse(untouchedLive[0].topline?.handled == true)
+
+        val markedRecap = applyToplineHandledToList(listOf(liveQ, recap), "s-recap", handled = true)
+        assertFalse(markedRecap[1].topline?.needsYou == true)
+        assertTrue(markedRecap[1].topline?.handled == true)
+
+        val restoredRecap = applyToplineHandledToList(markedRecap, "s-recap", handled = false)
+        assertTrue(restoredRecap[1].topline?.needsYou == true)
+        assertFalse(restoredRecap[1].topline?.handled == true)
     }
 }

@@ -11,6 +11,15 @@ import org.json.JSONObject
 
 enum class RosterStatus { Loading, Ready, Failed }
 data class SessionLaunch(val computer: String = "", val computerName: String = "", val path: String = "", val platform: String = "codex", val busy: Boolean = false, val message: String = "", val failed: Boolean = false)
+data class ToplineUndo(val sessionId: String, val text: String)
+
+internal fun applyToplineHandledToList(sessions: List<Session>, sessionId: String, handled: Boolean): List<Session> =
+    sessions.map { s ->
+        if (s.id != sessionId || s.attention) s
+        else s.topline?.let { tl ->
+            s.copy(topline = tl.copy(needsYou = !handled, handled = handled, kind = if (handled) "done" else "ask"))
+        } ?: s
+    }
 
 data class AppState(val paired: Boolean = false, val sessions: List<Session> = emptyList(), val prs: List<PullRequest> = emptyList(), val loading: Boolean = false, val rosterStatus: RosterStatus = RosterStatus.Loading, val error: String? = null, val selected: Session? = null, val screen: String = "", val history: String = "", val historyLoaded: Boolean = false, val screenLoaded: Boolean = false, val details: Map<String, JSONObject> = emptyMap(), val prompt: JSONObject? = null, val revision: Long? = null, val suggestion: String? = null, val connected: Boolean = false, val desktopStatusKnown: Boolean = false, val sending: Boolean = false, val pageDirection: Int = 1, val navigationId: Long = 0)
 
@@ -70,7 +79,55 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
     val credentials = Credentials(app)
     val api = Api(credentials)
     val state = MutableStateFlow(AppState(paired = credentials.token.isNotEmpty()))
+    val toplineUndo = MutableStateFlow<ToplineUndo?>(null)
     val drafts = MutableStateFlow<Map<String, String>>(emptyMap())
+    private var undoJob: Job? = null
+    fun setToplineHandled(session: Session, handled: Boolean) {
+        if (handled && session.attention) return
+        state.update { s ->
+            s.copy(
+                sessions = applyToplineHandledToList(s.sessions, session.id, handled),
+                prs = s.prs.map { pr -> pr.copy(sessions = applyToplineHandledToList(pr.sessions, session.id, handled)) },
+            )
+        }
+        if (handled) {
+            undoJob?.cancel()
+            toplineUndo.value = ToplineUndo(session.id, toplineDisplayText(session))
+            undoJob = viewModelScope.launch {
+                delay(5500)
+                if (toplineUndo.value?.sessionId == session.id) toplineUndo.value = null
+            }
+        } else if (toplineUndo.value?.sessionId == session.id) {
+            dismissToplineUndo()
+        }
+        viewModelScope.launch {
+            try {
+                api.call("/api/sessions/${session.id}/topline/handled", JSONObject().put("handled", handled))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (toplineUndo.value?.sessionId == session.id) dismissToplineUndo()
+                failure(e)
+                refresh()
+            }
+        }
+    }
+    fun undoToplineHandled() {
+        val undo = toplineUndo.value ?: return
+        dismissToplineUndo()
+        val session = state.value.sessions.find { it.id == undo.sessionId }
+        if (session != null) {
+            setToplineHandled(session, handled = false)
+        } else {
+            viewModelScope.launch {
+                runCatching { api.call("/api/sessions/${undo.sessionId}/topline/handled", JSONObject().put("handled", false)) }
+                refresh()
+            }
+        }
+    }
+    fun dismissToplineUndo() {
+        undoJob?.cancel(); undoJob = null
+        toplineUndo.value = null
+    }
     fun setDraft(id: String, text: String) {
         drafts.update { if (text.isEmpty()) it - id else it + (id to text) }
     }
@@ -114,6 +171,10 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch {
                     if (listSocket !== webSocket || listEpoch != epoch) return@launch
                     runCatching { JSONObject(text) }.onSuccess { event ->
+                        if (event.optString("type") == "topline_handled") {
+                            refresh()
+                            return@onSuccess
+                        }
                         when (val action = notificationStreamAction(event)) {
                             NotificationStreamAction.ReconcileAll -> Notifications.reconcile(getApplication())
                             is NotificationStreamAction.RemoveResolved -> Notifications.removeResolved(getApplication(), action.id, action.revision)

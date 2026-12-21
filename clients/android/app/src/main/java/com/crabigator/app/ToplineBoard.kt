@@ -1,10 +1,21 @@
 package com.crabigator.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -12,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -21,7 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -34,8 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 internal data class ToplineEntry(
     val session: Session,
@@ -44,7 +63,14 @@ internal data class ToplineEntry(
     val rank: Int,
     val activityAt: Long,
     val text: String,
-)
+) {
+    /** Live CLI question or permission prompt — never dismissible as handled. */
+    val isInteractiveNeedsYou: Boolean get() = needsYou && session.attention
+    /** Topline-inferred ask from recap/variants (no live CLI prompt) — dismissible as handled. */
+    val canMarkHandled: Boolean get() = needsYou && !session.attention && session.topline?.needsYou == true
+    /** Recap ask dismissed for this turn — shown in Active & recent and restorable. */
+    val canRestoreNeedsYou: Boolean get() = !needsYou && session.active && !session.attention && session.topline?.handled == true
+}
 
 internal data class ToplineBands(
     val needsYou: List<ToplineEntry>,
@@ -55,7 +81,7 @@ internal fun toplineNeedsYou(session: Session, prs: List<PullRequest> = emptyLis
     if (!session.active) return false
     if (session.attention) return true
     if (session.state == "thinking") return false
-    return session.topline?.needsYou == true
+    return session.topline?.needsYou == true && session.topline.handled != true
 }
 
 internal fun toplineRank(session: Session, prs: List<PullRequest> = emptyList()): Int = when {
@@ -198,6 +224,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     fullScreen: Boolean = true,
     flowPaused: Boolean = false,
     projectLabels: List<BoardFilters.ProjectOption> = emptyList(),
+    onSetHandled: ((Session, Boolean) -> Unit)? = null,
 ) {
     val spacing = LocalBoardSpacing.current
     val bands = remember(roster, pullRequests, prefs, query, clock.value / 15) {
@@ -209,6 +236,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
         groupToplineActive(bands.activeRecent, byComputer, byProject)
     }
     var collapsed by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var openSwipeId by remember { mutableStateOf<String?>(null) }
     val order = remember(bands.needsYou, activeGroups) {
         (bands.needsYou + activeGroups.flatMap { g -> g.projects.flatMap { it.entries } }).map { it.session }
     }
@@ -250,6 +278,9 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                         flowWidth = flowWidth,
                         flowPaused = flowPaused,
                         projectLabels = projectLabels,
+                        openSwipeId = openSwipeId,
+                        onOpenSwipeChange = { openSwipeId = it },
+                        onSetHandled = onSetHandled,
                     ) { select(entry.session, order) }
                 }
             }
@@ -293,6 +324,9 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
                                     flowWidth = flowWidth,
                                     flowPaused = flowPaused,
                                     projectLabels = projectLabels,
+                                    openSwipeId = openSwipeId,
+                                    onOpenSwipeChange = { openSwipeId = it },
+                                    onSetHandled = onSetHandled,
                                 ) { select(entry.session, order) }
                             }
                         }
@@ -320,6 +354,7 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable private fun ToplineRow(
     entry: ToplineEntry,
     selected: Boolean,
@@ -332,6 +367,9 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     flowWidth: Dp,
     flowPaused: Boolean,
     projectLabels: List<BoardFilters.ProjectOption>,
+    openSwipeId: String? = null,
+    onOpenSwipeChange: (String?) -> Unit = {},
+    onSetHandled: ((Session, Boolean) -> Unit)? = null,
     open: () -> Unit,
 ) {
     val spacing = LocalBoardSpacing.current
@@ -339,14 +377,23 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
     val rowFlow = if (flowWidth > 0.dp && session.active) session.flow else null
     val reserveFlow = flowWidth > 0.dp && (sideTimes || rowFlow != null)
     val selection by animateFloatAsState(if (selected) 1f else 0f, tween(if (selected) 120 else 350), label = "Topline selection")
+    val isRecapNeeds = entry.canMarkHandled
+    val isLiveNeeds = entry.isInteractiveNeedsYou
+    val accentBarColor = when {
+        isLiveNeeds -> if (session.state == "permission") CrabColors.Yellow else CrabColors.DarkOrange
+        isRecapNeeds -> CrabColors.Recap
+        else -> null
+    }
     val bgColor = when {
         selection > 0.01f -> Peach.copy(alpha = .14f * selection)
-        entry.needsYou -> Peach.copy(alpha = .065f)
+        isRecapNeeds -> Color(0xFF151C29)
+        isLiveNeeds -> Color(0xFF1D1B17)
         else -> Panel.copy(alpha = .65f)
     }
     val borderColor = when {
         selection > 0.01f -> Peach.copy(alpha = selection)
-        entry.needsYou -> Peach.copy(alpha = .32f)
+        isRecapNeeds -> CrabColors.Recap.copy(alpha = .36f)
+        isLiveNeeds -> Peach.copy(alpha = .42f)
         else -> Color.White.copy(alpha = .07f)
     }
     val repo = if (showProject) BoardFilters.projectDisplayLabel(session.projectKey, projectLabels) else ""
@@ -359,134 +406,398 @@ private fun groupToplineActive(entries: List<ToplineEntry>, byComputer: Boolean,
         else -> Muted
     }
 
-    Surface(
-        onClick = open,
-        color = bgColor,
-        border = BorderStroke(if (selected) 2.dp else .75.dp, borderColor),
-        shape = RoundedCornerShape(8.dp),
-        modifier = Modifier
+    val swipeEnabled = isRecapNeeds && onSetHandled != null
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val openWidthPx = with(density) { 96.dp.toPx() }
+    val fullThresholdPx = with(density) { 148.dp.toPx() }
+    val offsetX = remember(session.id) { Animatable(0f) }
+    var menuOpen by remember(session.id) { mutableStateOf(false) }
+
+    LaunchedEffect(openSwipeId, swipeEnabled) {
+        if (!swipeEnabled || openSwipeId != session.id) {
+            if (offsetX.value != 0f) offsetX.animateTo(0f, spring(stiffness = 420f))
+        }
+    }
+
+    val revealPx = (-offsetX.value).coerceAtLeast(0f)
+    val commitReady = revealPx >= fullThresholdPx
+    val shape = RoundedCornerShape(8.dp)
+
+    Box(
+        Modifier
             .fillMaxWidth()
-            .alpha(if (session.active) 1f else .58f)
-            .semantics { this.selected = selected },
+            .clip(shape),
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            Row(
+        if (swipeEnabled && revealPx > 1f) {
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .padding(
-                        start = 10.dp,
-                        end = if (reserveFlow) flowWidth + 18.dp else 10.dp,
-                        top = spacing.gap(10),
-                        bottom = spacing.gap(10),
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .matchParentSize()
+                    .background(if (commitReady) Color(0xFF277844) else Color(0xFF1B4D2E))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onOpenSwipeChange(null)
+                        onSetHandled?.invoke(session, true)
+                    }
+                    .padding(end = 16.dp),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                val fg = remember(session.color) { runCatching { Color(android.graphics.Color.parseColor(session.color)) }.getOrDefault(Peach) }
-                val bg = remember(session.background) { runCatching { Color(android.graphics.Color.parseColor(session.background)) }.getOrDefault(Panel) }
-                val titleSp = if (sideTimes) 17.sp else 15.5.sp
-                val chipWidthSp = with(LocalDensity.current) { 40.dp.toSp() }
-                val chipHeightSp = (titleSp.value * 1.18f).sp
-                val inlineChip = remember(session.glyph, fg, bg, chipWidthSp, chipHeightSp) {
-                    mapOf(
-                        "chip" to InlineTextContent(
-                            Placeholder(
-                                width = chipWidthSp,
-                                height = chipHeightSp,
-                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "✓",
+                        color = if (commitReady) Color.White else Color(0xFFB9FFD0),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Handled",
+                        color = if (commitReady) Color.White else Color(0xFFB9FFD0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .then(
+                    if (swipeEnabled) {
+                        Modifier.pointerInput(session.id) {
+                            var crossed = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    crossed = false
+                                    if (openSwipeId != null && openSwipeId != session.id) {
+                                        onOpenSwipeChange(null)
+                                    }
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    val raw = offsetX.value + dragAmount
+                                    val clamped = when {
+                                        raw > 0f -> raw * 0.15f
+                                        raw < -fullThresholdPx * 1.5f -> -fullThresholdPx * 1.5f
+                                        else -> raw
+                                    }
+                                    scope.launch { offsetX.snapTo(clamped) }
+                                    val nowCrossed = -clamped >= fullThresholdPx
+                                    if (nowCrossed != crossed) {
+                                        crossed = nowCrossed
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { offsetX.animateTo(0f, spring(stiffness = 420f)) }
+                                    if (openSwipeId == session.id) onOpenSwipeChange(null)
+                                },
+                                onDragEnd = {
+                                    val current = offsetX.value
+                                    if (-current >= fullThresholdPx) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onOpenSwipeChange(null)
+                                        scope.launch { offsetX.snapTo(0f) }
+                                        onSetHandled?.invoke(session, true)
+                                    } else if (-current >= openWidthPx * 0.5f) {
+                                        onOpenSwipeChange(session.id)
+                                        scope.launch { offsetX.animateTo(-openWidthPx, spring(stiffness = 420f)) }
+                                    } else {
+                                        if (openSwipeId == session.id) onOpenSwipeChange(null)
+                                        scope.launch { offsetX.animateTo(0f, spring(stiffness = 420f)) }
+                                    }
+                                },
+                            )
+                        }
+                    } else Modifier,
+                ),
+        ) {
+            Surface(
+                color = bgColor,
+                border = BorderStroke(if (selected) 2.dp else .75.dp, borderColor),
+                shape = shape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (session.active) 1f else .58f)
+                    .semantics { this.selected = selected }
+                    .combinedClickable(
+                        onClick = {
+                            if (openSwipeId == session.id) {
+                                onOpenSwipeChange(null)
+                            } else {
+                                if (openSwipeId != null) onOpenSwipeChange(null)
+                                open()
+                            }
+                        },
+                        onLongClick = if ((entry.canMarkHandled || entry.canRestoreNeedsYou) && onSetHandled != null) {
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuOpen = true
+                            }
+                        } else null,
+                    ),
+            ) {
+                Box(Modifier.fillMaxWidth()) {
+                    if (accentBarColor != null) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(accentBarColor),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .padding(
+                                start = 10.dp,
+                                end = if (reserveFlow) flowWidth + 18.dp else 10.dp,
+                                top = spacing.gap(10),
+                                bottom = spacing.gap(10),
                             ),
-                        ) {
-                            Box(
-                                Modifier.fillMaxSize().padding(end = 6.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxSize()) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        FittedStatusText(session.glyph, fg)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val fg = remember(session.color) { runCatching { Color(android.graphics.Color.parseColor(session.color)) }.getOrDefault(Peach) }
+                        val bg = remember(session.background) { runCatching { Color(android.graphics.Color.parseColor(session.background)) }.getOrDefault(Panel) }
+                        val titleSp = if (sideTimes) 17.sp else 15.5.sp
+                        val chipWidthSp = with(LocalDensity.current) { 40.dp.toSp() }
+                        val chipHeightSp = (titleSp.value * 1.18f).sp
+                        val inlineChip = remember(session.glyph, fg, bg, chipWidthSp, chipHeightSp) {
+                            mapOf(
+                                "chip" to InlineTextContent(
+                                    Placeholder(
+                                        width = chipWidthSp,
+                                        height = chipHeightSp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                    ),
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxSize().padding(end = 6.dp),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Surface(color = bg, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxSize()) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                FittedStatusText(session.glyph, fg)
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        val headline = remember(entry.text) {
+                            buildAnnotatedString {
+                                appendInlineContent("chip", "")
+                                append(entry.text)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
+                            Text(
+                                headline,
+                                inlineContent = inlineChip,
+                                color = textColor,
+                                fontSize = titleSp,
+                                fontWeight = if (entry.needsYou) FontWeight.SemiBold else FontWeight.Medium,
+                                lineHeight = spacing.lineHeight(if (sideTimes) 22 else 20),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (title.isNotEmpty() || repo.isNotEmpty() || machine.isNotEmpty()) {
+                                val meta = buildAnnotatedString {
+                                    var added = false
+                                    if (title.isNotEmpty()) {
+                                        withStyle(SpanStyle(color = CrabColors.Title)) { append(title) }
+                                        added = true
+                                    }
+                                    if (repo.isNotEmpty()) {
+                                        if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
+                                        withStyle(SpanStyle(color = CrabColors.Yellow)) { append(repo) }
+                                        added = true
+                                    }
+                                    if (machine.isNotEmpty()) {
+                                        if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
+                                        withStyle(SpanStyle(color = CrabColors.computer(session.machine))) { append(machine) }
                                     }
                                 }
+                                Text(
+                                    meta,
+                                    fontSize = 12.sp,
+                                    lineHeight = spacing.lineHeight(16),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
+                            if (!sideTimes) {
+                                ToplineStatusAndBadge(entry, clock)
+                            }
+                            if (!prColumn && entry.prs.isNotEmpty()) {
+                                ToplinePrColumn(entry.prs, aligned = false, showMergeColumn = false)
+                            }
+                        }
+                        if (prColumn) {
+                            ToplinePrColumn(
+                                entry.prs,
+                                aligned = true,
+                                showMergeColumn = showMergeColumn,
+                                modifier = Modifier.width(if (showMergeColumn) 324.dp else 268.dp),
+                            )
+                        }
+                        if (sideTimes) {
+                            ToplineStatusAndBadge(entry, clock)
+                        }
+                    }
+                    if (rowFlow != null) {
+                        val clip = RoundedCornerShape(6.dp)
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .padding(end = 8.dp, top = spacing.gap(4), bottom = spacing.gap(4)),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            FlowScene(
+                                rowFlow,
+                                Modifier
+                                    .width(flowWidth)
+                                    .fillMaxHeight()
+                                    .clip(clip)
+                                    .border(.5.dp, Color.White.copy(alpha = .08f), clip),
+                                paused = flowPaused,
+                            )
+                        }
+                    }
+                }
+            }
+
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (entry.canMarkHandled) {
+                    DropdownMenuItem(
+                        text = { Text("Mark as handled", color = CrabColors.Green, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            menuOpen = false
+                            onOpenSwipeChange(null)
+                            onSetHandled?.invoke(session, true)
+                        },
+                    )
+                } else if (entry.canRestoreNeedsYou) {
+                    DropdownMenuItem(
+                        text = { Text("Move back to Needs you", color = Peach, fontWeight = FontWeight.Medium) },
+                        onClick = {
+                            menuOpen = false
+                            onSetHandled?.invoke(session, false)
                         },
                     )
                 }
-                val headline = remember(entry.text) {
-                    buildAnnotatedString {
-                        appendInlineContent("chip", "")
-                        append(entry.text)
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(spacing.gap(4))) {
-                    Text(
-                        headline,
-                        inlineContent = inlineChip,
-                        color = textColor,
-                        fontSize = titleSp,
-                        fontWeight = if (entry.needsYou) FontWeight.SemiBold else FontWeight.Medium,
-                        lineHeight = spacing.lineHeight(if (sideTimes) 22 else 20),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (title.isNotEmpty() || repo.isNotEmpty() || machine.isNotEmpty()) {
-                        val meta = buildAnnotatedString {
-                            var added = false
-                            if (title.isNotEmpty()) {
-                                withStyle(SpanStyle(color = CrabColors.Title)) { append(title) }
-                                added = true
-                            }
-                            if (repo.isNotEmpty()) {
-                                if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
-                                withStyle(SpanStyle(color = CrabColors.Yellow)) { append(repo) }
-                                added = true
-                            }
-                            if (machine.isNotEmpty()) {
-                                if (added) withStyle(SpanStyle(color = Muted)) { append(" · ") }
-                                withStyle(SpanStyle(color = CrabColors.computer(session.machine))) { append(machine) }
-                            }
-                        }
-                        Text(
-                            meta,
-                            fontSize = 12.sp,
-                            lineHeight = spacing.lineHeight(16),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!sideTimes) {
-                        BoardRecency(session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
-                    }
-                    if (!prColumn && entry.prs.isNotEmpty()) {
-                        ToplinePrColumn(entry.prs, aligned = false, showMergeColumn = false)
-                    }
-                }
-                if (prColumn) {
-                    ToplinePrColumn(
-                        entry.prs,
-                        aligned = true,
-                        showMergeColumn = showMergeColumn,
-                        modifier = Modifier.width(if (showMergeColumn) 324.dp else 268.dp),
-                    )
-                }
-                if (sideTimes) {
-                    BoardRecency(session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
-                }
+                DropdownMenuItem(
+                    text = { Text("Open session") },
+                    onClick = {
+                        menuOpen = false
+                        open()
+                    },
+                )
             }
-            if (rowFlow != null) {
-                val clip = RoundedCornerShape(6.dp)
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .padding(end = 8.dp, top = spacing.gap(4), bottom = spacing.gap(4)),
-                    contentAlignment = Alignment.CenterEnd,
+        }
+    }
+}
+
+@Composable private fun ToplineStatusAndBadge(entry: ToplineEntry, clock: State<Long>) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BoardRecency(entry.session, clock, showPrompt = true, showCompletion = true, showStatus = true, fontSize = 12.sp)
+        when {
+            entry.isInteractiveNeedsYou -> {
+                val isPerm = entry.session.state == "permission"
+                val tone = if (isPerm) CrabColors.Yellow else CrabColors.DarkOrange
+                Text(
+                    if (isPerm) "Permission" else "Live prompt",
+                    color = tone,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tone.copy(alpha = .15f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            entry.canMarkHandled -> {
+                Text(
+                    "Recap",
+                    color = Color(0xFF82AAFF),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(CrabColors.Recap.copy(alpha = .18f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            entry.canRestoreNeedsYou -> {
+                Text(
+                    "✓ Handled",
+                    color = CrabColors.Green,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(CrabColors.Green.copy(alpha = .12f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable internal fun ToplineUndoToast(undo: ToplineUndo?, visible: Boolean, onUndo: () -> Unit) {
+    AnimatedVisibility(
+        visible = visible && undo != null,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 },
+    ) {
+        Surface(
+            color = Color(0xFF232B35),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CrabColors.Green.copy(alpha = .32f)),
+            shadowElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .padding(horizontal = 14.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("✓", color = CrabColors.Green, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Marked as handled",
+                    color = Color(0xFFE6EDF3),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = onUndo,
+                    color = Peach.copy(alpha = .22f),
+                    shape = RoundedCornerShape(7.dp),
                 ) {
-                    FlowScene(
-                        rowFlow,
-                        Modifier
-                            .width(flowWidth)
-                            .fillMaxHeight()
-                            .clip(clip)
-                            .border(.5.dp, Color.White.copy(alpha = .08f), clip),
-                        paused = flowPaused,
+                    Text(
+                        "Undo",
+                        color = Color(0xFFF7D2A8),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
             }
