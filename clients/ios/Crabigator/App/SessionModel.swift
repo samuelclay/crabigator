@@ -224,6 +224,10 @@ import OSLog
         }
     }
 
+    struct ToplineUndo: Equatable {
+        var sessionID: String
+        var text: String
+    }
     enum RosterStatus { case loading, ready, failed }
     @Published var paired = !Credentials.shared.connection().token.isEmpty
     @Published var sessions: [Session] = []
@@ -231,6 +235,7 @@ import OSLog
     @Published var rosterStatus = RosterStatus.loading
     @Published var loading = false
     @Published var error: String?
+    @Published var toplineUndo: ToplineUndo?
     @Published var preferences = Preferences.load() { didSet { preferences.save(); updateOrder() } }
     @Published var layoutVersion = 0
     @Published var selectionID: String?
@@ -238,6 +243,7 @@ import OSLog
     @Published var pageDirection = 1
     let stream = SessionStream(), ordering = RosterOrder(), api = API.shared
     private var polling: Task<Void, Never>?
+    private var undoTask: Task<Void, Never>?
     private var epoch = 0, foreground = false
     private var restoreSelection = true
     /// A session a notification opened, selected once the roster has loaded.
@@ -265,6 +271,9 @@ import OSLog
             }
         }
         stream.start()
+        Notifications.shared.onToplineHandled = { [weak self] in
+            Task { @MainActor [weak self] in await self?.refresh() }
+        }
         Notifications.shared.startStream()
         Task { await Notifications.shared.register(); await Notifications.shared.reconcile() }
     }
@@ -306,6 +315,65 @@ import OSLog
         }
     }
     private func updateOrder() { ordering.update(sessions, prs: prs, prefs: preferences); layoutVersion += 1 }
+    /// Marks or restores a Topline recap ask as handled for the session's current turn.
+    /// Live interactive `?` / `!` prompts cannot be marked handled.
+    func setToplineHandled(_ session: Session, handled: Bool) {
+        if handled && session.attention { return }
+        applyToplineHandledLocally(sessionID: session.id, handled: handled)
+        if handled {
+            showToplineUndo(sessionID: session.id, text: toplineDisplayText(session))
+        } else if toplineUndo?.sessionID == session.id {
+            dismissToplineUndo()
+        }
+        Task {
+            do {
+                _ = try await api.call("/api/sessions/\(session.id)/topline/handled", body: ["handled": handled])
+            } catch {
+                if toplineUndo?.sessionID == session.id { dismissToplineUndo() }
+                self.error = error.localizedDescription
+                await refresh()
+            }
+        }
+    }
+    func applyToplineHandledLocally(sessionID: String, handled: Bool) {
+        func update(_ list: inout [Session]) {
+            for i in list.indices where list[i].id == sessionID {
+                guard !list[i].attention, var tl = list[i].topline else { continue }
+                tl.needsYou = !handled
+                tl.handled = handled
+                tl.kind = handled ? "done" : "ask"
+                list[i].topline = tl
+            }
+        }
+        update(&sessions)
+        for i in prs.indices { update(&prs[i].sessions) }
+        updateOrder()
+    }
+    func undoToplineHandled() {
+        guard let undo = toplineUndo else { return }
+        dismissToplineUndo()
+        if let session = sessions.first(where: { $0.id == undo.sessionID }) {
+            setToplineHandled(session, handled: false)
+        } else {
+            Task {
+                _ = try? await api.call("/api/sessions/\(undo.sessionID)/topline/handled", body: ["handled": false])
+                await refresh()
+            }
+        }
+    }
+    func dismissToplineUndo() {
+        undoTask?.cancel(); undoTask = nil
+        toplineUndo = nil
+    }
+    private func showToplineUndo(sessionID: String, text: String) {
+        undoTask?.cancel()
+        toplineUndo = ToplineUndo(sessionID: sessionID, text: text)
+        undoTask = Task {
+            try? await Task.sleep(for: .seconds(5.5))
+            guard !Task.isCancelled else { return }
+            if toplineUndo?.sessionID == sessionID { toplineUndo = nil }
+        }
+    }
     func select(_ session: Session, order: [Session]) {
         pendingOpen = nil
         restoreSelection = false

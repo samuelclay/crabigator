@@ -19,6 +19,7 @@ struct BoardView: View {
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsed: Set<String> = []
+    @State private var openSwipeID: String?
     var spacing: BoardSpacing { BoardSpacing(density: model.preferences.density) }
     var spacingAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.3) }
     var toplineMode: Bool { model.navigation.topline }
@@ -127,9 +128,22 @@ struct BoardView: View {
                 }
                 #endif
                 .overlay(alignment: .bottom) {
-                    footer.frame(width: controlWidth)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.bottom, 16)
+                    VStack(spacing: 8) {
+                        if toplineMode, let undo = model.toplineUndo {
+                            ToplineUndoToast(undo: undo) {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                                    model.undoToplineHandled()
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        footer
+                    }
+                    .frame(width: controlWidth)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.bottom, 16)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.toplineUndo)
                 }
         }
     }
@@ -429,7 +443,29 @@ struct BoardView: View {
         let session = entry.session
         let selected = !(wide && expanded) && model.selectionID == session.id
         let shape = RoundedRectangle(cornerRadius: 8)
-        return Button { select(session, order) } label: {
+        let isRecapNeeds = entry.canMarkHandled
+        let isLiveNeeds = entry.isInteractiveNeedsYou
+        let accentBarColor: Color? = isLiveNeeds
+            ? (session.state == "permission" ? Crab.yellow : Crab.deepOrange)
+            : (isRecapNeeds ? Crab.recap : nil)
+        let cardFill = isRecapNeeds
+            ? Crab.recap.opacity(0.08)
+            : (isLiveNeeds ? Crab.orange.opacity(0.08) : Crab.panel.opacity(0.65))
+        let cardBorder = selected
+            ? Crab.orange
+            : isRecapNeeds
+                ? Crab.recap.opacity(0.36)
+                : isLiveNeeds
+                    ? Crab.orange.opacity(0.42)
+                    : Color.white.opacity(0.07)
+        let card = Button {
+            if openSwipeID == session.id {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openSwipeID = nil }
+                return
+            }
+            if openSwipeID != nil { openSwipeID = nil }
+            select(session, order)
+        } label: {
             ToplineRow(
                 entry: entry,
                 preferences: model.preferences,
@@ -450,16 +486,22 @@ struct BoardView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 ZStack {
-                    shape.fill(entry.needsYou ? Crab.orange.opacity(0.06) : Crab.panel.opacity(0.65)).opacity(selected ? 0 : 1)
+                    shape.fill(Crab.ink)
+                    shape.fill(cardFill).opacity(selected ? 0 : 1)
                     shape.fill(Crab.orange.opacity(0.14)).opacity(selected ? 1 : 0)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if let accentBarColor {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(accentBarColor)
+                        .frame(width: 3)
+                        .padding(.vertical, 3)
                 }
             }
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(
-                    selected ? Crab.orange : (entry.needsYou ? Crab.orange.opacity(0.32) : Color.white.opacity(0.07)),
-                    lineWidth: selected ? 2 : 0.75
-                )
+                shape.strokeBorder(cardBorder, lineWidth: selected ? 2 : 0.75)
             }
             .opacity(session.active ? 1 : 0.58)
             .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
@@ -467,6 +509,39 @@ struct BoardView: View {
             .accessibilityIdentifier("Topline \(session.id)")
             .accessibilityValue(selected ? "Selected" : "")
             .accessibilityAddTraits(selected ? .isSelected : [])
+            .contextMenu {
+                if entry.canMarkHandled {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            openSwipeID = nil
+                            model.setToplineHandled(session, handled: true)
+                        }
+                    } label: {
+                        Label("Mark as handled", systemImage: "checkmark.circle")
+                    }
+                } else if entry.canRestoreNeedsYou {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            model.setToplineHandled(session, handled: false)
+                        }
+                    } label: {
+                        Label("Move back to Needs you", systemImage: "arrow.uturn.backward")
+                    }
+                }
+                Button { select(session, order) } label: {
+                    Label("Open session", systemImage: "terminal")
+                }
+            }
+        return ToplineSwipeRow(
+            id: session.id,
+            enabled: entry.canMarkHandled,
+            openSwipeID: $openSwipeID,
+            onHandle: {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                    model.setToplineHandled(session, handled: true)
+                }
+            }
+        ) { card }
     }
     func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil, projectOptions: [ProjectFilterOption] = []) -> some View {
         let selected = !(wide && expanded) && model.selectionID == session.id
@@ -754,8 +829,176 @@ struct ToplineRow: View {
                     fontSize: 12,
                     columnWidth: columnWidth
                 )
+                if entry.isInteractiveNeedsYou {
+                    let isPerm = entry.session.state == "permission"
+                    let tone = isPerm ? Crab.yellow : Crab.deepOrange
+                    Text(isPerm ? "Permission" : "Live prompt")
+                        .boardFont(10.5, weight: .semibold)
+                        .foregroundStyle(tone)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(tone.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                        .lineLimit(1)
+                } else if entry.canMarkHandled {
+                    Text("Recap")
+                        .boardFont(10.5, weight: .semibold)
+                        .foregroundStyle(Crab.hex("82AAFF"))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Crab.recap.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                        .lineLimit(1)
+                } else if entry.canRestoreNeedsYou {
+                    Text("✓ Handled")
+                        .boardFont(10.5, weight: .semibold)
+                        .foregroundStyle(Crab.mint)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Crab.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        .lineLimit(1)
+                }
             }
         }
+    }
+}
+
+private struct ToplineSwipeRow<Content: View>: View {
+    let id: String
+    let enabled: Bool
+    @Binding var openSwipeID: String?
+    let onHandle: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    @State private var dragOffset: CGFloat = 0
+    @State private var isHorizontal = false
+    @State private var crossedCommit = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let openWidth: CGFloat = 96
+    private let fullThreshold: CGFloat = 148
+
+    private var baseOffset: CGFloat { openSwipeID == id ? -openWidth : 0 }
+    private var totalOffset: CGFloat {
+        guard enabled else { return 0 }
+        let raw = baseOffset + dragOffset
+        if raw > 0 { return raw * 0.15 }
+        if raw < -220 { return -220 + (raw + 220) * 0.25 }
+        return raw
+    }
+
+    var body: some View {
+        let offset = totalOffset
+        let revealWidth = max(0, -offset)
+        let readyToCommit = revealWidth >= fullThreshold
+        ZStack(alignment: .trailing) {
+            if enabled && revealWidth > 1 {
+                Button {
+                    #if !targetEnvironment(macCatalyst)
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    #endif
+                    openSwipeID = nil
+                    dragOffset = 0
+                    onHandle()
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("Handled")
+                            .font(.system(size: 11.5, weight: .bold))
+                    }
+                    .foregroundStyle(readyToCommit ? Color.white : Crab.hex("B9FFD0"))
+                    .frame(width: readyToCommit ? revealWidth : max(openWidth, revealWidth))
+                    .frame(maxHeight: .infinity)
+                    .background(readyToCommit ? Crab.hex("277844") : Crab.hex("1B4D2E"))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel("Mark as handled")
+            }
+            content()
+                .offset(x: offset)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard enabled else { return }
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if !isHorizontal {
+                                guard abs(dx) > abs(dy) * 1.25 else { return }
+                                isHorizontal = true
+                                if openSwipeID != nil && openSwipeID != id {
+                                    openSwipeID = nil
+                                }
+                            }
+                            dragOffset = dx
+                            let nowCrossed = -(baseOffset + dx) >= fullThreshold
+                            if nowCrossed != crossedCommit {
+                                crossedCommit = nowCrossed
+                                #if !targetEnvironment(macCatalyst)
+                                UIImpactFeedbackGenerator(style: nowCrossed ? .medium : .light).impactOccurred()
+                                #endif
+                            }
+                        }
+                        .onEnded { value in
+                            guard isHorizontal else { return }
+                            let projected = baseOffset + value.predictedEndTranslation.width
+                            let current = baseOffset + value.translation.width
+                            isHorizontal = false
+                            crossedCommit = false
+                            if current <= -fullThreshold || projected <= -(fullThreshold + 40) {
+                                #if !targetEnvironment(macCatalyst)
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                #endif
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                    dragOffset = 0
+                                    openSwipeID = nil
+                                }
+                                onHandle()
+                            } else if current <= -48 {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                                    dragOffset = 0
+                                    openSwipeID = id
+                                }
+                            } else {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                    dragOffset = 0
+                                    if openSwipeID == id { openSwipeID = nil }
+                                }
+                            }
+                        }
+                )
+        }
+        .clipped()
+    }
+}
+
+private struct ToplineUndoToast: View {
+    let undo: SessionModel.ToplineUndo
+    let onUndo: () -> Void
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Crab.mint)
+                .font(.system(size: 14))
+            Text("Marked as handled")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Crab.text)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Undo", action: onUndo)
+                .font(.system(size: 12.5, weight: .bold))
+                .foregroundStyle(Crab.hex("F7D2A8"))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Crab.orange.opacity(0.22), in: RoundedRectangle(cornerRadius: 7))
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(Crab.hex("232B35"), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Crab.mint.opacity(0.32), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+        .frame(maxWidth: 420)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("Topline undo toast")
     }
 }
 

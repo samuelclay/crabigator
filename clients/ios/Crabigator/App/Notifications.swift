@@ -12,6 +12,7 @@ import UserNotifications
     }
 
     static let shared = Notifications()
+    var onToplineHandled: (() -> Void)?
     private let api = API.shared
     private var generation = 0
     private var dirty = Set<String>()
@@ -162,6 +163,10 @@ import UserNotifications
     }
 
     func handleStreamEvent(_ event: JSON) async {
+        if event.text("type") == "topline_handled" {
+            onToplineHandled?()
+            return
+        }
         guard let action = Self.streamAction(for: event) else { return }
         switch action {
         case .reconcileAll:

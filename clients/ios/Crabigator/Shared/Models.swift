@@ -38,6 +38,7 @@ struct SessionTopline: Equatable {
     var text: String
     var kind: String
     var needsYou: Bool
+    var handled: Bool = false
     var updatedAt: Int
     init?(_ j: JSON) {
         let value = j.text("text").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -45,6 +46,7 @@ struct SessionTopline: Equatable {
         text = value
         kind = j.text("kind", "done")
         needsYou = j.bool("needs_you")
+        handled = j.bool("handled")
         updatedAt = j.int("updated_at")
     }
 }
@@ -190,13 +192,19 @@ struct ToplineEntry: Identifiable, Equatable {
     var activityAt: Int
     var text: String
     var id: String { session.id }
+    /// Live CLI question or permission prompt — never dismissible as handled.
+    var isInteractiveNeedsYou: Bool { needsYou && session.attention }
+    /// Topline-inferred ask from recap/variants (no live CLI prompt) — dismissible as handled.
+    var canMarkHandled: Bool { needsYou && !session.attention && session.topline?.needsYou == true }
+    /// Recap ask dismissed for this turn — shown in Active & recent and restorable.
+    var canRestoreNeedsYou: Bool { !needsYou && session.active && !session.attention && session.topline?.handled == true }
 }
 
 func toplineNeedsYou(_ session: Session, prs: [PullRequest] = []) -> Bool {
     guard session.active else { return false }
     if session.attention { return true }
     if session.state == "thinking" { return false }
-    return session.topline?.needsYou == true
+    return session.topline?.needsYou == true && session.topline?.handled != true
 }
 
 func toplineRank(_ session: Session, prs: [PullRequest] = []) -> Int {

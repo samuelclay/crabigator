@@ -1319,6 +1319,63 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(bands.needsYou.first?.text, "Grandfather old plans or migrate?")
         XCTAssertEqual(bands.activeRecent.map(\.id), ["s-work", "s-done"])
     }
+    @MainActor
+    func testToplineHandledAppliesOnlyToRecapAsksAndNeverLivePrompts() {
+        let now = Int(Date().timeIntervalSince1970)
+        let liveQuestion = Session([
+            "session_id": "s-live-q", "state": "question", "active": true, "title": "Auth",
+            "prompts_changed_at": now - 60,
+            "topline": ["text": "Allow pushing to main?", "kind": "ask", "needs_you": true, "updated_at": now],
+        ])
+        let livePerm = Session([
+            "session_id": "s-live-p", "state": "permission", "active": true, "title": "Deploy",
+            "prompts_changed_at": now - 50,
+            "topline": ["text": "Run wrangler deploy?", "kind": "ask", "needs_you": true, "updated_at": now],
+        ])
+        let recapAsk = Session([
+            "session_id": "s-recap", "state": "complete", "active": true, "title": "Variants",
+            "prompts_changed_at": now - 120,
+            "topline": ["text": "Pick one of 6 Needs You variants", "kind": "ask", "needs_you": true, "updated_at": now],
+        ])
+        let alreadyHandled = Session([
+            "session_id": "s-handled", "state": "complete", "active": true, "title": "Old",
+            "prompts_changed_at": now - 180,
+            "topline": ["text": "Merge PR #2444 after CI?", "kind": "done", "needs_you": false, "handled": true, "updated_at": now],
+        ])
+
+        let bands = buildToplineBands(
+            sessions: [alreadyHandled, recapAsk, liveQuestion, livePerm],
+            prsBySession: [:],
+            preferences: Preferences(),
+            query: "",
+            now: now
+        )
+        XCTAssertEqual(bands.needsYou.map(\.id), ["s-live-p", "s-live-q", "s-recap"])
+        XCTAssertTrue(bands.needsYou[0].isInteractiveNeedsYou)
+        XCTAssertFalse(bands.needsYou[0].canMarkHandled)
+        XCTAssertTrue(bands.needsYou[1].isInteractiveNeedsYou)
+        XCTAssertFalse(bands.needsYou[1].canMarkHandled)
+        XCTAssertFalse(bands.needsYou[2].isInteractiveNeedsYou)
+        XCTAssertTrue(bands.needsYou[2].canMarkHandled)
+
+        XCTAssertEqual(bands.activeRecent.map(\.id), ["s-handled"])
+        XCTAssertTrue(bands.activeRecent[0].canRestoreNeedsYou)
+
+        // Optimistic local toggle moves recap ask into Active & recent, while ignoring live prompts.
+        let model = SessionModel()
+        model.sessions = [liveQuestion, recapAsk]
+        model.applyToplineHandledLocally(sessionID: "s-live-q", handled: true)
+        XCTAssertTrue(model.sessions[0].topline?.needsYou == true)
+        XCTAssertFalse(model.sessions[0].topline?.handled == true)
+
+        model.applyToplineHandledLocally(sessionID: "s-recap", handled: true)
+        XCTAssertFalse(model.sessions[1].topline?.needsYou == true)
+        XCTAssertTrue(model.sessions[1].topline?.handled == true)
+
+        model.applyToplineHandledLocally(sessionID: "s-recap", handled: false)
+        XCTAssertTrue(model.sessions[1].topline?.needsYou == true)
+        XCTAssertFalse(model.sessions[1].topline?.handled == true)
+    }
     func testToplinePrDiffCountsAndMergeWarningsOmitClean() {
         let clean = PullRequest([
             "owner": "samuelclay", "repo": "crabigator", "number": 42,
