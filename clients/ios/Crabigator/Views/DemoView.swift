@@ -209,11 +209,12 @@ struct DemoView: View {
     }
 
     private func toplineRows(bands: (needsYou: [ToplineEntry], activeRecent: [ToplineEntry]), width: CGFloat, fullScreen: Bool) -> some View {
-        let flowWidth: CGFloat = fullScreen && workspace.preferences.shows("flow", in: .boardRow)
+        let shown = workspace.preferences.shown(.toplineRow)
+        let flowWidth: CGFloat = fullScreen && shown.contains("flow")
             ? min(130, (width * 0.16).rounded()) : 0
         let contentWidth = width - 24 - (flowWidth > 0 ? flowWidth + 10 : 0)
-        let prColumn = contentWidth >= 700
-        let sideTimes = contentWidth >= 460
+        let prColumn = shown.contains("prs") && contentWidth >= 700
+        let sideTimes = (shown.contains("status") || shown.contains("promptRecency") || shown.contains("completionRecency")) && contentWidth >= 460
         return LazyVStack(spacing: spacing.gap(7)) {
             if !bands.needsYou.isEmpty {
                 bandHeader("Needs you", count: bands.needsYou.count, accent: Crab.orange)

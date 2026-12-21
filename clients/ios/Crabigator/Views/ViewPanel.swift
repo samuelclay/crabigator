@@ -42,7 +42,9 @@ extension SessionModel {
 /// button. Narrow, the chips scroll sideways and View stays at the trailing edge.
 struct BoardFilterBar: View {
     @ObservedObject var model: SessionModel
-    var list: Bool, wide: Bool
+    var list: Bool
+    var topline = false
+    var wide: Bool
     @Binding var open: Bool
     /// Set when the bar shares its row with the floating toolbar: the chips keep to its left.
     var chipsWidth: CGFloat?
@@ -131,7 +133,7 @@ struct BoardFilterBar: View {
                 .mask { HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, content > room + 1 ? .clear : .black], startPoint: .leading, endPoint: .trailing).frame(width: 20) } }
             if chipsWidth != nil { Spacer(minLength: 0) }
             ViewButton(open: open, identifier: "Board view") { open = true }
-                .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { BoardViewPanel(model: model, list: list, wide: wide).panelPresentation() }
+                .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: .top) { BoardViewPanel(model: model, list: list, topline: topline, wide: wide).panelPresentation() }
         }.padding(.horizontal, 12).padding(.bottom, chipsWidth == nil ? 12 : 0)
     }
     /// Uses `Toggle` so both iOS menus and Mac Catalyst `NSMenu` draw native checked states.
@@ -200,17 +202,27 @@ private struct ProjectFilterPopover: View {
 /// shows, and its size. Every choice is drawn, and a sample row follows each change.
 struct BoardViewPanel: View {
     @ObservedObject var model: SessionModel
-    var list: Bool, wide: Bool
+    var list: Bool
+    var topline = false
+    var wide: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sample = SampleRow()
     @State private var sampleWidth: CGFloat = 0
-    private var set: Preferences.Shown { list ? .listRow : .boardRow }
+    private var set: Preferences.Shown { topline ? .toplineRow : (list ? .listRow : .boardRow) }
     private var change: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
-    static let labels = ["recap": "Recap", "sessionTime": "Session time", "thinkingTime": "Thinking time", "promptRecency": "Last prompt", "completionRecency": "Last completion", "prompts": "Prompts", "completions": "Completions", "tools": "Tools", "compactions": "Compactions", "context": "Context", "git": "Git status", "changes": "Changes", "flow": "Flow scene"]
+    static let labels = [
+        "recap": "Recap", "sessionTime": "Session time", "thinkingTime": "Thinking time",
+        "promptRecency": "Last prompt", "completionRecency": "Last completion",
+        "prompts": "Prompts", "completions": "Completions", "tools": "Tools",
+        "compactions": "Compactions", "context": "Context", "git": "Git status",
+        "changes": "Changes", "flow": "Flow scene",
+        "chip": "Identity chip", "title": "Session title", "repo": "Repository",
+        "branch": "Branch", "machine": "Computer", "status": "Status", "prs": "Pull requests",
+    ]
     var body: some View {
         VStack(spacing: 0) {
-        PanelHeader(scope: list ? "List" : "PR board") { dismiss() }
+        PanelHeader(scope: topline ? "Topline" : (list ? "List" : "PR board")) { dismiss() }
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 PanelSection(title: "Which sessions") {
@@ -237,11 +249,13 @@ struct BoardViewPanel: View {
                             Text("Sort projects").font(.system(size: 13)).foregroundStyle(Crab.soft).fixedSize()
                             Segments(name: "Sort projects", options: [("recent", "Most recent first"), ("alpha", "A to Z")], selection: $model.preferences.order, size: 13)
                         }
+                    } else if topline {
+                        PanelNote("Needs you stays pinned at the top; grouping applies to Active & recent.")
                     } else if !list {
                         PanelNote("The PR board always groups by time band.")
                     }
                 }
-                if !list {
+                if !list && !topline {
                     PanelSection(title: "Each block starts with") {
                         HStack(alignment: .top, spacing: 10) {
                             PickerTile(label: "The session", selected: model.preferences.boardGrouping == "sessions") { model.preferences.boardGrouping = "sessions" } art: { Thumbnail(thumb: .leadSession, radius: 6) }
@@ -249,14 +263,14 @@ struct BoardViewPanel: View {
                         }.fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                PanelSection(title: list ? "A List row shows" : "A PR board row shows") {
+                PanelSection(title: topline ? "A Topline row shows" : (list ? "A List row shows" : "A PR board row shows")) {
                     sampleRow
                     FlowLayout(spacing: 8) {
                         ForEach(set.items, id: \.self) { key in
                             ToggleChip(label: Self.labels[key] ?? key, on: model.preferences.shows(key, in: set)) { withAnimation(change) { model.preferences.toggle(key, in: set) } }
                         }
                     }
-                    PanelNote(list ? "The PR board keeps its own set." : "The List keeps its own set.")
+                    PanelNote(topline ? "List and PR board keep their own sets." : (list ? "The PR board keeps its own set." : "The List keeps its own set."))
                 }
                 PanelSection(title: "Size and spacing") {
                     HStack(spacing: 8) {
@@ -290,10 +304,41 @@ struct BoardViewPanel: View {
     }
     /// The real row view, on a sample session, with the size, spacing and items chosen here.
     private var sampleRow: some View {
-        let spacing = BoardSpacing(density: model.preferences.density), card = RoundedRectangle(cornerRadius: 12)
+        let spacing = BoardSpacing(density: model.preferences.density), card = RoundedRectangle(cornerRadius: topline ? 8 : 12)
         let flowWidth: CGFloat = model.preferences.shows("flow", in: set) ? max(44, ((sampleWidth > 0 ? sampleWidth : 340) * 0.15).rounded()) : 0
-        return SessionRow(session: sample.session(on: model.ordering.machines.first), prs: list ? [] : [sample.pullRequest], preferences: model.preferences, list: list, wide: false, flowWidth: flowWidth)
-            .background(list ? Crab.panel : .clear, in: card).clipShape(card).padding(list ? 10 : 6).background(Crab.ink, in: card)
+        let sampleSession = sample.session(on: model.ordering.machines.first)
+        return Group {
+            if topline {
+                let entry = ToplineEntry(
+                    session: sampleSession,
+                    prs: [sample.pullRequest],
+                    needsYou: false,
+                    rank: 4,
+                    activityAt: Int(Date().timeIntervalSince1970) - 1440,
+                    text: toplineDisplayText(sampleSession)
+                )
+                ToplineRow(
+                    entry: entry,
+                    preferences: model.preferences,
+                    showProject: true,
+                    showMachine: true,
+                    prColumn: false,
+                    showMergeColumn: false,
+                    sideTimes: false,
+                    flowWidth: flowWidth,
+                    flowPaused: false,
+                    projectOptions: []
+                )
+                .background(Crab.panel.opacity(0.65), in: card)
+                .clipShape(card)
+                .overlay { card.strokeBorder(Color.white.opacity(0.07), lineWidth: 0.75) }
+                .padding(6)
+                .background(Crab.ink, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                SessionRow(session: sampleSession, prs: list ? [] : [sample.pullRequest], preferences: model.preferences, list: list, wide: false, flowWidth: flowWidth)
+                    .background(list ? Crab.panel : .clear, in: card).clipShape(card).padding(list ? 10 : 6).background(Crab.ink, in: card)
+            }
+        }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sampleWidth = $0 }
             .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
             .accessibilityElement(children: .combine).accessibilityIdentifier("Sample row")
@@ -306,6 +351,7 @@ struct SampleRow {
     func session(on machine: String?) -> Session {
         Session(["session_id": "sample-row", "title": "Live updates for mobile", "repo_owner": "example", "repo_name": "mobile", "device_name": machine ?? "Demo computer", "state": "complete", "active": true, "branch": "mobile-realtime",
                  "session_mark": ["glyph": "◆", "fg_hex": "#AF87FF", "bg_hex": "#2A2440"], "recap": ["headline": "Stories now arrive live, with a pill for the new ones.", "generated_at": (now - 1440) * 1000],
+                 "topline": ["text": "Live updates ready for review on mobile", "kind": "ready", "needs_you": false, "updated_at": now - 1440],
                  "started_at": now - 8040, "prompts_changed_at": now - 1500, "completions_changed_at": now - 1440, "uncommitted": 3, "additions": 212, "deletions": 48,
                  "stats": ["work_seconds": 8040, "thinking_seconds": 2280, "tools": 212, "compressions": 3, "context_used": 186_000, "context_limit": 1_000_000],
                  "flow": ["scene": "train", "seed": 737, "hue": 290.0, "level": 6.0, "waiting": false, "night": false, "tint": "normal", "boost": 0.0]])

@@ -1376,6 +1376,22 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertTrue(model.sessions[1].topline?.needsYou == true)
         XCTAssertFalse(model.sessions[1].topline?.handled == true)
     }
+    func testToplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() throws {
+        var prefs = Preferences()
+        let expected = Set(["chip", "title", "repo", "branch", "machine", "status", "promptRecency", "completionRecency", "prs", "flow"])
+        XCTAssertEqual(prefs.shown(.toplineRow), expected)
+        XCTAssertTrue(prefs.shows("branch", in: .toplineRow))
+
+        prefs.toggle("branch", in: .toplineRow)
+        prefs.toggle("prs", in: .toplineRow)
+        prefs.toggle("flow", in: .toplineRow)
+        let reloaded = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+        XCTAssertFalse(reloaded.shows("branch", in: .toplineRow))
+        XCTAssertFalse(reloaded.shows("prs", in: .toplineRow))
+        XCTAssertFalse(reloaded.shows("flow", in: .toplineRow))
+        XCTAssertTrue(reloaded.shows("title", in: .toplineRow))
+        XCTAssertTrue(reloaded.shows("flow", in: .boardRow), "Topline row toggles stay independent of PR board")
+    }
     func testToplinePrDiffCountsAndMergeWarningsOmitClean() {
         let clean = PullRequest([
             "owner": "samuelclay", "repo": "crabigator", "number": 42,

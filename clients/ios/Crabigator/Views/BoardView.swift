@@ -46,7 +46,7 @@ struct BoardView: View {
                 Color.clear.frame(height: tabletop || sharedRow ? 0 : 60).animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
                 #endif
                 if searching && !sharedRow { searchField(width: controlWidth) }
-                BoardFilterBar(model: model, list: !toplineMode && listMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
+                BoardFilterBar(model: model, list: !toplineMode && listMode, topline: toplineMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
                     .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
                 if searching && sharedRow { searchField(width: controlWidth) }
                 if !idMatches.isEmpty {
@@ -320,17 +320,20 @@ struct BoardView: View {
         let byProject = model.preferences.grouping == "project"
         let activeGroups = toplineActiveGroups(bands.activeRecent, byComputer: byComputer, byProject: byProject)
         let order = (bands.needsYou + activeGroups.flatMap { $0.projects.flatMap(\.entries) }).map(\.session)
-        let flowWidth: CGFloat = fullScreen && model.preferences.shows("flow", in: .boardRow)
+        let shown = model.preferences.shown(.toplineRow)
+        let flowWidth: CGFloat = fullScreen && shown.contains("flow")
             ? (width * 0.15).rounded() : 0
         let paused = !toplineMode || model.navigation.conductor || (!wide && model.selectionID != nil)
         let contentWidth = width - 24 - (flowWidth > 0 ? flowWidth + 10 : 0)
-        let anyPrs = bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty }
-        let anyMergeWarning = (bands.needsYou + bands.activeRecent).contains { entry in
+        let showPrs = shown.contains("prs")
+        let anyPrs = showPrs && (bands.needsYou.contains { !$0.prs.isEmpty } || bands.activeRecent.contains { !$0.prs.isEmpty })
+        let anyMergeWarning = anyPrs && (bands.needsYou + bands.activeRecent).contains { entry in
             entry.prs.prefix(2).contains { !toplineMergeWarning($0).isEmpty }
         }
+        let showAnyTimes = shown.contains("status") || shown.contains("promptRecency") || shown.contains("completionRecency")
         let prColumn = anyPrs && contentWidth >= (anyMergeWarning ? 780 : 720)
-        let sideTimes = contentWidth >= 480
-        let layoutKey = "\(fullScreen)-\(prColumn)-\(anyMergeWarning)-\(sideTimes)-\(flowWidth > 0)"
+        let sideTimes = showAnyTimes && contentWidth >= 480
+        let layoutKey = "\(fullScreen)-\(prColumn)-\(anyMergeWarning)-\(sideTimes)-\(flowWidth > 0)-\(showPrs)-\(showAnyTimes)"
         return ScrollView {
             LazyVStack(spacing: spacing.gap(7)) {
                 if !bands.needsYou.isEmpty {
@@ -732,13 +735,25 @@ struct ToplineRow: View {
     @Environment(\.displayScale) private var displayScale
     var body: some View {
         let session = entry.session
-        let rowFlow = (flowWidth > 0 && session.active) ? session.flow : nil
-        let reserveFlow = flowWidth > 0 && (sideTimes || rowFlow != nil)
+        let shown = preferences.shown(.toplineRow)
+        let showChip = shown.contains("chip")
+        let showTitle = shown.contains("title")
+        let showRepo = shown.contains("repo")
+        let showBranch = shown.contains("branch")
+        let showMachineItem = shown.contains("machine")
+        let showStatus = shown.contains("status")
+        let showPromptAge = shown.contains("promptRecency")
+        let showCompletionAge = shown.contains("completionRecency")
+        let showPrs = shown.contains("prs")
+        let showAnyTimes = showStatus || showPromptAge || showCompletionAge
+        let rowFlow = (shown.contains("flow") && flowWidth > 0 && session.active) ? session.flow : nil
+        let reserveFlow = shown.contains("flow") && flowWidth > 0 && (sideTimes || rowFlow != nil)
         let rawRepo = session.repo.isEmpty ? session.projectKey : session.repo
-        let repo = showProject ? BoardProjects.displayLabel(rawRepo, options: projectOptions) : ""
-        let machine = (showMachine && preferences.boardComputer.isEmpty) ? session.machine : ""
+        let repo = (showProject && showRepo) ? BoardProjects.displayLabel(rawRepo, options: projectOptions) : ""
+        let branch = showBranch ? session.branch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let machine = (showMachine && showMachineItem && preferences.boardComputer.isEmpty) ? session.machine : ""
         let rawTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = (rawTitle.caseInsensitiveCompare(entry.text) == .orderedSame
+        let title = !showTitle ? "" : (rawTitle.caseInsensitiveCompare(entry.text) == .orderedSame
             || (!repo.isEmpty && rawTitle.caseInsensitiveCompare(repo) == .orderedSame))
             ? "" : rawTitle
         let scale = max(0.85, textSize / 14)
@@ -756,39 +771,43 @@ struct ToplineRow: View {
             displayScale: displayScale
         )
         let recencyColWidth: CGFloat = (72 * scale).rounded()
-        let timesWidth: CGFloat = 14 + 8 + recencyColWidth * 2 + 8
+        let activeRecencyCols = (showPromptAge ? 1 : 0) + (showCompletionAge ? 1 : 0)
+        let timesWidth: CGFloat = (showStatus ? 22 : 0) + CGFloat(activeRecencyCols) * (recencyColWidth + 4) + (showStatus && (entry.isInteractiveNeedsYou || entry.canMarkHandled || entry.canRestoreNeedsYou) ? 74 : 0)
         let prColWidth: CGFloat = ((showMergeColumn ? 330 : 274) * min(1.25, scale)).rounded()
+        let headlineText: Text = showChip
+            ? (Text(chipImage).baselineOffset(chipBaselineOffset) + Text("\u{00A0}") + Text(entry.text))
+            : Text(entry.text)
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: spacing.gap(4)) {
-                (Text(chipImage).baselineOffset(chipBaselineOffset) + Text("\u{00A0}") + Text(entry.text))
+                headlineText
                     .boardFont(sideTimes ? 17 : 15.5, weight: entry.needsYou ? .semibold : .medium)
                     .foregroundStyle(entry.needsYou ? Crab.hex("F7D2A8") : (session.active ? Crab.text : Crab.muted))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(entry.text)
-                if let meta = metaLine(title: title, repo: repo, machine: machine) {
+                if let meta = metaLine(title: title, repo: repo, branch: branch, machine: machine) {
                     meta
                         .boardFont(12)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !sideTimes {
-                    statusAndRecency(columnWidth: recencyColWidth)
+                if !sideTimes && showAnyTimes {
+                    statusAndRecency(columnWidth: recencyColWidth, showStatus: showStatus, showPrompt: showPromptAge, showCompletion: showCompletionAge)
                 }
-                if !prColumn && !entry.prs.isEmpty {
+                if !prColumn && showPrs && !entry.prs.isEmpty {
                     ToplinePRColumn(prs: entry.prs, aligned: false, showMergeColumn: false)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if prColumn {
+            if prColumn && showPrs {
                 ToplinePRColumn(prs: entry.prs, aligned: true, showMergeColumn: showMergeColumn)
                     .frame(width: prColWidth, alignment: .leading)
             }
-            if sideTimes {
-                statusAndRecency(columnWidth: recencyColWidth)
-                    .frame(width: timesWidth, alignment: .leading)
+            if sideTimes && showAnyTimes {
+                statusAndRecency(columnWidth: recencyColWidth, showStatus: showStatus, showPrompt: showPromptAge, showCompletion: showCompletionAge)
+                    .frame(minWidth: timesWidth, alignment: .leading)
             }
         }
         .padding(.trailing, reserveFlow ? flowWidth + 10 : 0)
@@ -807,51 +826,58 @@ struct ToplineRow: View {
         }
         .contentShape(Rectangle())
     }
-    private func metaLine(title: String, repo: String, machine: String) -> Text? {
+    private func metaLine(title: String, repo: String, branch: String, machine: String) -> Text? {
         var parts: [Text] = []
         if !title.isEmpty { parts.append(Text(title).foregroundColor(Crab.title)) }
         if !repo.isEmpty { parts.append(Text(repo).foregroundColor(Crab.yellow)) }
+        if !branch.isEmpty { parts.append(Text("⎇ " + branch).foregroundColor(Crab.branch)) }
         if !machine.isEmpty { parts.append(Text(machine).foregroundColor(Crab.computer(machine))) }
         guard let first = parts.first else { return nil }
         return parts.dropFirst().reduce(first) { acc, next in
             acc + Text(" · ").foregroundColor(Crab.dim) + next
         }
     }
-    private func statusAndRecency(columnWidth: CGFloat) -> some View {
+    private func statusAndRecency(columnWidth: CGFloat, showStatus: Bool, showPrompt: Bool, showCompletion: Bool) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             HStack(spacing: 8) {
-                SessionStatus(session: entry.session)
-                RecencyColumns(
-                    session: entry.session,
-                    now: Int(timeline.date.timeIntervalSince1970),
-                    showPrompt: true,
-                    showCompletion: true,
-                    fontSize: 12,
-                    columnWidth: columnWidth
-                )
-                if entry.isInteractiveNeedsYou {
-                    let isPerm = entry.session.state == "permission"
-                    let tone = isPerm ? Crab.yellow : Crab.deepOrange
-                    Text(isPerm ? "Permission" : "Live prompt")
-                        .boardFont(10.5, weight: .semibold)
-                        .foregroundStyle(tone)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(tone.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                        .lineLimit(1)
-                } else if entry.canMarkHandled {
-                    Text("Recap")
-                        .boardFont(10.5, weight: .semibold)
-                        .foregroundStyle(Crab.hex("82AAFF"))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Crab.recap.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
-                        .lineLimit(1)
-                } else if entry.canRestoreNeedsYou {
-                    Text("✓ Handled")
-                        .boardFont(10.5, weight: .semibold)
-                        .foregroundStyle(Crab.mint)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Crab.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                        .lineLimit(1)
+                if showStatus {
+                    SessionStatus(session: entry.session)
+                }
+                if showPrompt || showCompletion {
+                    RecencyColumns(
+                        session: entry.session,
+                        now: Int(timeline.date.timeIntervalSince1970),
+                        showPrompt: showPrompt,
+                        showCompletion: showCompletion,
+                        fontSize: 12,
+                        columnWidth: columnWidth
+                    )
+                }
+                if showStatus {
+                    if entry.isInteractiveNeedsYou {
+                        let isPerm = entry.session.state == "permission"
+                        let tone = isPerm ? Crab.yellow : Crab.deepOrange
+                        Text(isPerm ? "Permission" : "Live prompt")
+                            .boardFont(10.5, weight: .semibold)
+                            .foregroundStyle(tone)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(tone.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                            .lineLimit(1)
+                    } else if entry.canMarkHandled {
+                        Text("Recap")
+                            .boardFont(10.5, weight: .semibold)
+                            .foregroundStyle(Crab.hex("82AAFF"))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Crab.recap.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                            .lineLimit(1)
+                    } else if entry.canRestoreNeedsYou {
+                        Text("✓ Handled")
+                            .boardFont(10.5, weight: .semibold)
+                            .foregroundStyle(Crab.mint)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Crab.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                            .lineLimit(1)
+                    }
                 }
             }
         }

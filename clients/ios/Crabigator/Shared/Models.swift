@@ -454,14 +454,21 @@ struct Preferences: Codable, Equatable {
     /// What a List row, a PR board row and the session's stats strip show. A set that was
     /// never saved follows the older Show recaps and Visible stats switches.
     enum Shown: CaseIterable {
-        case listRow, boardRow, sessionStats
+        case listRow, boardRow, toplineRow, sessionStats
         var items: [String] {
-            self == .sessionStats ? ["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions", "context"]
-                : ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes", "flow"]
+            switch self {
+            case .sessionStats:
+                return ["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions", "context"]
+            case .toplineRow:
+                return ["chip", "title", "repo", "branch", "machine", "status", "promptRecency", "completionRecency", "prs", "flow"]
+            case .listRow, .boardRow:
+                return ["recap", "sessionTime", "thinkingTime", "promptRecency", "completionRecency", "tools", "compactions", "context", "git", "changes", "flow"]
+            }
         }
     }
     private var listRow: Set<String>?
     private var boardRow: Set<String>?
+    private var toplineRow: Set<String>?
     /// Row Flow starts on even on upgrades with a saved row set; nil until explicitly toggled.
     private var savedListFlow: Bool?
     private var savedBoardFlow: Bool?
@@ -478,6 +485,8 @@ struct Preferences: Codable, Equatable {
             var items = boardRow ?? Set(["promptRecency", "completionRecency"] + recap)
             if savedBoardFlow ?? true { items.insert("flow") } else { items.remove("flow") }
             return items
+        case .toplineRow:
+            return toplineRow ?? Set(Shown.toplineRow.items)
         case .sessionStats: return sessionStats ?? Set(starting(["sessionTime", "thinkingTime", "prompts", "completions", "tools", "compactions"]))
         }
     }
@@ -518,6 +527,8 @@ struct Preferences: Codable, Equatable {
         case .boardRow:
             items.remove("flow")
             boardRow = items
+        case .toplineRow:
+            toplineRow = items
         case .sessionStats: sessionStats = items
         }
     }
