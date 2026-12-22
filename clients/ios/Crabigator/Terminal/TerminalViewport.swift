@@ -38,6 +38,7 @@ private struct TerminalPrompt: Equatable {
 struct TerminalViewport: UIViewRepresentable {
     var history: String, screen: String, preferences: Preferences
     @Binding var pinned: Bool
+    var topTrailingInset: CGFloat = 0
     var swipe: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> TerminalScrollView {
@@ -68,11 +69,12 @@ struct TerminalViewport: UIViewRepresentable {
         view.previous.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
         view.nextPrompt.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
         view.bottomButton.addTarget(context.coordinator, action: #selector(Coordinator.jumpToBottom), for: .touchUpInside)
+        view.topTrailingInset = topTrailingInset
         view.onScrollAnimationEnd = { [weak coordinator = context.coordinator] in coordinator?.renderLatest() }
         return view
     }
     static func dismantleUIView(_ view: TerminalScrollView, coordinator: Coordinator) { view.cancelScrollAnimation() }
-    func updateUIView(_ view: TerminalScrollView, context: Context) { context.coordinator.parent = self; context.coordinator.openURL = context.environment.openURL; context.coordinator.update() }
+    func updateUIView(_ view: TerminalScrollView, context: Context) { view.topTrailingInset = topTrailingInset; context.coordinator.parent = self; context.coordinator.openURL = context.environment.openURL; context.coordinator.update() }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: TerminalViewport
@@ -414,6 +416,15 @@ final class TerminalScrollView: UIScrollView {
     private var startOffset = CGPoint.zero, endOffset = CGPoint.zero
     private var startTime: CFTimeInterval = 0
     var onScrollAnimationEnd: (() -> Void)?
+    var topTrailingInset: CGFloat = 0 {
+        didSet {
+            guard oldValue != topTrailingInset else { return }
+            let behavior: UIScrollView.ContentInsetAdjustmentBehavior = topTrailingInset > 0 ? .never : .automatic
+            contentInsetAdjustmentBehavior = behavior
+            text.contentInsetAdjustmentBehavior = behavior
+            setNeedsLayout()
+        }
+    }
     var isAnimatingScroll: Bool { displayLink != nil }
     var isUserScrolling: Bool { isDragging || isDecelerating || text.isDragging || text.isDecelerating }
     override init(frame: CGRect) {
@@ -443,8 +454,11 @@ final class TerminalScrollView: UIScrollView {
         bottomButton.frame = CGRect(x: bounds.maxX - 44 - edgeInset, y: bounds.maxY - 50, width: 44, height: 44)
         for button in [previous, nextPrompt] where !button.isHidden {
             let size = button.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: 48))
-            let width = min(size.width, min(260, bounds.width * 0.54)), height = max(44, size.height)
-            let trailing = button === nextPrompt && !bottomButton.isHidden ? bottomButton.frame.minX - 6 : bounds.maxX - edgeInset
+            let availableWidth = max(120, bounds.width - (button === previous ? topTrailingInset : 0))
+            let width = min(size.width, min(260, availableWidth * 0.54)), height = max(44, size.height)
+            let trailing = button === previous
+                ? bounds.maxX - edgeInset - topTrailingInset
+                : (button === nextPrompt && !bottomButton.isHidden ? bottomButton.frame.minX - 6 : bounds.maxX - edgeInset)
             button.frame = CGRect(x: trailing - width,
                                   y: button === previous ? bounds.minY + 6 : bounds.maxY - height - 6,
                                   width: width, height: height)

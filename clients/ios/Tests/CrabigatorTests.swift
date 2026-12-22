@@ -1482,6 +1482,12 @@ final class CrabigatorTests: XCTestCase {
             BoardLayout.rightRailMode(safeSize: CGSize(width: 382, height: 644), safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: true),
             .none
         )
+
+        // SessionDetail expands full-width across the 84pt trailing gutter on closed Duo only
+        XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: false), 84)
+        XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false), 0)
+        XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: true, tabletop: false), 0)
+        XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: true), 0)
     }
     func testToplineSwipeTapSuppressionCancelsTapEvenWhenSwipeIsReversed() {
         var guardState = ToplineSwipeTapSuppression()
