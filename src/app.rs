@@ -2703,18 +2703,16 @@ impl App {
                 }
             }
 
-            // Detect "Esc to cancel" as secondary input-wait signal
+            // Detect "Esc to cancel" / "esc to cancel" as secondary input-wait signal
             // Anchored to last ❯ prompt to avoid false positives from scrollback
             {
                 let stripped = crate::parsers::strip_ansi_for_debug(&screen);
+                let has_esc_cancel =
+                    |s: &str| s.contains("Esc to cancel") || s.contains("esc to cancel");
                 let shows_input_wait = if let Some(prompt_pos) = stripped.rfind('❯') {
-                    stripped[prompt_pos..].contains("Esc to cancel")
+                    has_esc_cancel(&stripped[prompt_pos..])
                 } else {
-                    stripped
-                        .lines()
-                        .rev()
-                        .take(10)
-                        .any(|l| l.contains("Esc to cancel"))
+                    stripped.lines().rev().take(10).any(has_esc_cancel)
                 };
                 // Claude's question dialog ends in "Esc to cancel" too. Read
                 // before the hook's state arrives, it must not pass for a

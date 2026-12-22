@@ -99,6 +99,8 @@ use crate::platforms::{Question, QuestionOption};
 
 /// Placeholder shown on the free-text row before the user types anything.
 const TYPE_SOMETHING: &str = "Type something";
+/// Claude Code v2.1.353+ free-text row placeholder.
+const TYPE_SOMETHING_ELSE: &str = "Type something else";
 /// Grok's free-text row placeholder.
 const TYPE_YOUR_ANSWER: &str = "Type your answer here";
 /// Codex's last rows before anything is typed: the async view's "Other"
@@ -124,6 +126,7 @@ impl ScreenRow {
         let label = self.label.trim_end_matches('.').trim();
         label == "Write-in"
             || label == TYPE_SOMETHING
+            || label == TYPE_SOMETHING_ELSE
             || label == "Type your own answer"
             || label.eq_ignore_ascii_case(TYPE_YOUR_ANSWER)
             || CODEX_PLACEHOLDERS.contains(&label)
@@ -164,20 +167,72 @@ fn row_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\s*(❯)?\s*(\d+)\.\s+(?:\[([ ✔✓x])\]\s*)?(.*)$").unwrap())
 }
 
-/// The tab strip at the top of the dialog: `←  ☐ Crust  ☐ Toppings  ✔ Submit  →`.
-fn is_tab_header(line: &str) -> bool {
+/// Legacy Claude tab strip at the top of the dialog:
+/// `←  ☐ Crust  ☐ Toppings  ✔ Submit  →`.
+fn is_legacy_tab_header(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.starts_with('←') && trimmed.contains("✔ Submit")
 }
 
-/// The one-question dialog's header: a single `☐ Crust` chip right under
-/// the divider. A todo list also draws `☐` lines, so the divider matters.
+/// Split a tab strip tail on runs of 2 or more spaces so multi-word headers
+/// like `Old IP` and answered markers like `Backup ✔` stay intact.
+fn split_double_spaces(s: &str) -> Vec<String> {
+    let mut tabs = Vec::new();
+    let mut cur = String::new();
+    let mut spaces = 0usize;
+    for ch in s.trim().chars() {
+        if ch == ' ' {
+            spaces += 1;
+        } else {
+            if spaces >= 2 && !cur.is_empty() {
+                tabs.push(std::mem::take(&mut cur));
+            } else if spaces == 1 && !cur.is_empty() {
+                cur.push(' ');
+            }
+            spaces = 0;
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tabs.push(cur);
+    }
+    tabs
+}
+
+/// New Claude Code (v2.1.353+) multi-question tab strip right under a divider:
+/// `  Ask  Backup ✔   Old IP   Submit`.
+fn is_ask_tab_header(lines: &[&str], idx: usize) -> bool {
+    let trimmed = lines[idx].trim();
+    let Some(rest) = trimmed.strip_prefix("Ask ") else {
+        return false;
+    };
+    if rest.trim_start().starts_with('·') {
+        return false;
+    }
+    if idx > 0 && !is_divider(lines[idx - 1]) {
+        return false;
+    }
+    let tabs = split_double_spaces(rest);
+    tabs.len() >= 2 && tabs.last().map(String::as_str) == Some("Submit")
+}
+
+fn is_new_single_question_chip(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("Ask ·")
+        .is_some_and(|label| label.starts_with(' ') && !label.trim().is_empty())
+}
+
+/// The one-question dialog's header: either the legacy `☐ Crust` chip or the
+/// new `Ask · Crust` chip right under the divider.
 fn is_single_question_header(lines: &[&str], idx: usize) -> bool {
     let trimmed = lines[idx].trim();
-    let is_chip = trimmed
+    let is_legacy_chip = trimmed
         .strip_prefix(['☐', '☒'])
-        .is_some_and(|label| label.starts_with(' ') && !label.trim().is_empty());
-    is_chip && !trimmed.contains('←') && idx > 0 && is_divider(lines[idx - 1])
+        .is_some_and(|label| label.starts_with(' ') && !label.trim().is_empty())
+        && !trimmed.contains('←');
+    (is_legacy_chip || is_new_single_question_chip(trimmed))
+        && idx > 0
+        && is_divider(lines[idx - 1])
 }
 
 fn is_divider(line: &str) -> bool {
@@ -391,9 +446,22 @@ fn parse_antigravity(screen: &str) -> Option<QuestionScreen> {
     })
 }
 
+/// Claude Code v2.1.353+'s lowercase key-hint footer:
+/// `↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel`
+/// (also `space to toggle` on multi-select, `enter to confirm` on Next/Submit/text).
+fn is_new_claude_footer(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("↑/↓ to navigate")
+        && (trimmed.contains("enter to select")
+            || trimmed.contains("space to toggle")
+            || trimmed.contains("enter to confirm")
+            || trimmed.contains("←/→ to switch")
+            || trimmed.contains("esc to cancel"))
+}
+
 /// The dialog's key hints, its last line.
 fn is_footer(line: &str) -> bool {
-    line.trim().starts_with("Enter to select")
+    line.trim().starts_with("Enter to select") || is_new_claude_footer(line)
 }
 
 impl QuestionScreen {
@@ -742,19 +810,44 @@ fn parse_codex_async(lines: &[&str]) -> Option<QuestionScreen> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum ClaudeHeader {
+    LegacyTabs,
+    AskTabs,
+    SingleQuestion,
+}
+
+/// Whether a body's numbered rows are the Submit/Cancel pair of a review page.
+fn is_submit_review_body(body: &[&str]) -> bool {
+    let mut rows = Vec::new();
+    for line in body {
+        if is_divider(line) || is_footer(line) {
+            break;
+        }
+        if let Some(caps) = row_regex().captures(line) {
+            if let (Ok(number), Some(label)) = (caps[2].parse::<u32>(), caps.get(4)) {
+                rows.push((number, label.as_str().trim()));
+            }
+        }
+    }
+    matches!(rows.as_slice(), [(1, "Submit answers"), (2, "Cancel")])
+}
+
 fn parse_claude(screen_content: &str) -> Option<QuestionScreen> {
     let stripped = strip_ansi_codes(screen_content);
     let lines: Vec<&str> = stripped.lines().collect();
 
     // The dialog is the last header on screen; earlier ones are scrollback.
     let header = (0..lines.len()).rev().find_map(|i| {
-        if is_tab_header(lines[i]) {
-            Some((i, false))
+        if is_legacy_tab_header(lines[i]) {
+            Some((i, ClaudeHeader::LegacyTabs))
+        } else if is_ask_tab_header(&lines, i) {
+            Some((i, ClaudeHeader::AskTabs))
         } else {
-            is_single_question_header(&lines, i).then_some((i, true))
+            is_single_question_header(&lines, i).then_some((i, ClaudeHeader::SingleQuestion))
         }
     });
-    let Some((header_idx, single_question)) = header else {
+    let Some((header_idx, kind)) = header else {
         return parse_without_header(&lines);
     };
     let body: Vec<&str> = lines[header_idx + 1..]
@@ -763,26 +856,45 @@ fn parse_claude(screen_content: &str) -> Option<QuestionScreen> {
         .copied()
         .collect();
 
-    if single_question {
-        // Without the tab strip, only the key hints below set the dialog
-        // apart from other `☐` lines.
-        if !body.iter().any(|line| is_footer(line)) {
-            return None;
+    match kind {
+        ClaudeHeader::SingleQuestion => {
+            // Without the tab strip, only the key hints below set the dialog
+            // apart from other `☐` or `Ask ·` lines.
+            if !body.iter().any(|line| is_footer(line)) {
+                return None;
+            }
+            parse_page(&body, Some(0))
         }
-        return parse_page(&body, Some(0));
+        ClaudeHeader::LegacyTabs => {
+            if body.iter().any(|line| line.trim() == "Review your answers") {
+                return Some(QuestionScreen::Review {
+                    answers: parse_review_answers(&body),
+                });
+            }
+            let page_index = screen_content
+                .lines()
+                .nth(header_idx)
+                .and_then(highlighted_tab);
+            parse_page(&body, page_index)
+        }
+        ClaudeHeader::AskTabs => {
+            if !body.iter().any(|line| is_footer(line)) {
+                return None;
+            }
+            if body.iter().any(|line| line.trim() == "Review your answers")
+                || is_submit_review_body(&body)
+            {
+                return Some(QuestionScreen::Review {
+                    answers: parse_review_answers(&body),
+                });
+            }
+            let page_index = screen_content
+                .lines()
+                .nth(header_idx)
+                .and_then(highlighted_tab_ask);
+            parse_page(&body, page_index)
+        }
     }
-
-    if body.iter().any(|line| line.trim() == "Review your answers") {
-        return Some(QuestionScreen::Review {
-            answers: parse_review_answers(&body),
-        });
-    }
-
-    let page_index = screen_content
-        .lines()
-        .nth(header_idx)
-        .and_then(highlighted_tab);
-    parse_page(&body, page_index)
 }
 
 /// A dialog taller than the screen pushes its header off the top, and
@@ -838,8 +950,94 @@ fn parse_without_header(lines: &[&str]) -> Option<QuestionScreen> {
                 answers: parse_review_answers(&lines[..*ask]),
             })
         }
+        [.., footer] if is_new_claude_footer(lines[*footer]) && cut_off_above(*footer) => {
+            let body = &lines[..*footer];
+            if is_submit_review_body(body) {
+                return Some(QuestionScreen::Review {
+                    answers: parse_review_answers(body),
+                });
+            }
+            match shown.first() {
+                Some(&chip) if is_new_single_question_chip(lines[chip]) => {
+                    parse_page(&lines[chip + 1..*footer], Some(0))
+                }
+                _ => parse_page(body, None),
+            }
+        }
         _ => None,
     }
+}
+
+/// Which tab Claude Code v2.1.353+'s `Ask  <Tab1>   <Tab2>   Submit` strip
+/// highlights via reverse video (`ESC[7m`) or background color.
+/// Expands cursor-forward (`ESC[nC`) as unstyled gap spaces because `vt100`
+/// emits `ESC[2C` for blank gap cells even before resetting reverse video.
+fn highlighted_tab_ask(raw_line: &str) -> Option<usize> {
+    static CSI: OnceLock<Regex> = OnceLock::new();
+    let csi = CSI.get_or_init(|| Regex::new(r"\x1b\[([0-9;:?]*)([A-Za-z])").unwrap());
+    let (mut background, mut reverse) = (false, false);
+    let mut cells: Vec<(char, bool)> = Vec::new();
+    let mut start = 0;
+    for caps in csi.captures_iter(raw_line) {
+        let sequence = caps.get(0)?;
+        let lit = background || reverse;
+        cells.extend(raw_line[start..sequence.start()].chars().map(|c| (c, lit)));
+        start = sequence.end();
+        match &caps[2] {
+            "m" => apply_sgr(&caps[1], &mut background, &mut reverse),
+            "C" => {
+                let n: usize = caps[1].parse().unwrap_or(1);
+                cells.extend(std::iter::repeat_n((' ', false), n));
+            }
+            _ => {}
+        }
+    }
+    let lit = background || reverse;
+    cells.extend(raw_line[start..].chars().map(|c| (c, lit)));
+
+    let first_non_space = cells.iter().position(|(c, _)| !c.is_whitespace())?;
+    let rest = &cells[first_non_space..];
+    if rest.len() < 4
+        || rest[0].0 != 'A'
+        || rest[1].0 != 's'
+        || rest[2].0 != 'k'
+        || !rest[3].0.is_whitespace()
+    {
+        return None;
+    }
+    let mut rest = &rest[3..];
+    while let Some((c, _)) = rest.first() {
+        if c.is_whitespace() {
+            rest = &rest[1..];
+        } else {
+            break;
+        }
+    }
+
+    let mut tabs: Vec<bool> = Vec::new();
+    let mut cur_has_text = false;
+    let mut cur_lit = false;
+    let mut spaces = 0usize;
+    for &(ch, cell_lit) in rest {
+        if ch.is_whitespace() {
+            spaces += 1;
+        } else {
+            if spaces >= 2 && cur_has_text {
+                tabs.push(cur_lit);
+                cur_lit = false;
+            }
+            spaces = 0;
+            cur_has_text = true;
+            cur_lit |= cell_lit;
+        }
+    }
+    if cur_has_text {
+        tabs.push(cur_lit);
+    }
+
+    let mut lit_iter = tabs.iter().enumerate().filter(|(_, lit)| **lit);
+    let (index, _) = lit_iter.next()?;
+    lit_iter.next().is_none().then_some(index)
 }
 
 /// Which tab the strip highlights. Claude draws the current tab on a
@@ -911,39 +1109,75 @@ fn question_line(trimmed: &str) -> &str {
     trimmed.strip_prefix('│').map_or(trimmed, str::trim_start)
 }
 
-/// Read the review page: `● question` lines, each followed by `→ answer`.
+/// Read the review page: either legacy `● question` / `→ answer` lines,
+/// or Claude Code v2.1.353+'s `<Header>:  <Answer>` summary lines.
 fn parse_review_answers(body: &[&str]) -> Vec<ReviewAnswer> {
     let mut answers: Vec<ReviewAnswer> = Vec::new();
-    // A wrapped line continues whichever half of the entry came last.
-    let mut wrapping_answer = false;
+    let has_bullets = body
+        .iter()
+        .any(|line| question_line(line.trim()).starts_with('●'));
+    if has_bullets {
+        // A wrapped line continues whichever half of the entry came last.
+        let mut wrapping_answer = false;
+
+        for line in body {
+            let trimmed = question_line(line.trim());
+            if trimmed.is_empty() || trimmed == "Review your answers" {
+                continue;
+            }
+            if trimmed.starts_with("Ready to submit") || row_regex().is_match(line) {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix('●') {
+                answers.push(ReviewAnswer {
+                    question: rest.trim().to_string(),
+                    answer: String::new(),
+                });
+                wrapping_answer = false;
+            } else if let Some(rest) = trimmed.strip_prefix('→') {
+                if let Some(entry) = answers.last_mut() {
+                    entry.answer = rest.trim().to_string();
+                    wrapping_answer = true;
+                }
+            } else if let Some(entry) = answers.last_mut() {
+                let wrapped = if wrapping_answer {
+                    &mut entry.answer
+                } else {
+                    &mut entry.question
+                };
+                wrapped.push(' ');
+                wrapped.push_str(trimmed);
+            }
+        }
+        return answers;
+    }
 
     for line in body {
-        let trimmed = question_line(line.trim());
-        if trimmed.is_empty() || trimmed == "Review your answers" {
-            continue;
-        }
-        if trimmed.starts_with("Ready to submit") || row_regex().is_match(line) {
+        if is_divider(line) || is_footer(line) || row_regex().is_match(line) {
             break;
         }
-        if let Some(rest) = trimmed.strip_prefix('●') {
+        let trimmed = question_line(line.trim());
+        if trimmed.is_empty()
+            || trimmed == "Review your answers"
+            || trimmed.starts_with("Ready to submit")
+        {
+            continue;
+        }
+        if let Some((header, rest)) = trimmed.split_once(":  ") {
             answers.push(ReviewAnswer {
-                question: rest.trim().to_string(),
+                question: header.trim().to_string(),
+                answer: rest.trim().to_string(),
+            });
+        } else if let Some(header) = trimmed.strip_suffix(':') {
+            answers.push(ReviewAnswer {
+                question: header.trim().to_string(),
                 answer: String::new(),
             });
-            wrapping_answer = false;
-        } else if let Some(rest) = trimmed.strip_prefix('→') {
-            if let Some(entry) = answers.last_mut() {
-                entry.answer = rest.trim().to_string();
-                wrapping_answer = true;
-            }
         } else if let Some(entry) = answers.last_mut() {
-            let wrapped = if wrapping_answer {
-                &mut entry.answer
-            } else {
-                &mut entry.question
-            };
-            wrapped.push(' ');
-            wrapped.push_str(trimmed);
+            if !entry.answer.is_empty() {
+                entry.answer.push(' ');
+            }
+            entry.answer.push_str(trimmed);
         }
     }
     answers
@@ -2836,5 +3070,169 @@ Review your answers
 ";
         assert_eq!(codex_question_view(after_skip), None);
         assert_eq!(QuestionScreen::parse(after_skip), None);
+    }
+
+    #[test]
+    fn parses_claude_v2_1_354_multi_question_pages_and_submit_review() {
+        // Real vt100 capture of Q1 (note ESC[2C inside reverse-video gap before Toppings).
+        let q1 = concat!(
+            "──────────────────────────────────────────────────────────────────────────────\x1b[0m\n",
+            "  \x1b[1mAsk \x1b[7m Crust \x1b[2C\x1b[mToppings   Submit\x1b[0m\n",
+            "\x1b[0m\n",
+            "  Which crust?\x1b[0m\n",
+            "  \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mThin\x1b[0m\n",
+            "       \x1b[38;5;248mCrispy\x1b[0m\n",
+            "    \x1b[38;5;248m2. \x1b[mThick\x1b[0m\n",
+            "       \x1b[38;5;248mDoughy\x1b[0m\n",
+            "    \x1b[38;5;248m3. Type something else\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\x1b[0m\n",
+        );
+        let QuestionScreen::Page {
+            question,
+            rows,
+            submit_row,
+            page_index,
+        } = QuestionScreen::parse(q1).expect("Q1 parsed")
+        else {
+            panic!("expected Q1 page");
+        };
+        assert_eq!(question, "Which crust?");
+        assert_eq!(page_index, Some(0));
+        assert_eq!(submit_row, None);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].cursor && rows[0].label == "Thin");
+        assert!(rows[2].is_placeholder());
+
+        // Real capture of Q2 (multi-select, multi-word header + checkmark, custom text + Next).
+        let q2 = concat!(
+            "──────────────────────────────────────────────────────────────────────────────\x1b[0m\n",
+            "  \x1b[1mAsk \x1b[m Backup ✔  \x1b[1;7m Old IP ✔ \x1b[m  Submit\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[2m│ \x1b[mThe other servers' firewalls still allow all traffic from the old IP.\x1b[0m\n",
+            "  \x1b[2m│ \x1b[mHow should I handle that?\x1b[0m\n",
+            "    \x1b[38;5;248m1. \x1b[38;5;114m[✔]\x1b[m PR to remove it (Recommended)\x1b[0m\n",
+            "    \x1b[38;5;248m2. \x1b[m[ ] Keep the IP reserved\x1b[0m\n",
+            "    \x1b[38;5;248m3. \x1b[38;5;114m[✔] \x1b[mextra notes\x1b[0m\n",
+            "  \x1b[38;5;153m❯    \x1b[1mNext\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[38;5;248m↑/↓ to navigate · enter to confirm · esc to cancel\x1b[0m\n",
+        );
+        let QuestionScreen::Page {
+            question,
+            rows,
+            submit_row,
+            page_index,
+        } = QuestionScreen::parse(q2).expect("Q2 parsed")
+        else {
+            panic!("expected Q2 page");
+        };
+        assert_eq!(
+            question,
+            "The other servers' firewalls still allow all traffic from the old IP. How should I handle that?"
+        );
+        assert_eq!(page_index, Some(1));
+        assert_eq!(submit_row, Some(true));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].checked, Some(true));
+        assert_eq!(rows[1].checked, Some(false));
+        assert_eq!(rows[2].checked, Some(true));
+        assert_eq!(rows[2].label, "extra notes");
+        assert!(!rows[2].is_placeholder());
+
+        // Real capture of Review/Submit page (including unanswered question).
+        let review = concat!(
+            "──────────────────────────────────────────────────────────────────────────────\x1b[0m\n",
+            "  \x1b[1mAsk \x1b[m Backup ✔   Old IP  \x1b[1;7m Submit \x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[1mBackup:  \x1b[mRun one now (Recommended)\x1b[0m\n",
+            "  \x1b[1mOld IP:  \x1b[38;5;248;22mNot answered\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mSubmit answers\x1b[0m\n",
+            "    \x1b[38;5;248m2. \x1b[mCancel\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[38;5;248m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\x1b[0m\n",
+        );
+        let QuestionScreen::Review { answers } =
+            QuestionScreen::parse(review).expect("Review parsed")
+        else {
+            panic!("expected review page");
+        };
+        assert_eq!(
+            answers,
+            vec![
+                ReviewAnswer {
+                    question: "Backup".to_string(),
+                    answer: "Run one now (Recommended)".to_string(),
+                },
+                ReviewAnswer {
+                    question: "Old IP".to_string(),
+                    answer: "Not answered".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_claude_v2_1_354_single_question_and_cutoff_dialogs() {
+        let single = concat!(
+            "──────────────────────────────────────────────────────────────────────────────\x1b[0m\n",
+            "  \x1b[1mAsk \x1b[38;5;248;22m· \x1b[mCrust\x1b[0m\n",
+            "\x1b[0m\n",
+            "  Which crust?\x1b[0m\n",
+            "  \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mThin\x1b[0m\n",
+            "    \x1b[38;5;248m2. \x1b[mThick\x1b[0m\n",
+            "    \x1b[38;5;248m3. Type something else\x1b[0m\n",
+            "\x1b[0m\n",
+            "  \x1b[38;5;248m↑/↓ to navigate · enter to select · esc to cancel\x1b[0m\n",
+        );
+        let QuestionScreen::Page {
+            question,
+            rows,
+            page_index,
+            ..
+        } = QuestionScreen::parse(single).expect("single question parsed")
+        else {
+            panic!("expected single question page");
+        };
+        assert_eq!(question, "Which crust?");
+        assert_eq!(page_index, Some(0));
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].is_placeholder());
+
+        // Single-question dialog whose top divider scrolled off the screen.
+        let cutoff_single = single.split_once('\n').unwrap().1;
+        let QuestionScreen::Page {
+            question,
+            page_index,
+            ..
+        } = QuestionScreen::parse(cutoff_single).expect("cut-off single parsed")
+        else {
+            panic!("expected cut-off single page");
+        };
+        assert_eq!(question, "Which crust?");
+        assert_eq!(page_index, Some(0));
+
+        // Tall multi-question page whose header scrolled off completely.
+        let cutoff_multi = "\
+    2. [ ] Pepperoni
+    3. [ ] Type something else
+  ❯    Next
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel
+";
+        let QuestionScreen::Page {
+            rows,
+            submit_row,
+            page_index,
+            ..
+        } = QuestionScreen::parse(cutoff_multi).expect("cut-off multi parsed")
+        else {
+            panic!("expected cut-off multi page");
+        };
+        assert_eq!(page_index, None);
+        assert_eq!(submit_row, Some(true));
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].is_placeholder());
     }
 }

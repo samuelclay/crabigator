@@ -1668,4 +1668,59 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
         assert_eq!(q["options"][1]["value"], "2");
         assert_eq!(q["options"][2]["value"], "3");
     }
+
+    #[test]
+    fn tracks_claude_v2_1_354_two_question_interview_from_q1_to_q2_to_submit() {
+        let qs = questions();
+        let q1 = concat!(
+            "──────────────────────────────────────────────────────────────\n",
+            "  \x1b[1mAsk \x1b[7m Crust \x1b[2C\x1b[mToppings   Submit\x1b[0m\n\n",
+            "  Which crust?\n",
+            "  ❯ 1. Thin\n",
+            "    2. Thick\n",
+            "    3. Type something else\n\n",
+            "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n",
+        );
+        let q2 = concat!(
+            "──────────────────────────────────────────────────────────────\n",
+            "  \x1b[1mAsk \x1b[m Crust ✔  \x1b[1;7m Toppings \x1b[m  Submit\x1b[0m\n\n",
+            "  Which toppings?\n",
+            "  ❯ 1. [ ] Cheese\n",
+            "    2. [ ] Pepperoni\n",
+            "    3. [ ] Olives\n",
+            "    4. [ ] Type something else\n",
+            "       Next\n\n",
+            "  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel\n",
+        );
+        let submit = concat!(
+            "──────────────────────────────────────────────────────────────\n",
+            "  \x1b[1mAsk \x1b[m Crust ✔   Toppings ✔  \x1b[1;7m Submit \x1b[0m\n\n",
+            "  Crust:     Thin\n",
+            "  Toppings:  Cheese\n\n",
+            "  ❯ 1. Submit answers\n",
+            "    2. Cancel\n\n",
+            "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n",
+        );
+
+        let p1 = QuestionPageState::from_screen(&qs, QuestionScreen::parse(q1).as_ref());
+        assert_eq!(p1.current_question, Some(0));
+        assert_eq!(p1.cursor_row, Some(1));
+        assert_eq!(p1.custom_text, None);
+        assert!(p1.review.is_none());
+
+        let p2 = QuestionPageState::from_screen(&qs, QuestionScreen::parse(q2).as_ref());
+        assert_eq!(p2.current_question, Some(1));
+        assert_eq!(p2.cursor_row, Some(1));
+        assert_eq!(p2.custom_text, None);
+        assert!(p2.review.is_none());
+
+        let pr = QuestionPageState::from_screen(&qs, QuestionScreen::parse(submit).as_ref());
+        assert_eq!(pr.current_question, None);
+        let review = pr.review.expect("review answers");
+        assert_eq!(review.len(), 2);
+        assert_eq!(review[0].question, "Crust");
+        assert_eq!(review[0].answer, "Thin");
+        assert_eq!(review[1].question, "Toppings");
+        assert_eq!(review[1].answer, "Cheese");
+    }
 }
