@@ -142,6 +142,319 @@ struct BoardFilterBar: View {
     }
 }
 
+/// Floating vertical glass pills docked at the trailing edge for wide, short compact screens
+/// (closed iPhone Duo ~466×678pt and landscape iPhones). Holds direct 1-tap controls for
+/// Add, Search, Time, Project, Computer, View, Account (top pill) and the 4 board modes
+/// (bottom thumb-zone pill), reclaiming all top and bottom chrome for session rows.
+struct BoardRightRail: View {
+    @ObservedObject var model: SessionModel
+    var list: Bool
+    var topline: Bool
+    @Binding var viewOpen: Bool
+    @Binding var searching: Bool
+    @State private var addChoice: AddButton.Choice?
+    @State private var accountOpen = false
+
+    static let width: CGFloat = 56
+    private let pillWidth: CGFloat = 46
+
+    private var selectedMode: Int {
+        if model.navigation.conductor { return 3 }
+        if model.navigation.topline { return 2 }
+        return model.navigation.listMode ? 0 : 1
+    }
+
+    var body: some View {
+        let hours = model.preferences.boardAgeHours
+        let computer = model.preferences.boardComputer
+        let projects = model.filterProjects(list: list)
+        let projectActive = !model.preferences.boardProjects.isEmpty
+        let age = Preferences.ageLabel(hours)
+        let projectName = BoardProjects.chipLabel(selected: model.preferences.boardProjects, options: projects)
+        let computerName = computer.isEmpty ? "All computers" : computer
+        let needsCount = buildToplineBands(
+            sessions: model.sessions,
+            prsBySession: model.ordering.prsBySession,
+            preferences: model.preferences,
+            query: "",
+            now: Int(Date().timeIntervalSince1970)
+        ).needsYou.count
+
+        let topPill = VStack(spacing: 2) {
+            Menu {
+                Button("New session") { addChoice = .session }
+                Button("Watch a pull request") { addChoice = .watch }
+            } label: {
+                railIcon("plus", active: addChoice != nil)
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .accessibilityLabel("New session or watch a pull request")
+            .accessibilityIdentifier("Add")
+            .popover(item: $addChoice, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) { choice in
+                NavigationStack {
+                    BoardActionForm(model: model, watch: choice == .watch)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { addChoice = nil } } }
+                }.nativePopover()
+            }
+
+            Button {
+                withAnimation { searching.toggle() }
+            } label: {
+                railIcon("magnifyingglass", active: searching)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search")
+            .accessibilityIdentifier("Search")
+
+            railDivider
+
+            Menu {
+                ForEach(Preferences.ageChoices, id: \.self) { choice in
+                    menuChoice(Preferences.ageMenuLabel(choice), selected: hours == choice) {
+                        model.preferences.boardAgeHours = choice
+                    }
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    Circle()
+                        .fill(Crab.color(Preferences.agePalette(hours)))
+                        .frame(width: 7, height: 7)
+                    Text(age)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Crab.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .frame(width: 38, height: 38)
+                .contentShape(Circle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .accessibilityLabel(age)
+            .accessibilityIdentifier("Time filter")
+
+            Menu {
+                let byProject = model.preferences.grouping == "project"
+                menuChoice("Group by project", selected: byProject) {
+                    model.preferences.grouping = model.preferences.grouping == "project" ? "all" : "project"
+                }.menuActionDismissBehavior(.enabled)
+                Divider()
+                menuChoice("All projects", selected: !projectActive) {
+                    model.preferences.clearProjects()
+                }.menuActionDismissBehavior(.enabled)
+                if !projects.isEmpty {
+                    Divider()
+                    ForEach(projects) { project in
+                        let on = model.preferences.isProjectSelected(project.key)
+                        menuChoice(project.label, selected: on) {
+                            model.preferences.toggleProject(project.key)
+                        }.menuActionDismissBehavior(.disabled)
+                    }
+                }
+            } label: {
+                railFilterIcon(
+                    "folder",
+                    label: projectActive ? shortTag(projectName) : "Proj",
+                    tint: projectActive ? Crab.yellow : Crab.muted,
+                    dot: projectActive ? Crab.yellow : nil
+                )
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .accessibilityLabel(projectName)
+            .accessibilityIdentifier("Project filter")
+
+            Menu {
+                let byComputer = model.preferences.groupByComputer
+                menuChoice("Group by computer", selected: byComputer) {
+                    model.preferences.groupByComputer.toggle()
+                }
+                Divider()
+                menuChoice("All computers", selected: computer.isEmpty) {
+                    model.preferences.boardComputer = ""
+                }
+                if !model.filterComputers.isEmpty {
+                    Divider()
+                    ForEach(model.filterComputers, id: \.self) { name in
+                        menuChoice(name, selected: computer == name) {
+                            model.preferences.boardComputer = name
+                        }
+                    }
+                }
+            } label: {
+                railFilterIcon(
+                    "desktopcomputer",
+                    label: computer.isEmpty ? "Mac" : shortTag(computer),
+                    tint: computer.isEmpty ? Crab.muted : Crab.computer(computer),
+                    dot: computer.isEmpty ? nil : Crab.computer(computer)
+                )
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .accessibilityLabel(computerName)
+            .accessibilityIdentifier("Computer filter")
+
+            Button { viewOpen = true } label: {
+                railFilterIcon(
+                    "slider.horizontal.3",
+                    label: "View",
+                    tint: viewOpen ? Crab.orange : Crab.muted,
+                    dot: nil
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("View")
+            .accessibilityIdentifier("Board view")
+            .popover(isPresented: $viewOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+                BoardViewPanel(model: model, list: list, topline: topline, wide: false).panelPresentation()
+            }
+
+            railDivider
+
+            Button { accountOpen = true } label: {
+                railIcon("person", active: accountOpen)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Account")
+            .accessibilityIdentifier("Account")
+            .popover(isPresented: $accountOpen, attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+                AccountScreen(model: model).panelPresentation(tall: true)
+            }
+        }
+        .padding(.vertical, 5)
+        .frame(width: pillWidth)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 23, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.13))
+        }
+        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+
+        VStack(spacing: 8) {
+            // Top floating glass pill hugs its content on closed Duo portrait and
+            // falls back to scrolling only on very short landscape phone screens.
+            ViewThatFits(in: .vertical) {
+                topPill
+                ScrollView(.vertical, showsIndicators: false) {
+                    topPill
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            // Bottom thumb-zone floating glass pill: board mode switcher.
+            VStack(spacing: 2) {
+                modeButton("List", icon: "list.bullet", mode: 0)
+                modeButton("PRs", icon: "rectangle.split.3x1", mode: 1)
+                modeButton("Topline", icon: "sparkles", mode: 2, badge: needsCount)
+                modeButton("Conductor", icon: "point.3.connected.trianglepath.dotted", mode: 3)
+            }
+            .padding(.vertical, 5)
+            .frame(width: pillWidth)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.13)) }
+            .shadow(color: .black.opacity(0.34), radius: 10, y: 4)
+            .layoutPriority(1)
+        }
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .padding(.trailing, 6)
+        .padding(.leading, 4)
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
+        #if DEBUG
+        .task { if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"] == "account" { try? await Task.sleep(for: .seconds(1)); accountOpen = true } }
+        #endif
+    }
+
+    private var railDivider: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.10))
+            .frame(width: 22, height: 1)
+            .padding(.vertical, 2)
+    }
+
+    private func railIcon(_ systemName: String, active: Bool) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(active ? Crab.orange : Crab.muted)
+            .frame(width: 38, height: 34)
+            .background(active ? Crab.orange.opacity(0.18) : .clear, in: Circle())
+            .contentShape(Circle())
+    }
+
+    private func railFilterIcon(_ systemName: String, label: String, tint: Color, dot: Color?) -> some View {
+        VStack(spacing: 2) {
+            Image(systemName: systemName)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(tint)
+            Text(label)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(dot == nil ? Crab.muted : tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(width: 38, height: 38)
+        .background(dot == nil ? .clear : tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            if let dot {
+                Circle()
+                    .fill(dot)
+                    .frame(width: 6, height: 6)
+                    .padding(4)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func modeButton(_ label: String, icon: String, mode: Int, badge: Int = 0) -> some View {
+        let active = selectedMode == mode
+        return Button {
+            let enteringTopline = mode == 2 && selectedMode != 2
+            withAnimation(.easeInOut(duration: 0.36)) {
+                if mode == 3 {
+                    model.navigation.conductor = true
+                } else {
+                    model.navigation.conductor = false
+                    model.navigation.topline = mode == 2
+                    if mode == 0 || mode == 1 { model.navigation.listMode = mode == 0 }
+                }
+            }
+            if enteringTopline { Task { await model.refresh() } }
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Crab.orange : Crab.muted)
+                .frame(width: 38, height: 38)
+                .background(active ? Crab.orange.opacity(0.20) : .clear, in: Circle())
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 && mode == 2 {
+                        Text("\(badge)")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .monospacedDigit()
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 15, minHeight: 15)
+                            .background(Crab.deepOrange, in: Capsule())
+                            .foregroundStyle(Crab.ink)
+                            .offset(x: 2, y: -1)
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(label)
+        .accessibilityValue(active ? "Selected" : "")
+    }
+
+    private func shortTag(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count <= 6 { return trimmed }
+        return String(trimmed.prefix(5)) + "…"
+    }
+
+    private func menuChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { selected }, set: { _ in action() }))
+    }
+}
+
 #if targetEnvironment(macCatalyst)
 private struct ProjectFilterPopover: View {
     @ObservedObject var model: SessionModel

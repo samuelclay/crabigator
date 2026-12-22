@@ -1435,6 +1435,22 @@ final class CrabigatorTests: XCTestCase {
         model.applyToplineDoneLocally(sessionID: "s-comp", done: false)
         XCTAssertEqual(model.sessions[0].topline?.done, false)
     }
+    func testBoardLayoutRightRailActivatesOnClosedDuoAndLandscapePhonesOnly() {
+        // Closed iPhone Duo portrait (466×678 full, ~466×590 usable) and landscape
+        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 590), wide: false, tabletop: false))
+        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 678), wide: false, tabletop: false))
+        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 590, height: 445), wide: false, tabletop: false))
+        // Regular iPhone landscape
+        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 667, height: 355), wide: false, tabletop: false))
+        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 780, height: 381), wide: false, tabletop: false))
+        // Standard portrait iPhones stay on top bars + bottom mode pill
+        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 375, height: 647), wide: false, tabletop: false))
+        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 402, height: 780), wide: false, tabletop: false))
+        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 440, height: 860), wide: false, tabletop: false))
+        // Open Duo / iPad (wide) and tabletop fold stay on their dedicated layouts
+        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 951, height: 669), wide: true, tabletop: false))
+        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 590), wide: false, tabletop: true))
+    }
     func testToplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() throws {
         var prefs = Preferences()
         let expected = Set(["chip", "title", "repo", "branch", "machine", "status", "promptRecency", "completionRecency", "prs", "flow"])

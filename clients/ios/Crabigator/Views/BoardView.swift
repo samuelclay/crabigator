@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+enum BoardLayout {
+    /// Uses the floating right-hand control rail on compact screens that are
+    /// wide and short (closed iPhone Duo ~466×678pt and landscape iPhones),
+    /// keeping standard portrait phones, open Duo/iPads, tabletop folds, and
+    /// Mac Catalyst on their existing layouts.
+    static func usesRightRail(size: CGSize, wide: Bool, tabletop: Bool) -> Bool {
+        guard !wide, !tabletop, size.width >= 430, size.height > 0 else { return false }
+        return size.width > size.height || (size.width / size.height) >= 0.65
+    }
+}
+
 struct BoardView: View {
     @ObservedObject var model: SessionModel
     @Binding var listMode: Bool
@@ -16,6 +27,7 @@ struct BoardView: View {
     @State private var listWidth: CGFloat = 0
     @State private var boardWidth: CGFloat = 0
     @State private var toplineWidth: CGFloat = 0
+    @State private var unclippedSize: CGSize = .zero
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsed: Set<String> = []
@@ -33,81 +45,116 @@ struct BoardView: View {
         GeometryReader { geometry in
             let controlWidth = controlRegionWidth(in: geometry)
             let tabletop = hasHorizontalFold(in: geometry)
-            let idQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let idMatches = idQuery.count == 8 ? model.sessions.filter { $0.shortID.caseInsensitiveCompare(idQuery) == .orderedSame } : []
-            // Full width, the filters sit either side of the floating toolbar, on its row.
+            let layoutSize = unclippedSize.width > 0 ? unclippedSize : geometry.size
             #if targetEnvironment(macCatalyst)
+            let rightRail = false
             let sharedRow = false
             #else
+            let rightRail = BoardLayout.usesRightRail(size: layoutSize, wide: wide, tabletop: tabletop)
             let sharedRow = floatingToolbar && !tabletop && controlWidth == geometry.size.width
             #endif
-            VStack(spacing: 0) {
-                #if !targetEnvironment(macCatalyst)
-                Color.clear.frame(height: tabletop || sharedRow ? 0 : 60).animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
-                #endif
-                if searching && !sharedRow { searchField(width: controlWidth) }
-                BoardFilterBar(model: model, list: !toplineMode && listMode, topline: toplineMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
-                    .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
-                if searching && sharedRow { searchField(width: controlWidth) }
-                if !idMatches.isEmpty {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(idMatches) { session in
-                                sessionButton(session, list: true, full: false, order: idMatches, showRepo: true)
-                            }
-                        }.padding(12).padding(.bottom, tabletop ? 148 : 88)
+            let idQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let idMatches = idQuery.count == 8 ? model.sessions.filter { $0.shortID.caseInsensitiveCompare(idQuery) == .orderedSame } : []
+            let paneWidth = rightRail ? max(0, geometry.size.width - BoardRightRail.width) : controlWidth
+            let bottomInset: CGFloat = rightRail ? 20 : (tabletop ? 148 : 88)
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    #if !targetEnvironment(macCatalyst)
+                    if !rightRail {
+                        Color.clear.frame(height: tabletop || sharedRow ? 0 : 60).animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
                     }
-                    .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize))
-                    .environment(\.boardSpacing, spacing)
-                } else if model.sessions.isEmpty && model.prs.isEmpty {
-                    Spacer()
-                    switch model.rosterStatus {
-                    case .loading: ProgressView().tint(Crab.orange).accessibilityLabel("Loading sessions")
-                    case .failed: Button("Retry") { Task { await model.refresh() } }.buttonStyle(.bordered)
-                    case .ready:
+                    #endif
+                    if searching && (!sharedRow || rightRail) {
+                        searchField(width: paneWidth)
+                            .padding(.top, rightRail ? 6 : 0)
+                    }
+                    if !rightRail {
+                        BoardFilterBar(model: model, list: !toplineMode && listMode, topline: toplineMode, wide: wide, open: $viewPanel, chipsWidth: sharedRow ? max(80, (controlWidth - toolbarWidth) / 2 - 20) : nil)
+                            .padding(.top, tabletop ? 8 : 0).frame(height: sharedRow ? 60 : nil).frame(width: controlWidth).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    if searching && sharedRow && !rightRail { searchField(width: controlWidth) }
+                    if !idMatches.isEmpty {
                         ScrollView {
-                            EmptySessionsView(model: model)
-                                .padding(20)
-                                .padding(.bottom, tabletop ? 148 : 88)
-                                .frame(maxWidth: .infinity)
+                            LazyVStack(spacing: 8) {
+                                ForEach(idMatches) { session in
+                                    sessionButton(session, list: true, full: false, order: idMatches, showRepo: true)
+                                }
+                            }.padding(12).padding(.bottom, bottomInset)
                         }
+                        .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize))
+                        .environment(\.boardSpacing, spacing)
+                    } else if model.sessions.isEmpty && model.prs.isEmpty {
+                        Spacer()
+                        switch model.rosterStatus {
+                        case .loading: ProgressView().tint(Crab.orange).accessibilityLabel("Loading sessions")
+                        case .failed: Button("Retry") { Task { await model.refresh() } }.buttonStyle(.bordered)
+                        case .ready:
+                            ScrollView {
+                                EmptySessionsView(model: model)
+                                    .padding(20)
+                                    .padding(.bottom, bottomInset)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        Spacer()
+                    } else {
+                        GeometryReader { geometry in
+                            let showList = !toplineMode && listMode
+                            let showBoard = !toplineMode && !listMode
+                            let showTopline = toplineMode
+                            let width = geometry.size.width
+                            ZStack {
+                                if showList || visitedList {
+                                    boardContent(list: true, width: showList ? width : (listWidth > 0 ? listWidth : width), bottomInset: bottomInset)
+                                        .opacity(showList ? 1 : 0)
+                                        .allowsHitTesting(showList)
+                                        .accessibilityHidden(!showList)
+                                }
+                                if showBoard || visitedBoard {
+                                    boardContent(list: false, width: showBoard ? width : (boardWidth > 0 ? boardWidth : width), bottomInset: bottomInset)
+                                        .opacity(showBoard ? 1 : 0)
+                                        .allowsHitTesting(showBoard)
+                                        .accessibilityHidden(!showBoard)
+                                }
+                                if showTopline || visitedTopline {
+                                    toplineContent(width: showTopline ? width : (toplineWidth > 0 ? toplineWidth : width), bottomInset: bottomInset)
+                                        .opacity(showTopline ? 1 : 0)
+                                        .allowsHitTesting(showTopline)
+                                        .accessibilityHidden(!showTopline)
+                                }
+                            }
+                            .onAppear { recordTabWidth(width, list: showList, board: showBoard, topline: showTopline) }
+                            .onChange(of: showList) { _, active in if active { recordTabWidth(width, list: true, board: false, topline: false) } }
+                            .onChange(of: showBoard) { _, active in if active { recordTabWidth(width, list: false, board: true, topline: false) } }
+                            .onChange(of: showTopline) { _, active in if active { recordTabWidth(width, list: false, board: false, topline: true) } }
+                            .onChange(of: width) { _, next in recordTabWidth(next, list: showList, board: showBoard, topline: showTopline) }
+                        }
+                        .padding(.top, rightRail && !searching ? 4 : 0)
+                        .environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
                     }
-                    Spacer()
-                } else {
-                    GeometryReader { geometry in
-                        let showList = !toplineMode && listMode
-                        let showBoard = !toplineMode && !listMode
-                        let showTopline = toplineMode
-                        let width = geometry.size.width
-                        let bottomInset: CGFloat = tabletop ? 148 : 88
-                        ZStack {
-                            if showList || visitedList {
-                                boardContent(list: true, width: showList ? width : (listWidth > 0 ? listWidth : width), bottomInset: bottomInset)
-                                    .opacity(showList ? 1 : 0)
-                                    .allowsHitTesting(showList)
-                                    .accessibilityHidden(!showList)
-                            }
-                            if showBoard || visitedBoard {
-                                boardContent(list: false, width: showBoard ? width : (boardWidth > 0 ? boardWidth : width), bottomInset: bottomInset)
-                                    .opacity(showBoard ? 1 : 0)
-                                    .allowsHitTesting(showBoard)
-                                    .accessibilityHidden(!showBoard)
-                            }
-                            if showTopline || visitedTopline {
-                                toplineContent(width: showTopline ? width : (toplineWidth > 0 ? toplineWidth : width), bottomInset: bottomInset)
-                                    .opacity(showTopline ? 1 : 0)
-                                    .allowsHitTesting(showTopline)
-                                    .accessibilityHidden(!showTopline)
-                            }
-                        }
-                        .onAppear { recordTabWidth(width, list: showList, board: showBoard, topline: showTopline) }
-                        .onChange(of: showList) { _, active in if active { recordTabWidth(width, list: true, board: false, topline: false) } }
-                        .onChange(of: showBoard) { _, active in if active { recordTabWidth(width, list: false, board: true, topline: false) } }
-                        .onChange(of: showTopline) { _, active in if active { recordTabWidth(width, list: false, board: false, topline: true) } }
-                        .onChange(of: width) { _, next in recordTabWidth(next, list: showList, board: showBoard, topline: showTopline) }
-                    }.environment(\.boardTextSize, CGFloat(model.preferences.boardTextSize)).environment(\.boardSpacing, spacing)
                 }
-            }.background(Crab.ink)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if rightRail {
+                    BoardRightRail(
+                        model: model,
+                        list: !toplineMode && listMode,
+                        topline: toplineMode,
+                        viewOpen: $viewPanel,
+                        searching: $searching
+                    )
+                }
+            }
+            .background(Crab.ink)
+            .background {
+                // Measure the full container without keyboard inset so opening search
+                // on a tall portrait phone does not flip into the short-screen right rail.
+                GeometryReader { full in
+                    Color.clear
+                        .onAppear { unclippedSize = full.size }
+                        .onChange(of: full.size) { _, next in unclippedSize = next }
+                }
+                .ignoresSafeArea(.keyboard)
+            }
                 .onChange(of: searching) { _, showing in
                     if !showing { query = ""; searchFocused = false }
                 }
@@ -116,18 +163,20 @@ struct BoardView: View {
                 #endif
                 #if !targetEnvironment(macCatalyst)
                 .overlay(alignment: tabletop ? .bottom : .top) {
-                    header(mark: controlWidth >= 264 || !canExpand).frame(maxWidth: floatingToolbar ? toolbarWidth : .infinity)
-                        .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded {})
-                        .background { if floatingToolbar { Capsule().fill(.ultraThinMaterial).overlay(Capsule().strokeBorder(Color.white.opacity(0.12))).shadow(color: .black.opacity(0.25), radius: 8, y: 3) } }
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
-                        .frame(width: controlWidth)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .frame(height: 60)
-                        .background { if tabletop && !floatingToolbar { Crab.ink } }
-                        .padding(.bottom, tabletop ? 76 : 0)
+                    if !rightRail {
+                        header(mark: controlWidth >= 264 || !canExpand).frame(maxWidth: floatingToolbar ? toolbarWidth : .infinity)
+                            .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded {})
+                            .background { if floatingToolbar { Capsule().fill(.ultraThinMaterial).overlay(Capsule().strokeBorder(Color.white.opacity(0.12))).shadow(color: .black.opacity(0.25), radius: 8, y: 3) } }
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
+                            .frame(width: controlWidth)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .frame(height: 60)
+                            .background { if tabletop && !floatingToolbar { Crab.ink } }
+                            .padding(.bottom, tabletop ? 76 : 0)
+                    }
                 }
                 #endif
-                .overlay(alignment: .bottom) {
+                .overlay(alignment: rightRail ? .bottomLeading : .bottom) {
                     VStack(spacing: 8) {
                         if toplineMode, let undo = model.toplineUndo {
                             ToplineUndoToast(undo: undo) {
@@ -138,10 +187,12 @@ struct BoardView: View {
                             .padding(.horizontal, 14)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
-                        footer
+                        if !rightRail {
+                            footer
+                        }
                     }
-                    .frame(width: controlWidth)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(width: rightRail ? paneWidth : controlWidth)
+                    .frame(maxWidth: .infinity, alignment: rightRail ? .leading : .trailing)
                     .padding(.bottom, 16)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.toplineUndo)
                 }
