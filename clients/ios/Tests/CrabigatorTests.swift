@@ -1483,11 +1483,17 @@ final class CrabigatorTests: XCTestCase {
             .none
         )
 
-        // SessionDetail expands full-width across the 84pt trailing gutter on closed Duo only
+        // SessionDetail expands full-width across the 84pt trailing gutter and hides the status bar on closed Duo only
         XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: false), 84)
+        XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 0, hasSystemVerticalTrailingRail: true, wide: false, tabletop: false), 84)
         XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false), 0)
         XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: true, tabletop: false), 0)
         XCTAssertEqual(SessionDetailLayout.fullWidthTrailingGutter(safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: true), 0)
+        XCTAssertTrue(SessionDetailLayout.hidesStatusBar(hasSystemVerticalTrailingRail: true, wide: false, showingSession: true, conductor: false))
+        XCTAssertFalse(SessionDetailLayout.hidesStatusBar(hasSystemVerticalTrailingRail: true, wide: false, showingSession: false, conductor: false))
+        XCTAssertFalse(SessionDetailLayout.hidesStatusBar(hasSystemVerticalTrailingRail: true, wide: false, showingSession: true, conductor: true))
+        XCTAssertFalse(SessionDetailLayout.hidesStatusBar(hasSystemVerticalTrailingRail: true, wide: true, showingSession: true, conductor: false))
+        XCTAssertFalse(SessionDetailLayout.hidesStatusBar(hasSystemVerticalTrailingRail: false, wide: false, showingSession: true, conductor: false))
     }
     func testToplineSwipeTapSuppressionCancelsTapEvenWhenSwipeIsReversed() {
         var guardState = ToplineSwipeTapSuppression()

@@ -1,17 +1,30 @@
 import SwiftUI
 
 enum SessionDetailLayout {
+    /// Trailing clearance around the closed iPhone Duo's top-right front camera
+    /// even when the status bar is hidden.
+    static let closedDuoCameraGutter: CGFloat = 84
+
     /// On the closed iPhone Duo outer screen, expand the session view across the
     /// 84pt trailing system gutter so the terminal, drawers, prompts, and composer
-    /// get the full 466pt width while top-right controls still clear the camera/status area.
+    /// get the full 466pt width while top-right header controls still clear the camera.
     static func fullWidthTrailingGutter(
         safeTrailing: CGFloat,
         hasSystemVerticalTrailingRail: Bool,
         wide: Bool,
         tabletop: Bool
     ) -> CGFloat {
-        guard !wide, !tabletop, hasSystemVerticalTrailingRail, safeTrailing >= 60 else { return 0 }
-        return safeTrailing
+        guard !wide, !tabletop, hasSystemVerticalTrailingRail else { return 0 }
+        return max(safeTrailing, closedDuoCameraGutter)
+    }
+
+    static func hidesStatusBar(
+        hasSystemVerticalTrailingRail: Bool,
+        wide: Bool,
+        showingSession: Bool,
+        conductor: Bool
+    ) -> Bool {
+        !wide && hasSystemVerticalTrailingRail && showingSession && !conductor
     }
 }
 
@@ -125,7 +138,15 @@ struct SessionDetail: View {
                                             }
                                         } : nil
                                         #endif
-                                        TerminalViewport(history: stream.history, screen: stream.screen, preferences: model.preferences, pinned: $pinned, topTrailingInset: trailingGutter, swipe: swipeHandler).id(session.id)
+                                        TerminalViewport(
+                                            history: stream.history,
+                                            screen: stream.screen,
+                                            preferences: model.preferences,
+                                            pinned: $pinned,
+                                            ignoreTrailingSafeArea: trailingGutter > 0,
+                                            topTrailingInset: 0,
+                                            swipe: swipeHandler
+                                        ).id(session.id)
                                     }
                                 }.frame(height: terminalHeight(area.size.height)).frame(maxWidth: .infinity).background(Color(uiColor: TerminalText.rgb(0x0B0F14)))
                                 if model.preferences.terminalHeight > 0 { Spacer(minLength: 0) }
@@ -156,6 +177,7 @@ struct SessionDetail: View {
             .ignoresSafeArea(.container, edges: expandTrailing ? .trailing : [])
         }
         .background(Crab.ink)
+        .statusBarHidden(expandTrailing)
     }
     private func hasHorizontalFold(in geometry: GeometryProxy) -> Bool {
         if #available(iOS 27.1, *) {

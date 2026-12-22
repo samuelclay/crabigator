@@ -38,6 +38,7 @@ private struct TerminalPrompt: Equatable {
 struct TerminalViewport: UIViewRepresentable {
     var history: String, screen: String, preferences: Preferences
     @Binding var pinned: Bool
+    var ignoreTrailingSafeArea = false
     var topTrailingInset: CGFloat = 0
     var swipe: ((CGFloat, CGFloat, Bool) -> Void)? = nil
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -69,12 +70,13 @@ struct TerminalViewport: UIViewRepresentable {
         view.previous.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
         view.nextPrompt.addTarget(context.coordinator, action: #selector(Coordinator.jump(_:)), for: .touchUpInside)
         view.bottomButton.addTarget(context.coordinator, action: #selector(Coordinator.jumpToBottom), for: .touchUpInside)
+        view.ignoreTrailingSafeArea = ignoreTrailingSafeArea
         view.topTrailingInset = topTrailingInset
         view.onScrollAnimationEnd = { [weak coordinator = context.coordinator] in coordinator?.renderLatest() }
         return view
     }
     static func dismantleUIView(_ view: TerminalScrollView, coordinator: Coordinator) { view.cancelScrollAnimation() }
-    func updateUIView(_ view: TerminalScrollView, context: Context) { view.topTrailingInset = topTrailingInset; context.coordinator.parent = self; context.coordinator.openURL = context.environment.openURL; context.coordinator.update() }
+    func updateUIView(_ view: TerminalScrollView, context: Context) { view.ignoreTrailingSafeArea = ignoreTrailingSafeArea; view.topTrailingInset = topTrailingInset; context.coordinator.parent = self; context.coordinator.openURL = context.environment.openURL; context.coordinator.update() }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: TerminalViewport
@@ -416,12 +418,18 @@ final class TerminalScrollView: UIScrollView {
     private var startOffset = CGPoint.zero, endOffset = CGPoint.zero
     private var startTime: CFTimeInterval = 0
     var onScrollAnimationEnd: (() -> Void)?
+    var ignoreTrailingSafeArea = false {
+        didSet {
+            guard oldValue != ignoreTrailingSafeArea else { return }
+            let behavior: UIScrollView.ContentInsetAdjustmentBehavior = ignoreTrailingSafeArea ? .never : .automatic
+            contentInsetAdjustmentBehavior = behavior
+            text.contentInsetAdjustmentBehavior = behavior
+            setNeedsLayout()
+        }
+    }
     var topTrailingInset: CGFloat = 0 {
         didSet {
             guard oldValue != topTrailingInset else { return }
-            let behavior: UIScrollView.ContentInsetAdjustmentBehavior = topTrailingInset > 0 ? .never : .automatic
-            contentInsetAdjustmentBehavior = behavior
-            text.contentInsetAdjustmentBehavior = behavior
             setNeedsLayout()
         }
     }

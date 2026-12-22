@@ -142,6 +142,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 }
 struct RootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.self) private var environmentValues
     @StateObject private var conductor: ConductorModel
     @ObservedObject var model: SessionModel
     @State private var outgoing: SessionStream?
@@ -153,8 +154,25 @@ struct RootView: View {
         self.model = model
         _conductor = StateObject(wrappedValue: conductor ?? ConductorModel())
     }
+    private var hideSessionStatusBar: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        var hasVerticalTrailingRail = false
+        if #available(iOS 27.1, *) {
+            hasVerticalTrailingRail = environmentValues.toolbarVerticalEdge == .trailing
+        }
+        return SessionDetailLayout.hidesStatusBar(
+            hasSystemVerticalTrailingRail: hasVerticalTrailingRail,
+            wide: horizontalSizeClass == .regular,
+            showingSession: model.paired && model.selectionID != nil && !model.navigation.expanded,
+            conductor: model.navigation.conductor
+        )
+        #endif
+    }
     var body: some View {
         mainContent
+            .statusBarHidden(hideSessionStatusBar)
             #if targetEnvironment(macCatalyst)
             .background {
                 MacWindowToolbar {
