@@ -143,20 +143,30 @@ struct BoardFilterBar: View {
 }
 
 /// Floating vertical glass pills docked at the trailing edge for wide, short compact screens
-/// (closed iPhone Duo ~466×678pt and landscape iPhones). Holds direct 1-tap controls for
-/// Add, Search, Time, Project, Computer, View, Account (top pill) and the 4 board modes
-/// (bottom thumb-zone pill), reclaiming all top and bottom chrome for session rows.
+/// (closed iPhone Duo ~466×678pt and landscape iPhones). On closed iPhone Duo portrait, sits
+/// directly inside iOS 27's 84pt trailing vertical-toolbar gutter underneath the top-right
+/// clock/status ring so session rows keep their full 382pt width and full height.
 struct BoardRightRail: View {
     @ObservedObject var model: SessionModel
     var list: Bool
     var topline: Bool
+    var mode: BoardRightRailMode
     @Binding var viewOpen: Bool
     @Binding var searching: Bool
     @State private var addChoice: AddButton.Choice?
     @State private var accountOpen = false
 
-    static let width: CGFloat = 56
-    private let pillWidth: CGFloat = 46
+    static let inlineWidth: CGFloat = 56
+    private var pillWidth: CGFloat { mode.usesSystemGutter ? 49 : 46 }
+    private var leadingPadding: CGFloat { mode.usesSystemGutter ? 11 : 4 }
+    private var trailingPadding: CGFloat {
+        switch mode {
+        case .systemTrailing(let gutterWidth, _):
+            return max(10, gutterWidth - pillWidth - leadingPadding)
+        case .inlineTrailing, .none:
+            return 6
+        }
+    }
 
     private var selectedMode: Int {
         if model.navigation.conductor { return 3 }
@@ -320,9 +330,9 @@ struct BoardRightRail: View {
         }
         .padding(.vertical, 5)
         .frame(width: pillWidth)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 23, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: pillWidth / 2, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 23, style: .continuous)
+            RoundedRectangle(cornerRadius: pillWidth / 2, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.13))
         }
         .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
@@ -353,11 +363,11 @@ struct BoardRightRail: View {
             .shadow(color: .black.opacity(0.34), radius: 10, y: 4)
             .layoutPriority(1)
         }
-        .padding(.top, 4)
+        .padding(.top, mode.usesSystemGutter ? mode.topClearance : 4)
         .padding(.bottom, 8)
-        .padding(.trailing, 6)
-        .padding(.leading, 4)
-        .frame(width: Self.width)
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
+        .frame(width: mode.railWidth)
         .frame(maxHeight: .infinity)
         #if DEBUG
         .task { if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_OPEN"] == "account" { try? await Task.sleep(for: .seconds(1)); accountOpen = true } }
@@ -375,7 +385,7 @@ struct BoardRightRail: View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .medium))
             .foregroundStyle(active ? Crab.orange : Crab.muted)
-            .frame(width: 38, height: 34)
+            .frame(width: 38, height: 32)
             .background(active ? Crab.orange.opacity(0.18) : .clear, in: Circle())
             .contentShape(Circle())
     }
@@ -391,7 +401,7 @@ struct BoardRightRail: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .frame(width: 38, height: 38)
+        .frame(width: 38, height: 36)
         .background(dot == nil ? .clear : tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(alignment: .topTrailing) {
             if let dot {
@@ -422,7 +432,7 @@ struct BoardRightRail: View {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? Crab.orange : Crab.muted)
-                .frame(width: 38, height: 38)
+                .frame(width: 38, height: 36)
                 .background(active ? Crab.orange.opacity(0.20) : .clear, in: Circle())
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 && mode == 2 {

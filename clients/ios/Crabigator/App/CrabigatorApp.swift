@@ -180,6 +180,7 @@ struct RootView: View {
                     let columns = columns(in: geometry)
                     if horizontalSizeClass != .regular {
                         PhoneNavigation(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, searching: $searching)
+                            .ignoresSafeArea(.container, edges: [.leading, .trailing])
                     } else {
                         ZStack(alignment: model.preferences.sidebarRight ? .trailing : .leading) {
                             HStack(spacing: 0) {

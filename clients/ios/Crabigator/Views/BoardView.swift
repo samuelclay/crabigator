@@ -1,14 +1,96 @@
 import SwiftUI
 import UIKit
 
+enum BoardRightRailMode: Equatable {
+    case none
+    /// Uses iOS 27's dedicated vertical toolbar gutter on the closed iPhone Duo
+    /// outer screen (`toolbarVerticalEdge == .trailing`, ~84pt trailing safe area
+    /// with the system clock/status ring at the top). The rail sits inside that
+    /// gutter below the status ring so sessions keep their full safe-area width.
+    case systemTrailing(gutterWidth: CGFloat, topClearance: CGFloat)
+    /// Docks a compact 56pt floating rail inside the safe area on landscape phones
+    /// that do not have a dedicated system vertical toolbar gutter.
+    case inlineTrailing
+
+    var isActive: Bool {
+        if case .none = self { return false }
+        return true
+    }
+
+    var usesSystemGutter: Bool {
+        if case .systemTrailing = self { return true }
+        return false
+    }
+
+    var railWidth: CGFloat {
+        switch self {
+        case .none: return 0
+        case .systemTrailing(let gutterWidth, _): return gutterWidth
+        case .inlineTrailing: return BoardRightRail.inlineWidth
+        }
+    }
+
+    var topClearance: CGFloat {
+        switch self {
+        case .systemTrailing(_, let clearance): return clearance
+        case .none, .inlineTrailing: return 0
+        }
+    }
+}
+
 enum BoardLayout {
-    /// Uses the floating right-hand control rail on compact screens that are
-    /// wide and short (closed iPhone Duo ~466×678pt and landscape iPhones),
-    /// keeping standard portrait phones, open Duo/iPads, tabletop folds, and
-    /// Mac Catalyst on their existing layouts.
-    static func usesRightRail(size: CGSize, wide: Bool, tabletop: Bool) -> Bool {
-        guard !wide, !tabletop, size.width >= 430, size.height > 0 else { return false }
-        return size.width > size.height || (size.width / size.height) >= 0.65
+    /// Clears the closed iPhone Duo's top-right camera, clock, and status ring
+    /// (which extend to ~151pt from the top of the 84pt trailing gutter).
+    static let systemTrailingTopClearance: CGFloat = 160
+
+    static func rightRailMode(
+        safeSize: CGSize,
+        safeTrailing: CGFloat,
+        hasSystemVerticalTrailingRail: Bool,
+        wide: Bool,
+        tabletop: Bool
+    ) -> BoardRightRailMode {
+        guard !wide, !tabletop, safeSize.width > 0, safeSize.height > 0 else { return .none }
+        if hasSystemVerticalTrailingRail && safeTrailing >= 60 {
+            return .systemTrailing(gutterWidth: safeTrailing, topClearance: systemTrailingTopClearance)
+        }
+        if safeSize.width > safeSize.height && safeSize.width >= 430 {
+            return .inlineTrailing
+        }
+        let totalWidth = safeSize.width + safeTrailing
+        if !hasSystemVerticalTrailingRail && safeTrailing < 60 && totalWidth >= 430 && (totalWidth / safeSize.height) >= 0.65 {
+            return .inlineTrailing
+        }
+        return .none
+    }
+}
+
+/// Suppresses the underlying card `Button` tap whenever a horizontal swipe gesture
+/// starts on a Topline row, even if the user reverses the drag back to 0 to cancel.
+struct ToplineSwipeTapSuppression {
+    static let cooldown: TimeInterval = 0.25
+    private(set) var swiping = false
+    private(set) var suppressUntil: TimeInterval = 0
+
+    mutating func beginSwipe() {
+        swiping = true
+    }
+
+    mutating func endSwipe(at now: TimeInterval) {
+        guard swiping else { return }
+        swiping = false
+        suppressUntil = max(suppressUntil, now + Self.cooldown)
+    }
+
+    /// Returns `true` when the tap should open the session, `false` when it
+    /// belongs to an active or just-ended horizontal swipe.
+    mutating func allowTap(at now: TimeInterval) -> Bool {
+        if swiping { return false }
+        if now < suppressUntil {
+            suppressUntil = 0
+            return false
+        }
+        return true
     }
 }
 
@@ -28,8 +110,10 @@ struct BoardView: View {
     @State private var boardWidth: CGFloat = 0
     @State private var toplineWidth: CGFloat = 0
     @State private var unclippedSize: CGSize = .zero
+    @State private var safeTrailingInset: CGFloat = 0
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.self) private var environmentValues
     @State private var collapsed: Set<String> = []
     @State private var openSwipeID: String?
     var spacing: BoardSpacing { BoardSpacing(density: model.preferences.density) }
@@ -41,21 +125,69 @@ struct BoardView: View {
     /// The tablet's Expand and Return button, shown while a session is selected.
     var canExpand: Bool { wide && model.selectionID != nil }
     var toolbarWidth: CGFloat { canExpand ? 284 : 236 }
+    private var hasSystemVerticalTrailingRail: Bool {
+        #if targetEnvironment(macCatalyst)
+        return false
+        #else
+        if #available(iOS 27.1, *) {
+            return environmentValues.toolbarVerticalEdge == .trailing
+        }
+        return false
+        #endif
+    }
     var body: some View {
-        GeometryReader { geometry in
+        let initialRailMode: BoardRightRailMode = {
+            #if targetEnvironment(macCatalyst)
+            return .none
+            #else
+            return BoardLayout.rightRailMode(
+                safeSize: unclippedSize,
+                safeTrailing: safeTrailingInset,
+                hasSystemVerticalTrailingRail: hasSystemVerticalTrailingRail,
+                wide: wide,
+                tabletop: false
+            )
+            #endif
+        }()
+        ZStack {
+            // Measure the unclipped safe-area size and trailing gutter without
+            // keyboard insets so opening search does not shift layout modes and
+            // so the closed iPhone Duo's 84pt trailing rail can host controls
+            // with full hit-testing.
+            GeometryReader { safe in
+                Color.clear
+                    .onAppear {
+                        unclippedSize = safe.size
+                        safeTrailingInset = safe.safeAreaInsets.trailing
+                    }
+                    .onChange(of: safe.size) { _, next in unclippedSize = next }
+                    .onChange(of: safe.safeAreaInsets.trailing) { _, next in safeTrailingInset = next }
+            }
+            .ignoresSafeArea(.keyboard)
+            .allowsHitTesting(false)
+
+            GeometryReader { geometry in
             let controlWidth = controlRegionWidth(in: geometry)
             let tabletop = hasHorizontalFold(in: geometry)
-            let layoutSize = unclippedSize.width > 0 ? unclippedSize : geometry.size
+            let safeSize = unclippedSize.width > 0 ? unclippedSize : geometry.size
+            let trailingGutter = safeTrailingInset > 0 ? safeTrailingInset : geometry.safeAreaInsets.trailing
             #if targetEnvironment(macCatalyst)
-            let rightRail = false
+            let railMode: BoardRightRailMode = .none
             let sharedRow = false
             #else
-            let rightRail = BoardLayout.usesRightRail(size: layoutSize, wide: wide, tabletop: tabletop)
+            let railMode = BoardLayout.rightRailMode(
+                safeSize: safeSize,
+                safeTrailing: trailingGutter,
+                hasSystemVerticalTrailingRail: hasSystemVerticalTrailingRail,
+                wide: wide,
+                tabletop: tabletop
+            )
             let sharedRow = floatingToolbar && !tabletop && controlWidth == geometry.size.width
             #endif
+            let rightRail = railMode.isActive
             let idQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
             let idMatches = idQuery.count == 8 ? model.sessions.filter { $0.shortID.caseInsensitiveCompare(idQuery) == .orderedSame } : []
-            let paneWidth = rightRail ? max(0, geometry.size.width - BoardRightRail.width) : controlWidth
+            let paneWidth = rightRail ? max(0, geometry.size.width - railMode.railWidth) : controlWidth
             let bottomInset: CGFloat = rightRail ? 20 : (tabletop ? 148 : 88)
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -139,22 +271,14 @@ struct BoardView: View {
                         model: model,
                         list: !toplineMode && listMode,
                         topline: toplineMode,
+                        mode: railMode,
                         viewOpen: $viewPanel,
                         searching: $searching
                     )
+                    .ignoresSafeArea(.keyboard)
                 }
             }
             .background(Crab.ink)
-            .background {
-                // Measure the full container without keyboard inset so opening search
-                // on a tall portrait phone does not flip into the short-screen right rail.
-                GeometryReader { full in
-                    Color.clear
-                        .onAppear { unclippedSize = full.size }
-                        .onChange(of: full.size) { _, next in unclippedSize = next }
-                }
-                .ignoresSafeArea(.keyboard)
-            }
                 .onChange(of: searching) { _, showing in
                     if !showing { query = ""; searchFocused = false }
                 }
@@ -196,7 +320,10 @@ struct BoardView: View {
                     .padding(.bottom, 16)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.toplineUndo)
                 }
+            }
+            .ignoresSafeArea(.container, edges: initialRailMode.usesSystemGutter ? .trailing : [])
         }
+        .background(Crab.ink)
     }
     private func hasHorizontalFold(in geometry: GeometryProxy) -> Bool {
         if #available(iOS 27.1, *) {
@@ -520,99 +647,6 @@ struct BoardView: View {
                 : isLiveNeeds
                     ? Crab.orange.opacity(0.42)
                     : Color.white.opacity(0.07)
-        let card = Button {
-            if openSwipeID == session.id {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openSwipeID = nil }
-                return
-            }
-            if openSwipeID != nil { openSwipeID = nil }
-            select(session, order)
-        } label: {
-            ToplineRow(
-                entry: entry,
-                preferences: model.preferences,
-                showProject: showProject,
-                showMachine: showMachine,
-                prColumn: prColumn,
-                showMergeColumn: showMergeColumn,
-                sideTimes: sideTimes,
-                flowWidth: flowWidth,
-                flowPaused: flowPaused,
-                projectOptions: projectOptions
-            )
-            // Rebuild the column layout when switching between full width
-            // and the sidebar, without retaining an animated wide layout.
-            .animation(spacingAnimation, value: model.preferences.density)
-            .id(layoutKey)
-            .transaction { $0.animation = nil }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                ZStack {
-                    shape.fill(Crab.ink)
-                    shape.fill(cardFill).opacity(selected ? 0 : 1)
-                    shape.fill(Crab.orange.opacity(0.14)).opacity(selected ? 1 : 0)
-                }
-            }
-            .overlay(alignment: .leading) {
-                if let accentBarColor {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(accentBarColor)
-                        .frame(width: 3)
-                        .padding(.vertical, 3)
-                }
-            }
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(cardBorder, lineWidth: selected ? 2 : 0.75)
-            }
-            .opacity(!session.active ? 0.58 : (entry.isDone ? 0.72 : 1))
-            .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
-        }.buttonStyle(.plain)
-            .accessibilityIdentifier("Topline \(session.id)")
-            .accessibilityValue(selected ? "Selected" : "")
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .contextMenu {
-                if entry.canMarkHandled {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                            openSwipeID = nil
-                            model.setToplineHandled(session, handled: true)
-                        }
-                    } label: {
-                        Label("Mark as handled", systemImage: "checkmark.circle")
-                    }
-                } else if entry.canRestoreNeedsYou {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                            model.setToplineHandled(session, handled: false)
-                        }
-                    } label: {
-                        Label("Move back to Needs you", systemImage: "arrow.uturn.backward")
-                    }
-                }
-                if entry.canMarkDone {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                            openSwipeID = nil
-                            model.setToplineDone(session, done: true)
-                        }
-                    } label: {
-                        Label("Move to Done", systemImage: "checkmark.circle.fill")
-                    }
-                } else if entry.canRestoreFromDone {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                            openSwipeID = nil
-                            model.setToplineDone(session, done: false)
-                        }
-                    } label: {
-                        Label("Move back to Active", systemImage: "arrow.uturn.backward")
-                    }
-                }
-                Button { select(session, order) } label: {
-                    Label("Open session", systemImage: "terminal")
-                }
-            }
         let swipeAction: ToplineSwipeAction? = {
             if entry.canMarkHandled {
                 return ToplineSwipeAction(
@@ -662,7 +696,102 @@ struct BoardView: View {
             id: session.id,
             action: swipeAction,
             openSwipeID: $openSwipeID
-        ) { card }
+        ) { allowTap in
+            Button {
+                guard allowTap() else { return }
+                if openSwipeID == session.id {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { openSwipeID = nil }
+                    return
+                }
+                if openSwipeID != nil { openSwipeID = nil }
+                select(session, order)
+            } label: {
+                ToplineRow(
+                    entry: entry,
+                    preferences: model.preferences,
+                    showProject: showProject,
+                    showMachine: showMachine,
+                    prColumn: prColumn,
+                    showMergeColumn: showMergeColumn,
+                    sideTimes: sideTimes,
+                    flowWidth: flowWidth,
+                    flowPaused: flowPaused,
+                    projectOptions: projectOptions
+                )
+                // Rebuild the column layout when switching between full width
+                // and the sidebar, without retaining an animated wide layout.
+                .animation(spacingAnimation, value: model.preferences.density)
+                .id(layoutKey)
+                .transaction { $0.animation = nil }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    ZStack {
+                        shape.fill(Crab.ink)
+                        shape.fill(cardFill).opacity(selected ? 0 : 1)
+                        shape.fill(Crab.orange.opacity(0.14)).opacity(selected ? 1 : 0)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if let accentBarColor {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(accentBarColor)
+                            .frame(width: 3)
+                            .padding(.vertical, 3)
+                    }
+                }
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(cardBorder, lineWidth: selected ? 2 : 0.75)
+                }
+                .opacity(!session.active ? 0.58 : (entry.isDone ? 0.72 : 1))
+                .animation(reduceMotion ? nil : .easeOut(duration: selected ? 0.12 : 0.35), value: selected)
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier("Topline \(session.id)")
+                .accessibilityValue(selected ? "Selected" : "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .contextMenu {
+                    if entry.canMarkHandled {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                openSwipeID = nil
+                                model.setToplineHandled(session, handled: true)
+                            }
+                        } label: {
+                            Label("Mark as handled", systemImage: "checkmark.circle")
+                        }
+                    } else if entry.canRestoreNeedsYou {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                model.setToplineHandled(session, handled: false)
+                            }
+                        } label: {
+                            Label("Move back to Needs you", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                    if entry.canMarkDone {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                openSwipeID = nil
+                                model.setToplineDone(session, done: true)
+                            }
+                        } label: {
+                            Label("Move to Done", systemImage: "checkmark.circle.fill")
+                        }
+                    } else if entry.canRestoreFromDone {
+                        Button {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                openSwipeID = nil
+                                model.setToplineDone(session, done: false)
+                            }
+                        } label: {
+                            Label("Move back to Active", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                    Button { select(session, order) } label: {
+                        Label("Open session", systemImage: "terminal")
+                    }
+                }
+        }
     }
     func sessionButton(_ session: Session, list: Bool, full: Bool, flowWidth: CGFloat = 0, flowPaused: Bool = false, order: [Session], prs: [PullRequest]? = nil, showRepo: Bool? = nil, projectOptions: [ProjectFilterOption] = []) -> some View {
         let selected = !(wide && expanded) && model.selectionID == session.id
@@ -1012,15 +1141,22 @@ private struct ToplineSwipeAction {
     let perform: () -> Void
 }
 
+@MainActor
+private final class ToplineSwipeTapBox {
+    var suppression = ToplineSwipeTapSuppression()
+}
+
 private struct ToplineSwipeRow<Content: View>: View {
     let id: String
     let action: ToplineSwipeAction?
     @Binding var openSwipeID: String?
-    @ViewBuilder let content: () -> Content
+    @ViewBuilder let content: (_ allowTap: @escaping () -> Bool) -> Content
 
     @State private var dragOffset: CGFloat = 0
     @State private var isHorizontal = false
     @State private var crossedCommit = false
+    @State private var tapBox = ToplineSwipeTapBox()
+    @GestureState private var isDragging = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let openWidth: CGFloat = 96
@@ -1066,10 +1202,13 @@ private struct ToplineSwipeRow<Content: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .accessibilityLabel(action.accessibilityLabel)
             }
-            content()
+            content {
+                tapBox.suppression.allowTap(at: ProcessInfo.processInfo.systemUptime)
+            }
                 .offset(x: offset)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 14, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                        .updating($isDragging) { _, state, _ in state = true }
                         .onChanged { value in
                             guard enabled else { return }
                             let dx = value.translation.width
@@ -1077,6 +1216,7 @@ private struct ToplineSwipeRow<Content: View>: View {
                             if !isHorizontal {
                                 guard abs(dx) > abs(dy) * 1.25 else { return }
                                 isHorizontal = true
+                                tapBox.suppression.beginSwipe()
                                 if openSwipeID != nil && openSwipeID != id {
                                     openSwipeID = nil
                                 }
@@ -1096,6 +1236,7 @@ private struct ToplineSwipeRow<Content: View>: View {
                             let current = baseOffset + value.translation.width
                             isHorizontal = false
                             crossedCommit = false
+                            tapBox.suppression.endSwipe(at: ProcessInfo.processInfo.systemUptime)
                             if current <= -fullThreshold || projected <= -(fullThreshold + 40) {
                                 #if !targetEnvironment(macCatalyst)
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1118,6 +1259,18 @@ private struct ToplineSwipeRow<Content: View>: View {
                             }
                         }
                 )
+                .onChange(of: isDragging) { _, active in
+                    // If the scroll view or system cancels the drag without calling onEnded,
+                    // still snap the row back and suppress any trailing tap release.
+                    guard !active, isHorizontal else { return }
+                    isHorizontal = false
+                    crossedCommit = false
+                    tapBox.suppression.endSwipe(at: ProcessInfo.processInfo.systemUptime)
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                        dragOffset = 0
+                        if openSwipeID == id { openSwipeID = nil }
+                    }
+                }
         }
         .clipped()
     }

@@ -1436,20 +1436,73 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(model.sessions[0].topline?.done, false)
     }
     func testBoardLayoutRightRailActivatesOnClosedDuoAndLandscapePhonesOnly() {
-        // Closed iPhone Duo portrait (466×678 full, ~466×590 usable) and landscape
-        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 590), wide: false, tabletop: false))
-        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 678), wide: false, tabletop: false))
-        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 590, height: 445), wide: false, tabletop: false))
-        // Regular iPhone landscape
-        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 667, height: 355), wide: false, tabletop: false))
-        XCTAssertTrue(BoardLayout.usesRightRail(size: CGSize(width: 780, height: 381), wide: false, tabletop: false))
+        // Closed iPhone Duo portrait: 382×644 safe area + 84pt trailing system gutter (toolbarVerticalEdge == .trailing)
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(
+                safeSize: CGSize(width: 382, height: 644),
+                safeTrailing: 84,
+                hasSystemVerticalTrailingRail: true,
+                wide: false,
+                tabletop: false
+            ),
+            .systemTrailing(gutterWidth: 84, topClearance: BoardLayout.systemTrailingTopClearance)
+        )
+        // Closed iPhone Duo landscape and regular iPhone landscape
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 590, height: 445), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .inlineTrailing
+        )
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 667, height: 355), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .inlineTrailing
+        )
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 756, height: 381), safeTrailing: 59, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .inlineTrailing
+        )
         // Standard portrait iPhones stay on top bars + bottom mode pill
-        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 375, height: 647), wide: false, tabletop: false))
-        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 402, height: 780), wide: false, tabletop: false))
-        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 440, height: 860), wide: false, tabletop: false))
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 375, height: 647), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .none
+        )
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 402, height: 780), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .none
+        )
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 440, height: 860), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: false, tabletop: false),
+            .none
+        )
         // Open Duo / iPad (wide) and tabletop fold stay on their dedicated layouts
-        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 951, height: 669), wide: true, tabletop: false))
-        XCTAssertFalse(BoardLayout.usesRightRail(size: CGSize(width: 466, height: 590), wide: false, tabletop: true))
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 951, height: 669), safeTrailing: 0, hasSystemVerticalTrailingRail: false, wide: true, tabletop: false),
+            .none
+        )
+        XCTAssertEqual(
+            BoardLayout.rightRailMode(safeSize: CGSize(width: 382, height: 644), safeTrailing: 84, hasSystemVerticalTrailingRail: true, wide: false, tabletop: true),
+            .none
+        )
+    }
+    func testToplineSwipeTapSuppressionCancelsTapEvenWhenSwipeIsReversed() {
+        var guardState = ToplineSwipeTapSuppression()
+        // Normal tap with no swipe opens the session.
+        XCTAssertTrue(guardState.allowTap(at: 10.0))
+
+        // Dragging left to reveal Done, then reversing back to 0 and releasing:
+        // Case A: DragGesture.onEnded runs before Button.action on finger-up.
+        guardState.beginSwipe()
+        XCTAssertFalse(guardState.allowTap(at: 11.0))
+        guardState.endSwipe(at: 11.1)
+        XCTAssertFalse(guardState.allowTap(at: 11.1), "Spurious button tap on cancelled swipe release must not open session")
+        // Once the spurious release tap is consumed, a fresh deliberate tap opens immediately.
+        XCTAssertTrue(guardState.allowTap(at: 11.2))
+
+        // Case B: Button.action runs before DragGesture.onEnded on finger-up.
+        guardState.beginSwipe()
+        XCTAssertFalse(guardState.allowTap(at: 12.0), "Tap while swipe is active must not open session")
+        guardState.endSwipe(at: 12.0)
+        // After cooldown elapses without a spurious tap, a subsequent normal tap works.
+        XCTAssertTrue(guardState.allowTap(at: 12.0 + ToplineSwipeTapSuppression.cooldown + 0.01))
     }
     func testToplineRowPreferencesDefaultAllOnIncludingBranchAndPersistIndependently() throws {
         var prefs = Preferences()
