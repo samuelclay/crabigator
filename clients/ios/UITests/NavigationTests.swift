@@ -122,6 +122,47 @@ final class NavigationTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
     }
 
+    func testBoardScrollsInListPRsAndTopline() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CRABIGATOR_TEST_LAYOUT"] = "1"
+        app.launchEnvironment["CRABIGATOR_TEST_COMPUTERS"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["List"].waitForExistence(timeout: 10))
+        for (tab, prefix) in [("List", "Session "), ("PRs", "Session "), ("Topline", "Topline ")] {
+            let button = app.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(tab) tab")
+            button.tap()
+            let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 5), "\(tab): expected rows")
+            let beforeY = first.frame.minY
+            let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.72))
+            let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.25))
+            center.press(forDuration: 0.02, thenDragTo: top)
+            Thread.sleep(forTimeInterval: 0.5)
+            let afterY = first.frame.minY
+            XCTAssertLessThan(afterY, beforeY - 40, "\(tab): scrolling up did not move rows (beforeY=\(beforeY), afterY=\(afterY))")
+        }
+        // In Topline, swiping left then reversing back to cancel must not open the session,
+        // while a plain tap still opens it.
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Topline ")).allElementsBoundByIndex.first { $0.isHittable }
+        let target = try XCTUnwrap(row, "Expected a hittable Topline row")
+        let rowCenter = target.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let swipedLeft = target.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        // Drag left slightly (< open threshold) and release: cancelled swipe must keep board visible.
+        rowCenter.press(forDuration: 0.02, thenDragTo: swipedLeft, withVelocity: 120, thenHoldForDuration: 0.15)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(app.buttons["Back to list"].exists, "Cancelled Topline swipe must not open session")
+        // Now drag back right after partial open and release on card: must still not open session.
+        let afterSwipe = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        afterSwipe.press(forDuration: 0.02, thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5)), withVelocity: 150, thenHoldForDuration: 0.1)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(app.buttons["Back to list"].exists, "Swiping right back to rest must not open session")
+        // Plain tap still opens the session.
+        target.tap()
+        XCTAssertTrue(app.buttons["Back to list"].waitForExistence(timeout: 5), "Plain tap on Topline row must open session")
+    }
+
     func testFullPageSwipeWhileLoading() throws {
         let app = try openSession(holdLoading: true)
         XCTAssertTrue(app.activityIndicators["session-loading"].waitForExistence(timeout: 5))

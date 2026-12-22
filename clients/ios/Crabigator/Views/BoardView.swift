@@ -694,7 +694,7 @@ struct BoardView: View {
         }()
         return ToplineSwipeRow(
             id: session.id,
-            action: swipeAction,
+            action: toplineMode ? swipeAction : nil,
             openSwipeID: $openSwipeID
         ) { allowTap in
             Button {
@@ -1146,6 +1146,132 @@ private final class ToplineSwipeTapBox {
     var suppression = ToplineSwipeTapSuppression()
 }
 
+/// Attaches a horizontal-only `UIPanGestureRecognizer` to the enclosing `UIScrollView`
+/// so vertical scrolling stays 100% native while horizontal swipes cancel both scrolling
+/// and the underlying row `Button` tap (even when the user reverses the swipe to cancel).
+private struct ToplineHorizontalSwipeBridge: UIViewRepresentable {
+    var enabled: Bool
+    var onBegan: () -> Void
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (_ translationX: CGFloat, _ velocityX: CGFloat, _ cancelled: Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.onAttach = { [weak coordinator = context.coordinator] anchor in
+            coordinator?.attach(to: anchor)
+        }
+        return view
+    }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attach(to: view)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class AnchorView: UIView {
+        var onAttach: ((AnchorView) -> Void)?
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            onAttach?(self)
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onAttach?(self)
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: ToplineHorizontalSwipeBridge
+        weak var anchor: AnchorView?
+        weak var hostView: UIView?
+        lazy var pan: UIPanGestureRecognizer = {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.cancelsTouchesInView = true
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        init(_ parent: ToplineHorizontalSwipeBridge) {
+            self.parent = parent
+        }
+
+        func attach(to anchor: AnchorView) {
+            self.anchor = anchor
+            let target = enclosingScrollView(from: anchor) ?? anchor.superview
+            guard target !== hostView else { return }
+            detach()
+            guard let target else { return }
+            target.addGestureRecognizer(pan)
+            hostView = target
+        }
+
+        func detach() {
+            hostView?.removeGestureRecognizer(pan)
+            hostView = nil
+        }
+
+        private func enclosingScrollView(from view: UIView) -> UIScrollView? {
+            var current = view.superview
+            while let candidate = current {
+                if let scroll = candidate as? UIScrollView { return scroll }
+                current = candidate.superview
+            }
+            return nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard parent.enabled, let anchor, anchor.window != nil, !anchor.isHidden,
+                  anchor.bounds.width > 0, anchor.bounds.height > 0 else { return false }
+            return anchor.bounds.contains(touch.location(in: anchor))
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.enabled,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let host = pan.view,
+                  let anchor,
+                  anchor.window != nil,
+                  !anchor.isHidden else { return false }
+            guard anchor.bounds.contains(pan.location(in: anchor)) else { return false }
+            let velocity = pan.velocity(in: host)
+            return abs(velocity.x) > abs(velocity.y) * 1.25
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let scroll = hostView as? UIScrollView else { return false }
+            return otherGestureRecognizer === scroll.panGestureRecognizer
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let host = recognizer.view else { return }
+            let dx = recognizer.translation(in: host).x
+            let vx = recognizer.velocity(in: host).x
+            switch recognizer.state {
+            case .began:
+                parent.onBegan()
+                parent.onChanged(dx)
+            case .changed:
+                parent.onChanged(dx)
+            case .ended:
+                parent.onEnded(dx, vx, false)
+            case .cancelled, .failed:
+                parent.onEnded(dx, vx, true)
+            default:
+                break
+            }
+        }
+    }
+}
+
 private struct ToplineSwipeRow<Content: View>: View {
     let id: String
     let action: ToplineSwipeAction?
@@ -1153,10 +1279,8 @@ private struct ToplineSwipeRow<Content: View>: View {
     @ViewBuilder let content: (_ allowTap: @escaping () -> Bool) -> Content
 
     @State private var dragOffset: CGFloat = 0
-    @State private var isHorizontal = false
     @State private var crossedCommit = false
     @State private var tapBox = ToplineSwipeTapBox()
-    @GestureState private var isDragging = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let openWidth: CGFloat = 96
@@ -1206,71 +1330,60 @@ private struct ToplineSwipeRow<Content: View>: View {
                 tapBox.suppression.allowTap(at: ProcessInfo.processInfo.systemUptime)
             }
                 .offset(x: offset)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 10, coordinateSpace: .local)
-                        .updating($isDragging) { _, state, _ in state = true }
-                        .onChanged { value in
-                            guard enabled else { return }
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            if !isHorizontal {
-                                guard abs(dx) > abs(dy) * 1.25 else { return }
-                                isHorizontal = true
-                                tapBox.suppression.beginSwipe()
-                                if openSwipeID != nil && openSwipeID != id {
-                                    openSwipeID = nil
-                                }
-                            }
-                            dragOffset = dx
-                            let nowCrossed = -(baseOffset + dx) >= fullThreshold
-                            if nowCrossed != crossedCommit {
-                                crossedCommit = nowCrossed
-                                #if !targetEnvironment(macCatalyst)
-                                UIImpactFeedbackGenerator(style: nowCrossed ? .medium : .light).impactOccurred()
-                                #endif
-                            }
-                        }
-                        .onEnded { value in
-                            guard isHorizontal, let action else { return }
-                            let projected = baseOffset + value.predictedEndTranslation.width
-                            let current = baseOffset + value.translation.width
-                            isHorizontal = false
-                            crossedCommit = false
-                            tapBox.suppression.endSwipe(at: ProcessInfo.processInfo.systemUptime)
-                            if current <= -fullThreshold || projected <= -(fullThreshold + 40) {
-                                #if !targetEnvironment(macCatalyst)
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                #endif
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                                    dragOffset = 0
-                                    openSwipeID = nil
-                                }
-                                action.perform()
-                            } else if current <= -48 {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                                    dragOffset = 0
-                                    openSwipeID = id
-                                }
-                            } else {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
-                                    dragOffset = 0
-                                    if openSwipeID == id { openSwipeID = nil }
-                                }
-                            }
-                        }
-                )
-                .onChange(of: isDragging) { _, active in
-                    // If the scroll view or system cancels the drag without calling onEnded,
-                    // still snap the row back and suppress any trailing tap release.
-                    guard !active, isHorizontal else { return }
-                    isHorizontal = false
+        }
+        .background {
+            ToplineHorizontalSwipeBridge(
+                enabled: enabled,
+                onBegan: {
+                    tapBox.suppression.beginSwipe()
+                    if openSwipeID != nil && openSwipeID != id {
+                        openSwipeID = nil
+                    }
+                },
+                onChanged: { dx in
+                    dragOffset = dx
+                    let nowCrossed = -(baseOffset + dx) >= fullThreshold
+                    if nowCrossed != crossedCommit {
+                        crossedCommit = nowCrossed
+                        #if !targetEnvironment(macCatalyst)
+                        UIImpactFeedbackGenerator(style: nowCrossed ? .medium : .light).impactOccurred()
+                        #endif
+                    }
+                },
+                onEnded: { dx, vx, cancelled in
                     crossedCommit = false
                     tapBox.suppression.endSwipe(at: ProcessInfo.processInfo.systemUptime)
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
-                        dragOffset = 0
-                        if openSwipeID == id { openSwipeID = nil }
+                    guard !cancelled, let action else {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                            dragOffset = 0
+                            if openSwipeID == id { openSwipeID = nil }
+                        }
+                        return
+                    }
+                    let current = baseOffset + dx
+                    let projected = current + vx * 0.18
+                    if current <= -fullThreshold || projected <= -(fullThreshold + 40) {
+                        #if !targetEnvironment(macCatalyst)
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        #endif
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                            dragOffset = 0
+                            openSwipeID = nil
+                        }
+                        action.perform()
+                    } else if current <= -48 {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                            dragOffset = 0
+                            openSwipeID = id
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                            dragOffset = 0
+                            if openSwipeID == id { openSwipeID = nil }
+                        }
                     }
                 }
+            )
         }
         .clipped()
     }
