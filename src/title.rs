@@ -159,7 +159,7 @@ pub(crate) fn display_title(
         .filter(|title| !title.is_empty());
     let title = match platform {
         PlatformKind::Claude => native_title,
-        PlatformKind::Codex => recap_title.or(native_title),
+        PlatformKind::Codex => recap_title.or(native_title).map(codex_conversation_title),
         // opencode titles its sessions natively. Antigravity's OSC title leads
         // with `Antigravity CLI · ` (and optional `⚑ N needs you · `), and
         // Grok's OSC title is a live status line (`Running: grep - prompt - grok`);
@@ -245,10 +245,19 @@ pub(crate) fn antigravity_stable_osc_title(native: Option<&str>) -> Option<&str>
     Some(text)
 }
 
+/// Codex blinks a status prefix while it waits. It is not part of the thread name.
+fn codex_conversation_title(title: &str) -> &str {
+    title
+        .strip_prefix("[ ! ] Action Required | ")
+        .or_else(|| title.strip_prefix("[ . ] Action Required | "))
+        .unwrap_or(title)
+}
+
 /// Strip the provider marker and any platform-specific OSC chrome (such as
 /// Antigravity's `Antigravity CLI · ` prefix) to obtain the plain title text.
 pub(crate) fn plain_session_title(platform: PlatformKind, title: &str) -> &str {
     match platform {
+        PlatformKind::Codex => codex_conversation_title(strip_provider_title_marker(title).trim()),
         PlatformKind::Antigravity => antigravity_stable_osc_title(Some(title)).unwrap_or(""),
         _ => strip_provider_title_marker(title).trim(),
     }
@@ -258,6 +267,17 @@ pub(crate) fn plain_session_title(platform: PlatformKind, title: &str) -> &str {
 /// or cloud record) while keeping its provider marker intact.
 pub(crate) fn clean_stored_session_title(platform: PlatformKind, title: &str) -> String {
     match platform {
+        PlatformKind::Codex => {
+            let raw = strip_provider_title_marker(title);
+            let clean = codex_conversation_title(raw);
+            if clean == raw {
+                title.to_owned()
+            } else if raw == title {
+                clean.to_owned()
+            } else {
+                mark_provider_title(platform, clean)
+            }
+        }
         PlatformKind::Antigravity => antigravity_stable_osc_title(Some(title))
             .map(|plain| mark_provider_title(platform, plain))
             .unwrap_or_default(),
@@ -325,6 +345,30 @@ mod tests {
         assert_eq!(
             clean_generated_title("Add Dashboard Auth Flow"),
             "Add Dashboard Auth Flow"
+        );
+    }
+
+    #[test]
+    fn codex_action_status_is_not_a_conversation_title() {
+        for flag in ["!", "."] {
+            let name = format!("[ {flag} ] Action Required | Run tests | crabigator");
+            let marked = format!("⟁  {name}");
+            assert_eq!(
+                display_title(PlatformKind::Codex, Some(&marked), None).as_deref(),
+                Some("⟁  Run tests | crabigator")
+            );
+            assert_eq!(
+                clean_stored_session_title(PlatformKind::Codex, &marked),
+                "⟁  Run tests | crabigator"
+            );
+            assert_eq!(
+                plain_session_title(PlatformKind::Codex, &marked),
+                "Run tests | crabigator"
+            );
+        }
+        assert_eq!(
+            plain_session_title(PlatformKind::Codex, "Review Action Required | docs"),
+            "Review Action Required | docs"
         );
     }
 

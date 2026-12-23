@@ -251,11 +251,10 @@ impl CodexPlatform {
     /// Only an exact, unique thread name is evidence; a nearby pane's activity
     /// or this pane's navigation keystrokes must never select its transcript.
     fn titled_session_id(&self, cwd: &str, state: &CodexState) -> Option<String> {
-        let title = crate::title::strip_provider_title_marker(state.terminal_title.as_deref()?);
-        let title = title
-            .strip_prefix("[ ! ] Action Required | ")
-            .or_else(|| title.strip_prefix("[ . ] Action Required | "))
-            .unwrap_or(title);
+        let title = crate::title::plain_session_title(
+            PlatformKind::Codex,
+            state.terminal_title.as_deref()?,
+        );
         let directory = Path::new(cwd).file_name()?.to_str()?;
         let title = title
             .strip_suffix(&format!(" | {directory}"))
