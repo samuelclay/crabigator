@@ -1,8 +1,8 @@
 import { env, evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, expect, it, vi } from 'vitest';
-import { notifyMobilePrompt } from '../src/mobile-push';
+import { notifyMobileCompletion, notifyMobilePrompt } from '../src/mobile-push';
 import { sha256 } from '../src/auth/tokens';
-import { mobileSnapshot, registerPush, spawnOnSessionDesktop, notificationHistory } from '../src/handlers/mobile';
+import { completionPreference, mobileSnapshot, registerPush, spawnOnSessionDesktop, notificationHistory } from '../src/handlers/mobile';
 import type { Env } from '../src/types/env';
 import type { CloudToDesktopMessage } from '../src/types/session';
 import { ensureAccountSchema } from './schema';
@@ -228,6 +228,93 @@ it.each(['antigravity', 'codex'])('waits for a real %s permission prompt before 
             } finally { notify.mockRestore(); }
         });
     } finally { desktop.close(); }
+});
+
+it('remembers completion settings per phone and session and attributes a turn across questions and sleep', async () => {
+    const group = 'completion-group', id = 'completion-session';
+    const phone = await pairedMobile('phone', group);
+    const other = await pairedMobile('other', group);
+    const stranger = await pairedMobile('outside', 'different-group');
+    for (const session of [id, 'unrelated']) {
+        await testEnv.DB.prepare('INSERT INTO sessions (id, device_id, client_session_id, cwd, platform) VALUES (?, ?, ?, ?, ?)')
+            .bind(session, 'phone-desktop', session, '/work', 'codex').run();
+    }
+    const mode = (device: typeof phone, value?: string, session = id) =>
+        completionPreference(device.request('/api/mobile/sessions/' + session + '/completion',
+            value ? { mode: value, mobile_id: 'other' } : undefined), testEnv, { id: session });
+    expect((await mode(stranger, 'all')).status).toBe(403);
+    const invalid = await mode(phone, 'bad');
+    expect(invalid.status).toBe(400);
+    await invalid.text();
+    expect(await (await mode(phone)).json()).toEqual({ mode: 'phone' });
+    expect(await (await mode(other, 'all')).json()).toEqual({ mode: 'all' });
+    expect(await (await mode(other, undefined, 'unrelated')).json()).toEqual({ mode: 'phone' });
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id, { headers: { Upgrade: 'websocket' } })).webSocket!;
+    desktop.accept();
+    const submit = async (text: string) => {
+        const response = await stub.fetch('https://internal/answer', { method: 'POST', headers: { 'X-Answer-Mobile-Id': 'phone' },
+            body: JSON.stringify({ text, phone_prompt: true }) });
+        expect(await response.json()).toMatchObject({ ok: true });
+    };
+    const states = (...values: (string | number)[]) => runInDurableObject(stub, async instance => {
+        const session = instance as unknown as { handleEvent(event: unknown): Promise<void>; notifyCompletion(id: string, recipients: string[]): void };
+        const notify = vi.spyOn(session, 'notifyCompletion').mockImplementation(() => {});
+        try {
+            for (const state of values) {
+                await session.handleEvent(typeof state === 'number' ? { type: 'stats', prompts: state } : { type: 'state', state });
+            }
+            return notify.mock.calls.map(([, ids]) => ids.sort());
+        } finally { notify.mockRestore(); }
+    });
+    try {
+        expect(await states('complete')).toEqual([]);
+        await submit('Check the tests');
+        expect(await states('thinking', 'question')).toEqual([]);
+        await evictDurableObject(stub);
+        expect(await (await mode(other)).json()).toEqual({ mode: 'all' });
+        expect(await states('thinking', 'permission', 'thinking', 'complete', 'complete')).toEqual([['other', 'phone']]);
+        expect(await states('thinking', 'complete')).toEqual([['other']]);
+        await submit('Try another');
+        await states('thinking');
+        expect(await (await mode(phone, 'off')).json()).toEqual({ mode: 'off' });
+        expect(await (await mode(other, 'phone')).json()).toEqual({ mode: 'phone' });
+        expect(await states('complete')).toEqual([]);
+        expect(await (await mode(phone, 'phone')).json()).toEqual({ mode: 'phone' });
+        await submit('Cancel this');
+        expect(await states('thinking', 'interrupted', 'thinking', 'complete')).toEqual([]);
+        await submit('/model');
+        expect(await states('thinking', 'complete')).toEqual([]);
+        await states(4, 'thinking');
+        await submit('/Users/me/project has a flaky test');
+        expect(await states(4, 5, 5, 'complete', 'complete')).toEqual([['phone']]);
+        expect(await states('thinking', 'complete')).toEqual([]);
+    } finally { desktop.close(); }
+});
+
+it('sends one private completion alert per turn to the selected linked phone only', async () => {
+    const group = 'completion-push', id = 'completed';
+    for (const [name, accountGroup, digit] of [['watcher', group, '4'], ['quiet', group, '5'], ['outsider', 'another', '6']]) {
+        const device = await pairedMobile(name, accountGroup);
+        await registerPush(device.request('/api/mobile/push', { platform: 'ios', token: digit.repeat(64), environment: 'sandbox' }), testEnv);
+    }
+    const { account } = await appleCredentials('COMPLETION');
+    const pushEnv = { ...testEnv, APNS_CREDENTIALS: JSON.stringify(account) };
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    try {
+        const notify = () => notifyMobileCompletion(pushEnv, group, id, 'turn-1', ['watcher', 'outsider'], 'Secret title');
+        await Promise.all([notify(), notify()]);
+        expect(send).toHaveBeenCalledTimes(1);
+        const [url, options] = send.mock.calls[0];
+        expect(String(url)).toContain('4'.repeat(64));
+        expect(new Headers(options?.headers).get('apns-collapse-id')).toBe('done:' + id);
+        expect(String(options?.body)).not.toContain('Secret title');
+        const payload = JSON.parse(String(options?.body));
+        expect(payload).toMatchObject({ completed_session_id: id, aps: { alert: { title: 'Turn complete' }, sound: 'default' } });
+        expect(payload).not.toHaveProperty('session_id');
+        expect(await testEnv.DB.prepare('SELECT kind, status FROM notification_deliveries WHERE session_id = ?').bind(id).first())
+            .toEqual({ kind: 'completion', status: 'accepted' });
+    } finally { send.mockRestore(); }
 });
 
 it('pushes only transitions that create, update, or clear pending attention', async () => {

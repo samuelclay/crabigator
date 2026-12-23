@@ -1,7 +1,7 @@
 /**
  * Session state matching crabigator's Rust SessionState enum
  */
-export type SessionState = 'ready' | 'thinking' | 'permission' | 'question' | 'complete';
+export type SessionState = 'ready' | 'thinking' | 'permission' | 'question' | 'complete' | 'interrupted';
 
 /**
  * Scrollback event - append-only diff of newly added lines

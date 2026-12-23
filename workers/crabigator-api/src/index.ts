@@ -2,7 +2,7 @@ import { desktopProjectFolders, projectHistoryCutoff } from './handlers/project-
 import { ownerShareLink, sharedSession } from './handlers/shared-session';
 import { sharedSessionJs } from './dashboard/shared-session';
 import { conductorRoute } from './conductor';
-import { spawnOnSessionDesktop, registerPush, mobileSnapshot, notificationHistory } from './handlers/mobile';
+import { spawnOnSessionDesktop, registerPush, mobileSnapshot, notificationHistory, completionPreference } from './handlers/mobile';
 import { Router, jsonResponse } from './router';
 import type { Env } from './types/env';
 import type { SessionInfo } from './types/session';
@@ -256,6 +256,8 @@ router.get('/pr-action', getPrActionPage);
 router.post('/api/mobile/push', registerPush);
 router.get('/api/mobile/notifications', notificationHistory);
 router.get('/api/mobile/sessions/:id', mobileSnapshot);
+router.get('/api/mobile/sessions/:id/completion', completionPreference);
+router.post('/api/mobile/sessions/:id/completion', completionPreference);
 router.get('/api/prs/board', getPrBoard);
 router.get('/api/topline', getTopline);
 router.post('/api/sessions/:id/topline/handled', setSessionToplineHandled);

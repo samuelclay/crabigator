@@ -27,8 +27,6 @@ async function providerToken(account: AppleCredentials): Promise<string> {
 export async function sendApplePush(env: Env, device: AppleDevice, sessionId: string, state: { pending: boolean; revision: number; question?: boolean; update?: boolean }, send: PushFetch = fetch): Promise<void> {
     if (!env.APNS_CREDENTIALS) return;
     const { pending, revision, update = false } = state;
-    const account = JSON.parse(env.APNS_CREDENTIALS) as AppleCredentials;
-    const host = device.environment === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     const sound = state.question ? device.question_sound ?? device.sound : device.sound;
     const filteredDismiss = !pending && Boolean(device.supports_filter) && env.APNS_DISMISS_FILTER !== '0';
     const isAlert = pending || filteredDismiss;
@@ -39,20 +37,38 @@ export async function sendApplePush(env: Env, device: AppleDevice, sessionId: st
         : (filteredDismiss
             ? { alert: { title: 'Crabigator', body: 'Resolved' }, 'mutable-content': 1, 'interruption-level': 'passive', 'thread-id': sessionId }
             : { 'content-available': 1 });
+    return postApplePush(env, device, sessionId, isAlert, {
+        aps,
+        session_id: sessionId,
+        ...(pending ? { question: !!state.question } : {}),
+        ...(pending && update ? { silent_update: true } : {}),
+        ...(!pending ? { resolved_revision: revision } : {}),
+        ...(filteredDismiss ? { dismiss: true } : {}),
+    }, send);
+}
+
+/** Keep completions separate from answerable prompts and their dismissal pushes.
+ * The phone fetches the session name with its own credentials. */
+export function sendAppleCompletion(env: Env, device: AppleDevice, sessionId: string, send: PushFetch): Promise<void> {
+    return postApplePush(env, device, 'done:' + sessionId, true, {
+        aps: { alert: { title: 'Turn complete', body: 'Your response is ready. Tap to open the session.' },
+            'mutable-content': 1, 'thread-id': sessionId, sound: 'default' },
+        completed_session_id: sessionId,
+    }, send);
+}
+
+async function postApplePush(env: Env, device: AppleDevice, collapseId: string, isAlert: boolean,
+    payload: Record<string, unknown>, send: PushFetch): Promise<void> {
+    if (!env.APNS_CREDENTIALS) return;
+    const account = JSON.parse(env.APNS_CREDENTIALS) as AppleCredentials;
+    const host = device.environment === 'sandbox' ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     const response = await send(`https://${host}/3/device/${device.token}`, {
         method: 'POST', headers: {
             authorization: `bearer ${await providerToken(account)}`, 'apns-topic': account.topic,
             'apns-push-type': isAlert ? 'alert' : 'background', 'apns-priority': isAlert ? '10' : '5',
-            'apns-collapse-id': sessionId, 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300),
+            'apns-collapse-id': collapseId, 'apns-expiration': String(Math.floor(Date.now() / 1000) + 300),
             'content-type': 'application/json',
-        }, body: JSON.stringify({
-            aps,
-            session_id: sessionId,
-            ...(pending ? { question: !!state.question } : {}),
-            ...(pending && update ? { silent_update: true } : {}),
-            ...(!pending ? { resolved_revision: revision } : {}),
-            ...(filteredDismiss ? { dismiss: true } : {}),
-        }), signal: AbortSignal.timeout(10000),
+        }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
     });
     if (response.ok) return;
     const result = await response.json() as { reason?: string; timestamp?: number };

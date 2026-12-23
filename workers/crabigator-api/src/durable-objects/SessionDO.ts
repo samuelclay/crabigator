@@ -2,7 +2,7 @@ import { SessionArchive } from './session-archive';
 import { cleanRecap, cleanRecapEvent, hasRecapContent } from '../recap';
 import { cleanSessionTitle, cleanTitleHistory } from '../title';
 import { SESSION_DISCONNECT_GRACE_MS } from '../session-presence';
-import { notifyMobilePrompt } from '../mobile-push';
+import { notifyMobileCompletion, notifyMobilePrompt } from '../mobile-push';
 import { loadToplineHistory } from '../topline';
 import type {
     SessionEvent,
@@ -89,6 +89,10 @@ interface PersistentState {
     /** A cleared structured prompt must not become a generic question at Stop. */
     unstructuredAttentionBlocked?: boolean;
     attentionPromptCount?: number;
+    /** Missing entries mean only prompts composed on that phone. */
+    completionModes?: Record<string, 'all' | 'off'>;
+    pendingPhonePrompt?: { mobileId: string; sentAt: number };
+    completionTurn?: { id: string; mobileId?: string };
     notificationId?: string;
     notificationPrompt?: string;
     notificationTurn?: number;
@@ -413,6 +417,8 @@ export class SessionDO implements DurableObject {
             }
             case '/answer':
                 return this.handleAnswer(request);
+            case '/completion-preference':
+                return this.handleCompletionPreference(request);
             case '/key':
                 return this.handleKey(request);
             case '/key-sequence':
@@ -1028,6 +1034,7 @@ export class SessionDO implements DurableObject {
         let suppressBroadcast = false;
         let attentionTurnChanged = false;
         let newQuestion = false;
+        let completed: PersistentState['completionTurn'];
         const postBroadcastEvents: SessionEvent[] = [];
 
         // Update local state based on event type
@@ -1037,6 +1044,17 @@ export class SessionDO implements DurableObject {
                     const previousState = this.persistentState.state;
                     this.persistentState.state = event.state;
                     persistentChanged = true;
+                    // Questions and permission dialogs suspend the same turn. Replaying
+                    // a completed session on connect must never create a new alert.
+                    if (event.state === 'thinking' && !this.persistentState.completionTurn) {
+                        this.startCompletionTurn();
+                    } else if (event.state === 'complete') {
+                        completed = this.persistentState.completionTurn;
+                        this.persistentState.completionTurn = undefined;
+                    } else if (event.state === 'ready' || event.state === 'interrupted') {
+                        this.persistentState.completionTurn = undefined;
+                        this.persistentState.pendingPhonePrompt = undefined;
+                    }
                     if (event.state === 'ready' || event.state === 'complete') {
                         this.persistentState.unstructuredAttentionBlocked = false;
                     }
@@ -1248,6 +1266,10 @@ export class SessionDO implements DurableObject {
                     && (previousPrompts === undefined || stats.prompts > previousPrompts)) {
                     this.persistentState.attentionPromptCount = stats.prompts;
                     persistentChanged = true;
+                    // A queued prompt can start without a second thinking event.
+                    if (previousPrompts !== undefined && this.persistentState.pendingPhonePrompt) {
+                        this.startCompletionTurn();
+                    }
                     if (previousPrompts !== undefined && this.persistentState.currentPrompt === null) {
                         // Thinking is also emitted while an answered dialog closes.
                         // Only a new user turn (or ready/complete) resets its latch.
@@ -1409,6 +1431,12 @@ export class SessionDO implements DurableObject {
         // no longer trigger storage writes
         if (persistentChanged) {
             await this.state.storage.put('persistentState', this.persistentState);
+        }
+        if (completed) {
+            const modes = this.persistentState.completionModes ?? {};
+            const recipients = Object.keys(modes).filter(id => modes[id] === 'all');
+            if (completed.mobileId && !modes[completed.mobileId]) recipients.push(completed.mobileId);
+            if (recipients.length) this.notifyCompletion(completed.id, recipients);
         }
 
         // Broadcast to all dashboard viewers (still immediate for real-time feel)
@@ -1851,15 +1879,49 @@ export class SessionDO implements DurableObject {
         }
     }
 
-    /**
-     * Handle answer from mobile, forward to desktop
-     */
+    private async handleCompletionPreference(request: Request): Promise<Response> {
+        const mobileId = request.headers.get('X-Mobile-Id');
+        if (!mobileId) return Response.json({ error: 'Missing phone' }, { status: 400 });
+        const state = this.persistentState;
+        if (request.method === 'POST') {
+            const body = await request.json<{ mode?: unknown }>().catch(() => null);
+            const mode = body?.mode;
+            if (mode !== 'all' && mode !== 'phone' && mode !== 'off') {
+                return Response.json({ error: 'Invalid completion setting' }, { status: 400 });
+            }
+            if (mode === 'phone') delete state.completionModes?.[mobileId];
+            else state.completionModes = { ...state.completionModes, [mobileId]: mode };
+            // Allow watching a turn already in progress during an app upgrade.
+            if (mode === 'all' && this.visibleState() === 'thinking' && !state.completionTurn) {
+                this.startCompletionTurn();
+            }
+            await this.state.storage.put('persistentState', state);
+        }
+        return Response.json({ mode: state.completionModes?.[mobileId] ?? 'phone' });
+    }
+
+    private startCompletionTurn(): void {
+        const pending = this.persistentState.pendingPhonePrompt;
+        this.persistentState.pendingPhonePrompt = undefined;
+        // Don't attach an abandoned send to an unrelated desktop prompt later.
+        const mobileId = pending && Date.now() - pending.sentAt < 120_000 ? pending.mobileId : undefined;
+        this.persistentState.completionTurn = { id: crypto.randomUUID(), mobileId };
+    }
+
+    private notifyCompletion(turnId: string, recipients: string[]): void {
+        if (!this.sessionInfo?.group_id) return;
+        this.state.waitUntil(notifyMobileCompletion(this.env, this.sessionInfo.group_id, this.sessionInfo.id,
+            turnId, recipients, this.normalizedTitle(this.persistentState.lastTitle))
+            .catch(error => console.error('Completion notification failed:', error)));
+    }
+
+    /** Handle answer from mobile, forward to desktop. */
     private async handleAnswer(request: Request): Promise<Response> {
         if (request.method !== 'POST') {
             return new Response('Method not allowed', { status: 405 });
         }
 
-        let body: { text: string; expected_prompt_revision?: number };
+        let body: { text: string; expected_prompt_revision?: number; phone_prompt?: boolean };
         try {
             body = await request.json();
         } catch {
@@ -1872,7 +1934,7 @@ export class SessionDO implements DurableObject {
         const stalePrompt = this.checkPromptRevision(body.expected_prompt_revision);
         if (stalePrompt) return stalePrompt;
 
-        if (!body.text) {
+        if (typeof body.text !== 'string' || !body.text) {
             return new Response(
                 JSON.stringify({ error: 'Missing text', code: 'MISSING_TEXT' }),
                 { status: 400, headers: { 'Content-Type': 'application/json' } }
@@ -1895,6 +1957,11 @@ export class SessionDO implements DurableObject {
             const excludeMobileId = request.headers.get('X-Answer-Mobile-Id') || undefined;
             const intermediate = this.isIntermediatePromptAction();
             this.sendToDesktop(message);
+            if (body.phone_prompt === true && excludeMobileId && body.expected_prompt_revision === undefined
+                && !this.hasPendingAttention() && !/^\s*\/[\w-]+(?:\s|$)/.test(body.text)) {
+                this.persistentState.pendingPhonePrompt = { mobileId: excludeMobileId, sentAt: Date.now() };
+                await this.state.storage.put('persistentState', this.persistentState);
+            }
             await this.consumePromptRevision(body.expected_prompt_revision, { excludeMobileId, intermediate });
         } catch (error) {
             console.error('Error sending to desktop:', error);

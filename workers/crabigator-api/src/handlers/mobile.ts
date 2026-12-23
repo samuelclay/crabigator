@@ -61,11 +61,24 @@ export async function mobileSnapshot(request: Request, env: Env, params: Record<
     const result = await stub.fetch('https://internal/snapshot');
     const snapshot = await result.json() as Record<string, unknown>;
     const terminal = new URL(request.url).searchParams.get('terminal') === '1';
-    return jsonResponse({ id: snapshot.id, title: snapshot.title, state: snapshot.state,
+    return jsonResponse({ id: snapshot.id, title: snapshot.title, state: snapshot.state, platform: snapshot.platform,
         desktop_connected: snapshot.desktop_connected, prompt: snapshot.prompt,
         notification_id: snapshot.notification_id, prompt_revision: snapshot.prompt_revision, attention_pending: snapshot.attention_pending,
         ...(terminal ? { screen: snapshot.screen, scrollback: snapshot.screen !== null || snapshot.scrollback
             ? snapshot.scrollback : null } : {}) });
+}
+
+/** A completion preference belongs to the authenticated phone and one session. */
+export async function completionPreference(request: Request, env: Env, params: Record<string, string>): Promise<Response> {
+    const access = await requireSessionAccess(request, env, params.id);
+    if ('error' in access) return access.error;
+    if (!extractToken(request)) return jsonResponse({ error: 'Mobile authentication required' }, 401);
+    const stub = env.SESSION.get(env.SESSION.idFromName(params.id));
+    return stub.fetch('https://internal/completion-preference', {
+        method: request.method,
+        headers: { 'X-Mobile-Id': access.auth.mobile_id },
+        body: request.method === 'POST' ? await request.text() : undefined,
+    });
 }
 
 /** Relay a new session through the desktop the mobile user selected. */

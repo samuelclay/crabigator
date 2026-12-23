@@ -1,5 +1,5 @@
 import { auditedPushFetch, PushOutcomeUnknownError, type PushFetch } from './notification-history';
-import { sendApplePush } from './apple-push';
+import { sendAppleCompletion, sendApplePush } from './apple-push';
 import type { Env } from './types/env';
 
 interface ServiceAccount { project_id: string; client_email: string; private_key: string }
@@ -53,16 +53,53 @@ async function accessToken(account: ServiceAccount, deadline: number): Promise<s
     return result.access_token;
 }
 
+async function linkedPushDevices(env: Env, groupId: string) {
+    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound, p.question_sound, p.supports_filter FROM mobile_push_tokens p
+        JOIN linked_devices l ON l.mobile_id = p.mobile_id AND l.mobile_token_hash = p.token_hash
+        JOIN devices d ON d.id = l.desktop_id
+        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number; question_sound: number | null; supports_filter: number }>();
+    return rows.results;
+}
+
+// Provider acceptance is not device receipt. Interrupted sends remain recorded
+// as unknown rather than being retried and potentially duplicating an alert.
+async function finishDelivery(env: Env, id: string): Promise<void> {
+    await env.DB.prepare(`UPDATE notification_deliveries SET status = COALESCE(
+        (SELECT status FROM notification_attempts WHERE delivery_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1),
+        'failed'), completed_at = ? WHERE id = ?`)
+        .bind(id, Date.now(), id).run();
+}
+
+export async function notifyMobileCompletion(env: Env, groupId: string, sessionId: string,
+    turn: string, recipients: string[], title: string | null): Promise<void> {
+    if (!env.APNS_CREDENTIALS || !recipients.length) return;
+    const devices = await linkedPushDevices(env, groupId);
+    await Promise.all(devices.map(async device => {
+        if (device.platform !== 'ios' || !recipients.includes(device.mobile_id)
+            || !await env.TOKENS.get(`mobile:${device.token_hash}`)) return;
+        const claim = await env.DB.prepare(`INSERT INTO notification_deliveries
+            (id, group_id, session_id, mobile_id, platform, environment, notification_key, kind,
+             prompt_revision, session_title, created_at)
+            VALUES (?, ?, ?, ?, 'ios', ?, ?, 'completion', 0, ?, ?)
+            ON CONFLICT(group_id, session_id, mobile_id, notification_key, kind) DO NOTHING RETURNING id`)
+            .bind(crypto.randomUUID(), groupId, sessionId, device.mobile_id, device.environment,
+                turn, title, Date.now()).first<{ id: string }>();
+        if (!claim) return;
+        try {
+            await sendAppleCompletion(env, device, sessionId, auditedPushFetch(env, claim.id));
+        } finally {
+            await finishDelivery(env, claim.id);
+        }
+    }));
+}
+
 /** Push carries no prompt text. Devices fetch current prompts; resolutions also
  * carry a revision so old notifications can be removed immediately without a fetch. */
 export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: string, excludeMobileId?: string): Promise<void> {
     if (!env.FIREBASE_SERVICE_ACCOUNT && !env.APNS_CREDENTIALS) return;
     const deadline = Date.now() + 25000;
-    const rows = await env.DB.prepare(`SELECT DISTINCT p.mobile_id, p.token, p.token_hash, p.platform, p.environment, p.sound, p.question_sound, p.supports_filter FROM mobile_push_tokens p
-        JOIN linked_devices l ON l.mobile_id = p.mobile_id AND l.mobile_token_hash = p.token_hash
-        JOIN devices d ON d.id = l.desktop_id
-        WHERE d.group_id = ? AND l.revoked_at IS NULL`).bind(groupId).all<{ mobile_id: string; token: string; token_hash: string; platform: string; environment: string; sound: number; question_sound: number | null; supports_filter: number }>();
-    if (!rows.results.length) return;
+    const devices = await linkedPushDevices(env, groupId);
+    if (!devices.length) return;
     // Cache each platform's preparation independently. A provider outage must not
     // prevent the other platform from receiving its notifications.
     let firebase: Promise<{ account: ServiceAccount; bearer: string }> | undefined;
@@ -92,7 +129,7 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
     };
     const snapshot = await readSnapshot();
     const pending = Boolean(snapshot.attention_pending && snapshot.desktop_connected);
-    const deliveries = await Promise.allSettled(rows.results.map(async row => {
+    const deliveries = await Promise.allSettled(devices.map(async row => {
         // The device that just answered already updates or clears its own notification.
         if (excludeMobileId && row.mobile_id === excludeMobileId) return;
         // Revoked/expired credentials must stop background delivery as well as API access.
@@ -159,15 +196,8 @@ export async function notifyMobilePrompt(env: Env, groupId: string, sessionId: s
                 }
             }
         } finally {
-            // Provider acceptance is not device receipt. Interrupted sends remain
-            // reserved/sending; never silently label them delivered or resend them.
             // A superseded reservation can already belong to a new caller.
-            if (!superseded) {
-                await env.DB.prepare(`UPDATE notification_deliveries SET status = COALESCE(
-                    (SELECT status FROM notification_attempts WHERE delivery_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1),
-                    'failed'), completed_at = ? WHERE id = ?`)
-                    .bind(id, Date.now(), id).run();
-            }
+            if (!superseded) await finishDelivery(env, id);
         }
     }));
     const failures = deliveries.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
