@@ -4556,9 +4556,10 @@ fn symlink_session_alias(target: &str, link: &str) {
 }
 
 fn screen_waits_for_input(platform: PlatformKind, screen: &str) -> bool {
-    // Antigravity displays this footer throughout normal work. Its status line
-    // reports real confirmations and questions separately.
-    if platform == PlatformKind::Antigravity {
+    // Antigravity shows the shortcut during normal work. Codex can quote it
+    // in streamed text and diffs. Both report permissions separately, and
+    // Codex's terminal-only question menus have their own parser.
+    if matches!(platform, PlatformKind::Antigravity | PlatformKind::Codex) {
         return false;
     }
     let has_esc_cancel = |s: &str| s.contains("Esc to cancel") || s.contains("esc to cancel");
@@ -4583,6 +4584,12 @@ fn session_state_label(state: SessionState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_does_not_turn_quoted_shortcuts_into_permissions() {
+        let output = "• The terminal displays “esc to cancel” while working.\n› Ask Codex anything";
+        assert!(!screen_waits_for_input(PlatformKind::Codex, output));
+    }
 
     #[test]
     fn antigravity_cancel_footer_is_not_a_permission_request() {
