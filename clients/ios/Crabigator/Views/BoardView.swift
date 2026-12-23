@@ -1036,10 +1036,18 @@ struct ToplineRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(entry.text)
-                if let meta = metaLine(title: title, repo: repo, branch: branch, machine: machine) {
+                if !title.isEmpty {
+                    Text(title)
+                        .boardFont(12)
+                        .foregroundStyle(Crab.title)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let meta = metaLine(repo: repo, branch: branch, machine: machine) {
                     meta
                         .boardFont(12)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1076,9 +1084,8 @@ struct ToplineRow: View {
         }
         .contentShape(Rectangle())
     }
-    private func metaLine(title: String, repo: String, branch: String, machine: String) -> Text? {
+    private func metaLine(repo: String, branch: String, machine: String) -> Text? {
         var parts: [Text] = []
-        if !title.isEmpty { parts.append(Text(title).foregroundColor(Crab.title)) }
         if !repo.isEmpty { parts.append(Text(repo).foregroundColor(Crab.yellow)) }
         if !branch.isEmpty { parts.append(Text("⎇ " + branch).foregroundColor(Crab.branch)) }
         if !machine.isEmpty { parts.append(Text(machine).foregroundColor(Crab.computer(machine))) }
