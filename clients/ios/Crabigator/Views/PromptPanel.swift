@@ -49,10 +49,13 @@ struct PromptPanel: View {
         .system(size: textSize * points / 14, weight: weight, design: design)
     }
     var body: some View {
+        ScrollViewReader { proxy in panel(proxy) }
+    }
+    private func panel(_ proxy: ScrollViewProxy) -> some View {
         let isQuestion = prompt.text("prompt_type") == "question"
         let multi = PromptActions.question(prompt)?.bool("multi_select") == true
         let customSelected = PromptActions.isCustomSelected(prompt)
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let counter = PromptActions.pageCounter(prompt) {
                     let canBack = PromptActions.canGoBack(prompt)
@@ -136,7 +139,7 @@ struct PromptPanel: View {
                             .contentShape(RoundedRectangle(cornerRadius: 6))
                             .onTapGesture { focused = true }
                         IconButton(icon: "arrow.up", label: "Send answer", enabled: !disabled && !text.isEmpty) { act(text: text) }
-                    }
+                    }.revealWriteIn(whenFocused: focused, in: proxy)
                 }
                 if multi && prompt["review"] == nil {
                     Button { act(submit: true) } label: {
@@ -148,6 +151,7 @@ struct PromptPanel: View {
                 if let error { Text(error).font(font(12)).foregroundStyle(Crab.red) }
             }.padding(12)
         }.frame(maxHeight: 280).background(Crab.orange.opacity(0.06))
+            .accessibilityIdentifier("Prompt panel")
             .onAppear { text = prompt.text("custom_text") }
             .onChange(of: PromptActions.pageID(prompt)) { _, _ in text = prompt.text("custom_text") }
             .onChange(of: prompt.text("custom_text")) { _, next in if !focused && !next.isEmpty { text = next } }

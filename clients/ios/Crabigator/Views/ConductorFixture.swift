@@ -50,6 +50,16 @@ struct AdaptiveLayoutFixture: View {
                 model.stream.screenLoaded = true
                 model.stream.connected = true
                 model.stream.desktopStatusKnown = true
+                if let platform = ProcessInfo.processInfo.environment["CRABIGATOR_TEST_WRITE_IN"] {
+                    model.stream.selected?.platform = platform
+                    let options = ["List", "Cards", "Grid"].map { ["label": $0, "description": "Show stories in this layout."] }
+                    let question: JSON = ["question": "Which layout should we use?", "options": options,
+                                          "allows_other": true, "multi_select": platform == "claude"]
+                    var prompt: JSON = ["prompt_type": "question", "current_question": 0, "questions": [question]]
+                    if platform != "claude" { prompt["ui"] = platform == "codex" ? "codex_sync" : platform }
+                    model.stream.prompt = prompt
+                    model.stream.revision = 1
+                }
                 if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_SAMPLE"] == "1", let session = model.sessions.first(where: { $0.id == id }) { model.stream.details = Self.sampleDetails(session) }
             }
     }

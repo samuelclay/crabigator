@@ -248,8 +248,26 @@ struct BrandHeader: View {
     }
 }
 
-/// A growing multi-line text box. Return sends; hardware Shift+Return adds a line. SwiftUI's
-/// vertical TextField consumes a hardware Return before `onKeyPress` sees it.
+extension View {
+    /// Focus can arrive before the keyboard shrinks the question panel. Recheck
+    /// after that resize and when the answer wraps, without following every keystroke.
+    func revealWriteIn(whenFocused focused: Bool, in proxy: ScrollViewProxy?) -> some View {
+        let target = "write-in-answer"
+        return id(target)
+            .onChange(of: focused) { _, editing in
+                if editing { proxy?.scrollTo(target, anchor: .center) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if focused { proxy?.scrollTo(target, anchor: .center) }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                if focused { proxy?.scrollTo(target, anchor: .center) }
+            }
+    }
+}
+
+/// A growing multi-line text box. Return sends and hardware Shift+Return adds a line.
+/// SwiftUI's vertical TextField consumes a hardware Return before `onKeyPress` sees it.
 struct MessageField: View {
     var placeholder: String
     var accessibilityName: String? = nil

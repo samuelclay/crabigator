@@ -3,6 +3,41 @@ import XCTest
 /// Opt-in checks of how iOS presents a prompt notification. The app posts a
 /// local notification through the same code the service extension uses.
 final class NotificationTests: XCTestCase {
+    func testWriteInStaysVisibleAboveKeyboard() {
+        continueAfterFailure = false
+        for ui in ["codex", "claude", "antigravity"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["CRABIGATOR_TEST_LAYOUT"] = "1"
+            app.launchEnvironment["CRABIGATOR_TEST_OPEN"] = "session"
+            app.launchEnvironment["CRABIGATOR_TEST_WRITE_IN"] = ui
+            app.launch()
+            let panel = app.scrollViews["Prompt panel"]
+            let field = app.textViews["Your answer"]
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout: 8))
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            let before = panel.frame
+            field.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            func checkAnswer() {
+                let visible = panel.frame.intersection(app.frame)
+                let answer = field.frame
+                XCTAssertLessThanOrEqual(visible.maxY, keyboard.frame.minY + 1, ui)
+                XCTAssertGreaterThanOrEqual(answer.minY, visible.minY - 1, ui)
+                XCTAssertLessThanOrEqual(answer.maxY, visible.maxY + 1, ui)
+                XCTAssertTrue(field.isHittable)
+            }
+            capture(ui + " write-in after keyboard")
+            XCTAssertLessThan(panel.frame.maxY, before.maxY)
+            checkAnswer()
+            let draft = "Use a custom layout with a wide image and a short summary for each story. Keep the author and date under the title."
+            field.typeText(draft)
+            XCTAssertEqual(field.value as? String, draft)
+            capture(ui + " multiline answer")
+            checkAnswer()
+        }
+    }
+
     func testInterviewPreviewAdvancesEveryPageAndKeepsDrafts() {
         continueAfterFailure = false
         let app = XCUIApplication()

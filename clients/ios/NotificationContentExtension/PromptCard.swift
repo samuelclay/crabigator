@@ -211,7 +211,7 @@ struct PromptCard: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView { PromptCardContent(model: model) }.scrollBounceBehavior(.basedOnSize)
+            ScrollView { PromptCardContent(model: model, scrollProxy: proxy) }.scrollBounceBehavior(.basedOnSize)
                 // Bring the active question into view when advancing or opening mid-set.
                 .task(id: scrollState) {
                     let state = scrollState
@@ -258,6 +258,7 @@ struct PromptCard: View {
 
 struct PromptCardContent: View {
     @ObservedObject var model: PromptCardModel
+    var scrollProxy: ScrollViewProxy?
     @State private var reply = ""
     @State private var focused = false
     private var replyIdentity: Data? {
@@ -314,6 +315,7 @@ struct PromptCardContent: View {
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(customSelected ? Crab.orange.opacity(0.75) : .clear))
                     .contentShape(RoundedRectangle(cornerRadius: 8))
                     .onTapGesture { focused = true }
+                    .revealWriteIn(whenFocused: focused, in: scrollProxy)
                 Button { model.reply(reply) } label: {
                     Text("Send answer").font(.system(size: 14, weight: .semibold)).padding(.horizontal, 14).padding(.vertical, 8)
                         .foregroundStyle(Crab.ink).background(Crab.orange, in: RoundedRectangle(cornerRadius: 8))
