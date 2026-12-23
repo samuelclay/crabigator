@@ -1,5 +1,5 @@
 import { env, evictDurableObject, runInDurableObject } from 'cloudflare:test';
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { hmacSign } from '../src/auth/tokens';
 import { listSessions } from '../src/handlers/sessions';
 import { registerDevice } from '../src/handlers/devices';
@@ -8,7 +8,7 @@ import { getPrBoard } from '../src/handlers/pr-board';
 import type { Env } from '../src/types/env';
 import { ensureAccountSchema } from './schema';
 
-it('returns session statistics for standalone sessions and ended PR sessions', async () => {
+beforeAll(async () => {
     const testEnv = env as Env;
     await ensureAccountSchema(testEnv);
     await testEnv.DB.batch([
@@ -20,6 +20,49 @@ it('returns session statistics for standalone sessions and ended PR sessions', a
         testEnv.DB.prepare('CREATE TABLE pr_overrides (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, scope_key TEXT, disposition TEXT)'),
         testEnv.DB.prepare('CREATE TABLE watched_prs (group_key TEXT, owner TEXT, repo TEXT, number INTEGER, url TEXT, added_at INTEGER, data TEXT, refreshed_at INTEGER)'),
     ]);
+});
+
+it('labels idle sessions by assistant until a turn is sent or restored, even in a populated worktree', async () => {
+    const testEnv = env as Env;
+    const secret = 'a'.repeat(64);
+    const now = Math.floor(Date.now() / 1000);
+    await testEnv.DB.prepare("INSERT INTO devices (id, secret_hash, group_id) VALUES ('new-device', ?, 'new-group')").bind(secret).run();
+    const names = ['Antigravity', 'Codex', 'Claude', 'OpenCode', 'Grok'];
+    for (const name of names) {
+        await testEnv.DB.prepare(`INSERT INTO sessions
+            (id, device_id, client_session_id, cwd, platform, state, is_active, started_at, last_seen_at, titles, branch)
+            VALUES (?, 'new-device', ?, '/src/app/.worktree/redesign', ?, 'ready', 1, ?, ?, ?, 'redesign')`)
+            .bind(name, name, name.toLowerCase(), now, now, JSON.stringify(['Open PR for reader redesign'])).run();
+    }
+    const read = async () => {
+        const path = '/api/prs/board', timestamp = String(Date.now());
+        const response = await getPrBoard(new Request('https://example.com' + path, { headers: {
+            'X-Device-Id': 'new-device', 'X-Timestamp': timestamp,
+            'X-Signature': await hmacSign(secret, `GET:${path}:${timestamp}`),
+        } }), testEnv);
+        return (await response.json() as any).sessions;
+    };
+    const fresh = await read();
+    for (const name of names) {
+        const title = `New ${name} session`;
+        expect(fresh).toContainEqual(expect.objectContaining({
+            session_id: name, is_new: true, title,
+            topline: expect.objectContaining({ text: title, kind: 'ready', needs_you: false }),
+        }));
+    }
+    await testEnv.DB.batch([
+        testEnv.DB.prepare("UPDATE sessions SET prompts = 1 WHERE id = 'Claude'"),
+        testEnv.DB.prepare("UPDATE sessions SET completions_changed_at = 100 WHERE id = 'Codex'"),
+        testEnv.DB.prepare("UPDATE sessions SET tool_calls = 1 WHERE id = 'Antigravity'"),
+        testEnv.DB.prepare("UPDATE sessions SET recap = ? WHERE id = 'OpenCode'").bind(JSON.stringify({ headline: 'Restored work', generated_at: 1000 })),
+    ]);
+    const after = await read();
+    expect(after.filter((s: any) => s.is_new).map((s: any) => s.session_id)).toEqual(['Grok']);
+    expect(after.find((s: any) => s.session_id === 'Claude').title).toBe('Open PR for reader redesign');
+});
+
+it('returns session statistics for standalone sessions and ended PR sessions', async () => {
+    const testEnv = env as Env;
     const secret = 'b'.repeat(64);
     await testEnv.DB.prepare("INSERT INTO devices (id, secret_hash, group_id, name, display_name) VALUES ('stats-device', ?, 'stats-group', 'ClayMacStudio.local', 'ClayMac Studio')").bind(secret).run();
     for (const active of [0, 1]) {

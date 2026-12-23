@@ -312,7 +312,9 @@ interface BoardEntry {
         prompts_changed_at: number;
         /** When the session's completion count last changed, as Unix seconds. */
         completions_changed_at: number;
-        /** The session's current terminal title (last of the titles history). */
+        /** True until the first turn in a new, idle session. */
+        is_new: boolean;
+        /** The assistant label for a new session, otherwise the current terminal title. */
         title: string;
         /** Unix ms when that title was set; 0 when unknown. */
         title_set_at: number;
@@ -336,6 +338,10 @@ interface BoardEntry {
 }
 
 type BoardSession = BoardEntry['sessions'][number];
+
+const assistantNames = {
+    antigravity: 'Antigravity', claude: 'Claude', codex: 'Codex', grok: 'Grok', opencode: 'OpenCode',
+};
 
 function sessionTitle(raw: string | null, platform?: string | null): string {
     return latestSessionTitle(raw, platform);
@@ -443,6 +449,7 @@ function boardSession(row: BoardSessionRow, primary: boolean): BoardSession {
         },
         prompts_changed_at: row.prompts_changed_at || 0,
         completions_changed_at: row.completions_changed_at || 0,
+        is_new: false,
         title: sessionTitle(row.titles, row.platform),
         title_set_at: row.titles_changed_at || 0,
         uncommitted: row.uncommitted_files || 0,
@@ -882,6 +889,13 @@ async function buildPrBoard(
             session.flow = flows.get(session.session_id) ?? null;
             const liveState = states.get(session.session_id);
             if (liveState) session.state = liveState;
+            // A worktree's branch, PR and terminal title can all predate the first prompt.
+            // Retained turn timestamps and recaps also protect resumed conversations.
+            const stats = session.stats;
+            session.is_new = session.state === 'ready' && !prompts.has(session.session_id)
+                && !session.recap && !session.prompts_changed_at && !session.completions_changed_at
+                && stats.prompts === 0 && stats.completions === 0 && !stats.tools && !stats.compressions;
+            if (session.is_new) session.title = `New ${assistantNames[session.platform]} session`;
         }
     }
 
@@ -905,7 +919,8 @@ async function buildPrBoard(
             uniqueSessions.set(session.session_id, session);
         }
     }
-    const toplineInputs: ToplineSessionInput[] = [...uniqueSessions.values()].map(session => {
+    const conversations = [...uniqueSessions.values()].filter(session => !session.is_new);
+    const toplineInputs: ToplineSessionInput[] = conversations.map(session => {
         const sessionPrs = prsBySession.get(session.session_id) ?? [];
         const prActivity = sessionPrs.reduce(
             (best, pr) => Math.max(best, Math.floor((pr.updated_at || 0) / 1000), Math.floor((pr.last_mentioned_at || 0) / 1000)),
@@ -946,7 +961,9 @@ async function buildPrBoard(
     });
     const nowSec = Math.floor(Date.now() / 1000);
     for (const session of markPool) {
-        const base = toplines.get(session.session_id) ?? null;
+        const base: SessionTopline | null = session.is_new
+            ? { text: session.title, kind: 'ready', needs_you: false, updated_at: session.started_at }
+            : toplines.get(session.session_id) ?? null;
         const donePromptAt = donePromptAtBySession.get(session.session_id);
         const livePrompt = session.active ? (prompts.get(session.session_id) ?? null) : null;
         const liveAttention = session.active && (
