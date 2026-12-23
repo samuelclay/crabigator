@@ -2,6 +2,54 @@ import XCTest
 import UIKit
 
 final class NavigationTests: XCTestCase {
+    func testDividerRemembersBookAndFlatSplitsIndependently() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CRABIGATOR_TEST_LAYOUT"] = "1"
+        app.launchEnvironment["CRABIGATOR_TEST_OPEN"] = "session"
+        app.launchEnvironment["CRABIGATOR_TEST_GUTTER"] = "1"
+        let handle = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Session width'")).firstMatch
+        let terminal = app.textViews["terminal-output"]
+        func open(book: Bool, right: Bool = false) throws {
+            app.launchEnvironment["CRABIGATOR_TEST_BOOK"] = book ? "1" : "0"
+            app.launchEnvironment["CRABIGATOR_TEST_RIGHT_SIDEBAR"] = right ? "1" : "0"
+            app.launch()
+            XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+            if app.frame.width < 720 { throw XCTSkip("Requires a wide display with room to resize both panes") }
+            XCTAssertTrue(handle.waitForExistence(timeout: 5))
+            if right {
+                XCTAssertEqual(terminal.frame.minX, app.frame.minX, accuracy: 1)
+                XCTAssertEqual(terminal.frame.maxX, handle.frame.midX, accuracy: 1)
+            } else {
+                XCTAssertEqual(terminal.frame.maxX, app.frame.maxX, accuracy: 1)
+                XCTAssertEqual(terminal.frame.minX, handle.frame.midX, accuracy: 1)
+                XCTAssertLessThanOrEqual(app.buttons["Session view"].frame.maxX, app.frame.maxX - 84)
+            }
+        }
+        func resize(by distance: CGFloat) -> CGFloat {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let width = terminal.frame.width
+            start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)))
+            XCTAssertEqual(terminal.frame.width, width - distance, accuracy: 5)
+            return terminal.frame.width
+        }
+        try open(book: false)
+        handle.doubleTap()
+        let flat = resize(by: -32)
+        try open(book: true)
+        handle.doubleTap()
+        XCTAssertEqual(handle.frame.midX, app.frame.midX, accuracy: 1)
+        let book = resize(by: -24)
+        try open(book: false)
+        XCTAssertEqual(terminal.frame.width, flat, accuracy: 1)
+        handle.doubleTap()
+        try open(book: true, right: true)
+        XCTAssertEqual(terminal.frame.width, book, accuracy: 1)
+        handle.doubleTap()
+        app.buttons["Expand List / PR board"].tap()
+        XCTAssertTrue(handle.waitForNonExistence(timeout: 5))
+    }
+
     func testLayoutRetainsSessionAndDraftAcrossRotation() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

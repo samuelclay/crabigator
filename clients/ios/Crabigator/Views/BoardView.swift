@@ -100,6 +100,7 @@ struct BoardView: View {
     @Binding var expanded: Bool
     var wide: Bool
     @Binding var searching: Bool
+    var headerInset: CGFloat = 0
     var select: (Session, [Session]) -> Void
     @State private var query = ""
     @State private var viewPanel = false
@@ -288,7 +289,9 @@ struct BoardView: View {
                 #if !targetEnvironment(macCatalyst)
                 .overlay(alignment: tabletop ? .bottom : .top) {
                     if !rightRail {
-                        header(mark: controlWidth >= 264 || !canExpand).frame(maxWidth: floatingToolbar ? toolbarWidth : .infinity)
+                        header(mark: controlWidth - headerInset >= 264 || !canExpand)
+                            .padding(model.preferences.sidebarRight ? .trailing : .leading, headerInset)
+                            .frame(maxWidth: floatingToolbar ? toolbarWidth : .infinity)
                             .contentShape(Rectangle()).simultaneousGesture(TapGesture().onEnded {})
                             .background { if floatingToolbar { Capsule().fill(.ultraThinMaterial).overlay(Capsule().strokeBorder(Color.white.opacity(0.12))).shadow(color: .black.opacity(0.25), radius: 8, y: 3) } }
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.36), value: floatingToolbar)
@@ -332,6 +335,8 @@ struct BoardView: View {
         return false
     }
     private func controlRegionWidth(in geometry: GeometryProxy) -> CGFloat {
+        // A resized sidebar can cross the crease by just a few points.
+        guard fullScreen else { return geometry.size.width }
         if #available(iOS 27.1, *), let fold = geometry.reservedRegions(kind: .division).first(where: { $0.frame.height > $0.frame.width }),
            fold.frame.minX > 0, fold.frame.maxX < geometry.size.width {
             return geometry.size.width - fold.frame.maxX - fold.margins.trailing

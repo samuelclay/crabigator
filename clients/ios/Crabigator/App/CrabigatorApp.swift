@@ -150,6 +150,9 @@ struct RootView: View {
     @State private var outgoingOffset: CGFloat = 0
     @State private var navigation = 0
     @State private var searching = false
+    @AppStorage("sessionSplit.flat") private var flatSplit = 0.0
+    @AppStorage("sessionSplit.book") private var bookSplit = 0.0
+    @GestureState private var dividerDrag: CGFloat?
     init(model: SessionModel, conductor: ConductorModel? = nil) {
         self.model = model
         _conductor = StateObject(wrappedValue: conductor ?? ConductorModel())
@@ -194,22 +197,15 @@ struct RootView: View {
             if !model.paired {
                 OnboardingView(model: model)
             } else {
-                GeometryReader { geometry in
-                    let columns = columns(in: geometry)
+                GeometryReader { safe in
                     if horizontalSizeClass != .regular {
                         PhoneNavigation(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, searching: $searching)
                             .ignoresSafeArea(.container, edges: [.leading, .trailing])
                     } else {
-                        ZStack(alignment: model.preferences.sidebarRight ? .trailing : .leading) {
-                            HStack(spacing: 0) {
-                                if !model.preferences.sidebarRight { Spacer().frame(width: columns.sidebar + columns.gap) }
-                                detail(wide: true, width: columns.detail).frame(maxWidth: .infinity)
-                                if model.preferences.sidebarRight { Spacer().frame(width: columns.sidebar + columns.gap) }
-                            }
-                            BoardView(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded, wide: true, searching: $searching) { session, order in select(session, order: order, width: columns.detail) }
-                                .frame(width: model.navigation.expanded ? geometry.size.width : columns.sidebar)
-                                .animation(.easeInOut(duration: 0.36), value: model.navigation.expanded)
-                        }.clipped()
+                        GeometryReader { geometry in
+                            splitView(in: geometry, safe: safe.safeAreaInsets)
+                        }
+                        .ignoresSafeArea(.container, edges: model.navigation.expanded ? [] : .horizontal)
                     }
                 }
             }
@@ -219,15 +215,72 @@ struct RootView: View {
             .accessibilityHidden(model.paired && model.navigation.conductor)
             .overlay { if model.paired && model.navigation.conductor { ConductorView(model: model, conductor: conductor) } }
     }
-    private func columns(in geometry: GeometryProxy) -> SessionColumns {
-        if #available(iOS 27.1, *), let fold = geometry.reservedRegions(kind: .division).first(where: { $0.frame.height > $0.frame.width }) {
-            let frame = CGRect(x: fold.frame.minX - fold.margins.leading, y: fold.frame.minY,
-                               width: fold.frame.width + fold.margins.leading + fold.margins.trailing, height: fold.frame.height)
-            return SessionColumns(width: geometry.size.width, sidebarRight: model.preferences.sidebarRight, division: frame)
+    private func bookFold(in geometry: GeometryProxy) -> CGRect? {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_BOOK"] == "1" {
+            return CGRect(x: geometry.size.width / 2 - 12, y: 0, width: 24, height: geometry.size.height)
         }
-        return SessionColumns(width: geometry.size.width, sidebarRight: model.preferences.sidebarRight)
+        #endif
+        if #available(iOS 27.1, *) {
+            return geometry.reservedRegions(kind: .division).first {
+                $0.frame.height > $0.frame.width && $0.frame.minX > 0 && $0.frame.maxX < geometry.size.width
+            }?.frame
+        }
+        return nil
     }
-    @ViewBuilder func detail(wide: Bool, width: CGFloat) -> some View {
+    private func splitView(in geometry: GeometryProxy, safe: EdgeInsets) -> some View {
+        let fold = bookFold(in: geometry)
+        let split = fold == nil ? $flatSplit : $bookSplit
+        let right = model.preferences.sidebarRight
+        let expanded = model.navigation.expanded
+        let boardInset = expanded ? 0 : (right ? safe.trailing : safe.leading)
+        let columns = SessionColumns(width: geometry.size.width, sidebarRight: right, division: fold,
+                                     fraction: split.wrappedValue, boardInset: boardInset)
+        let sidebar = columns.dragged(by: dividerDrag ?? 0)
+        let detailWidth = columns.available - sidebar
+        return ZStack(alignment: right ? .trailing : .leading) {
+            detail(headerInset: right ? safe.leading : safe.trailing)
+                .frame(width: detailWidth)
+                .padding(right ? .trailing : .leading, sidebar + columns.gap)
+            BoardView(model: model, listMode: $model.navigation.listMode, expanded: $model.navigation.expanded,
+                      wide: true, searching: $searching, headerInset: boardInset) { session, order in
+                select(session, order: order, width: detailWidth)
+            }
+            .frame(width: expanded ? geometry.size.width : sidebar)
+            .clipped()
+            .animation(.easeInOut(duration: 0.36), value: expanded)
+            if !expanded && columns.canResize {
+                divider(columns, split: split, sidebar: sidebar)
+                    .id(fold != nil)
+                    .offset(x: (right ? -1 : 1) * (sidebar + columns.gap / 2 - 22))
+            }
+        }.clipped()
+    }
+    private func divider(_ columns: SessionColumns, split: Binding<Double>, sidebar: CGFloat) -> some View {
+        let dragging = dividerDrag != nil
+        return ZStack {
+            Crab.line.frame(width: columns.gap).allowsHitTesting(false)
+            Capsule()
+                .fill(dragging ? Crab.orange : Crab.dim)
+                .frame(width: dragging ? 6 : 5, height: 44)
+                .background(Capsule().fill(Crab.ink).padding(-3))
+                .frame(width: 44, height: 88)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($dividerDrag) { value, delta, _ in delta = value.translation.width }
+                    .onEnded { value in split.wrappedValue = columns.dragged(by: value.translation.width) / columns.available })
+                .onTapGesture(count: 2) { split.wrappedValue = 0 }
+                .accessibilityElement()
+                .accessibilityLabel("Session width")
+                .accessibilityValue(Text(Double(1 - sidebar / columns.available), format: .percent.precision(.fractionLength(0))))
+                .accessibilityAdjustableAction { direction in
+                    let delta = direction == .increment ? -0.05 : 0.05
+                    split.wrappedValue = columns.clamped(sidebar + delta * columns.available) / columns.available
+                }
+                .accessibilityAction(named: "Reset session width") { split.wrappedValue = 0 }
+        }
+    }
+    @ViewBuilder private func detail(headerInset: CGFloat) -> some View {
         ZStack {
             if model.selectionID == nil && outgoing == nil {
                 if !model.navigation.expanded {
@@ -235,11 +288,11 @@ struct RootView: View {
                 }
             } else {
                 if model.selectionID != nil {
-                    SessionDetail(model: model, stream: model.stream, wide: wide, active: !wide || !model.navigation.expanded, close: close).offset(x: pageOffset)
+                    SessionDetail(model: model, stream: model.stream, wide: true, active: !model.navigation.expanded, close: close, headerInset: headerInset).offset(x: pageOffset)
                 }
-                if let outgoing { SessionDetail(model: model, stream: outgoing, wide: wide, active: false, close: {}).allowsHitTesting(false).accessibilityHidden(true).offset(x: outgoingOffset) }
+                if let outgoing { SessionDetail(model: model, stream: outgoing, wide: true, active: false, close: {}, headerInset: headerInset).allowsHitTesting(false).accessibilityHidden(true).offset(x: outgoingOffset) }
             }
-        }.background(Crab.ink).clipped().accessibilityHidden(wide && model.navigation.expanded)
+        }.background(Crab.ink).clipped().accessibilityHidden(model.navigation.expanded)
     }
     func close() {
         navigation += 1; let epoch = navigation
@@ -268,19 +321,28 @@ struct RootView: View {
     }
 }
 
-/// Column sizes use the space offered to the view, which already excludes safe areas.
+/// The fold locates the default grip. Its margins don't take space from either pane.
 struct SessionColumns {
-    let sidebar: CGFloat, gap: CGFloat, detail: CGFloat
-    init(width: CGFloat, sidebarRight: Bool, division: CGRect? = nil) {
+    let sidebar: CGFloat, gap: CGFloat, available: CGFloat
+    private let sidebarRight: Bool
+    private let limits: ClosedRange<CGFloat>
+    var detail: CGFloat { available - sidebar }
+    var canResize: Bool { limits.lowerBound < limits.upperBound }
+    init(width: CGFloat, sidebarRight: Bool, division: CGRect? = nil, fraction: Double = 0, boardInset: CGFloat = 0) {
+        self.sidebarRight = sidebarRight
+        gap = min(1, max(0, width))
+        available = max(0, width - gap)
+        let minimum = min(max(260, 212 + boardInset), available * 0.46)
+        limits = minimum...max(minimum, available - 320)
+        var desired = min(360, available * 0.42)
         if let division, division.minX > 0, division.maxX < width {
-            sidebar = sidebarRight ? width - division.maxX : division.minX
-            gap = division.width
-        } else {
-            sidebar = min(360, max(0, width - 1) * 0.42)
-            gap = min(1, width)
+            desired = (sidebarRight ? width - division.midX : division.midX) - gap / 2
         }
-        detail = max(0, width - sidebar - gap)
+        if fraction > 0 && fraction < 1 { desired = available * fraction }
+        sidebar = min(limits.upperBound, max(limits.lowerBound, desired))
     }
+    func clamped(_ width: CGFloat) -> CGFloat { min(limits.upperBound, max(limits.lowerBound, width)) }
+    func dragged(by delta: CGFloat) -> CGFloat { clamped(sidebar + (sidebarRight ? -delta : delta)) }
 }
 
 #if targetEnvironment(macCatalyst)

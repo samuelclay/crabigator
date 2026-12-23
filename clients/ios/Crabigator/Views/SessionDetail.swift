@@ -33,6 +33,7 @@ struct SessionDetail: View {
     @ObservedObject var stream: SessionStream
     var wide: Bool, active: Bool
     var close: () -> Void
+    var headerInset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.self) private var environmentValues
     @State private var pinned = true
@@ -95,6 +96,7 @@ struct SessionDetail: View {
                     VStack(spacing: 0) {
                         if !tabletop {
                             header(session)
+                                .padding(model.preferences.sidebarRight ? .leading : .trailing, headerInset)
                                 .padding(.trailing, trailingGutter)
                         }
                         Divider()
@@ -143,7 +145,7 @@ struct SessionDetail: View {
                                             screen: stream.screen,
                                             preferences: model.preferences,
                                             pinned: $pinned,
-                                            ignoreTrailingSafeArea: trailingGutter > 0,
+                                            ignoreTrailingSafeArea: trailingGutter > 0 || headerInset > 0,
                                             topTrailingInset: 0,
                                             swipe: swipeHandler
                                         ).id(session.id)

@@ -9,6 +9,11 @@ struct AdaptiveLayoutFixture: View {
     @ObservedObject var model: SessionModel
     var body: some View {
         RootView(model: model)
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_GUTTER"] == "1" {
+                    Color.clear.frame(width: 84).allowsHitTesting(false)
+                }
+            }
             .onAppear {
                 let env = ProcessInfo.processInfo.environment, sample = env["CRABIGATOR_TEST_SAMPLE"] == "1" ? Self.sampleRoster() : nil
                 model.close()
@@ -17,6 +22,7 @@ struct AdaptiveLayoutFixture: View {
                 model.navigation.expanded = true
                 if let mode = env["CRABIGATOR_TEST_MODE"] { model.navigation.listMode = mode != "prs" }
                 model.preferences = Preferences()
+                model.preferences.sidebarRight = env["CRABIGATOR_TEST_RIGHT_SIDEBAR"] == "1"
                 for key in (env["CRABIGATOR_TEST_ROWS"] ?? "").split(separator: ",").map(String.init) { for set in Preferences.Shown.allCases where set.items.contains(key) && !model.preferences.shows(key, in: set) { model.preferences.toggle(key, in: set) } }
                 model.sessions = sample?.sessions ?? (env["CRABIGATOR_TEST_COMPUTERS"] == "1" ? Self.twoComputers() : ["Add dark mode", "Improve search"].enumerated().map { index, title in
                     Session(["session_id": "layout-\(index)", "title": title, "repo_owner": "example", "repo_name": "website", "cwd": "/sample/website", "device_name": "Demo computer", "state": "complete", "platform": "codex", "started_at": Int(Date().timeIntervalSince1970), "prompts_changed_at": Int(Date().timeIntervalSince1970), "active": true])

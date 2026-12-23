@@ -1,8 +1,10 @@
 # iPhone Duo layout
 
-The app uses the window's horizontal size class to switch between a single session and a sidebar with a terminal. It uses the space SwiftUI offers after safe-area insets, including the Duo camera and status area.
+The app uses the window's horizontal size class to switch between a single session and a sidebar with a terminal. On the inner display the two panes fill the width, with a one-point divider between them. Header buttons stay clear of the camera and status area.
 
-When the inner display has an active vertical fold, both columns stop at the fold's margins. Either sidebar position follows those margins. On a flat display, the sidebar takes up to 360 points and leaves the remaining width for the terminal. Expanded-board controls and search stay on the trailing side of an active fold; continuous scrolling content can span it.
+Drag the handle between the panes to change the session width. Crabigator remembers the split separately for book mode and the flat display. Double-tap the handle to reset the current split. VoiceOver users can adjust **Session width** or choose **Reset session width**.
+
+In book mode the handle starts at the center of the vertical fold. On a flat display the sidebar starts at 42% of the available width, up to 360 points. Moving the sidebar to the other side keeps its share of the screen. Expanding the board hides the handle and keeps search and toolbar controls beside the fold.
 
 In tabletop posture, the board and session toolbars move to the bottom; the board's filter bar stays at the top. The View and Account panels open as sheets at phone widths and as popovers at tablet widths. Closing and reopening the phone retains the selected session and draft; keyboard focus may close when the navigation layout changes.
 
