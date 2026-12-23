@@ -717,6 +717,56 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(view.previous.tag, 0)
     }
 
+    @MainActor func testSmallScrollHoldsTheVisibleTerminalUntilReturningToBottom() async throws {
+        var pinned = true
+        let terminal = TerminalViewport(history: String(repeating: "Earlier output\n", count: 60),
+                                        screen: "› Current prompt\nReading here\nWorking",
+                                        preferences: Preferences(),
+                                        pinned: Binding(get: { pinned }, set: { pinned = $0 }))
+        let coordinator = terminal.makeCoordinator()
+        let view = TerminalScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        let text = view.text
+        text.isEditable = false
+        text.delegate = coordinator
+        coordinator.view = view
+        view.layoutIfNeeded()
+        coordinator.update()
+        for _ in 0..<100 where coordinator.appliedRevision == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertGreaterThan(view.bottomOffset.y, 100)
+        let visible = text.text
+        // A frame is already being parsed when the user pulls back a few points.
+        coordinator.parent.screen = "In flight"
+        coordinator.update()
+        coordinator.scrollViewWillBeginDragging(text)
+        let readingY = view.bottomOffset.y - 4
+        text.setContentOffset(CGPoint(x: 0, y: readingY), animated: false)
+        coordinator.scrollViewDidEndDragging(text, willDecelerate: false)
+        XCTAssertFalse(pinned)
+        for frame in 1...4 {
+            coordinator.parent.history = String(repeating: "Changed history\n", count: 60 + frame)
+            coordinator.parent.screen = "› New prompt \(frame)\n" + String(repeating: "New line\n", count: frame)
+            coordinator.update()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertTrue(text.text == visible, "Incoming output changed the text being read")
+            XCTAssertEqual(text.contentOffset.y, readingY, accuracy: 0.1)
+            XCTAssertFalse(view.bottomButton.isHidden)
+        }
+        // An explicit appearance change should restyle the text being read.
+        coordinator.parent.preferences.fontSize += 1
+        coordinator.update()
+        for _ in 0..<100 where coordinator.rendering { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(coordinator.appliedStyle?.fontSize, coordinator.parent.preferences.fontSize)
+        XCTAssertTrue(text.text == visible)
+        // Returning by hand must catch up even if the session has gone quiet.
+        coordinator.scrollViewWillBeginDragging(text)
+        text.setContentOffset(view.bottomOffset, animated: false)
+        coordinator.scrollViewDidEndDecelerating(text)
+        for _ in 0..<100 where coordinator.appliedRevision != coordinator.revision { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(pinned)
+        XCTAssertTrue(text.text.contains("New prompt 4"))
+        XCTAssertEqual(text.contentOffset.y, view.bottomOffset.y, accuracy: 0.5)
+    }
+
     @MainActor func testFollowButtonAnimatesWithoutUpdatesJumpingToTheEnd() async throws {
         if UIAccessibility.isReduceMotionEnabled { throw XCTSkip("Animation is disabled by Reduce Motion") }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)

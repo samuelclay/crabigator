@@ -19,11 +19,19 @@ final class ScrollPerformanceTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [coast], timeout: 5), .completed)
         print("Momentum sample: \(terminal.label)")
         XCTAssertTrue(terminal.label.contains("Coasting: true"), terminal.label)
+        let bottom = app.buttons["Scroll to bottom"]
+        XCTAssertTrue(bottom.waitForExistence(timeout: 5))
         let previous = terminal.value as? String
+        XCTAssertNotNil(previous)
         let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (terminal.value as? String) != previous
         }, object: terminal)
-        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 8), .completed, "Live output must catch up after coasting finishes")
+        XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 2), .timedOut, "Incoming frames must stay paused after coasting")
+        bottom.tap()
+        let caughtUp = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (terminal.value as? String) != previous && !bottom.exists
+        }, object: terminal)
+        XCTAssertEqual(XCTWaiter.wait(for: [caughtUp], timeout: 8), .completed, "Returning to the bottom must resume live output")
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "After coasting through incoming output"; screenshot.lifetime = .keepAlways; add(screenshot)
     }

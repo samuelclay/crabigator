@@ -93,10 +93,11 @@ struct TerminalViewport: UIViewRepresentable {
         weak var wheelGesture: UIPanGestureRecognizer?
         #endif
         var cachedWidth: CGFloat = 0
-        var appliedHistory = "", appliedStyle: Preferences?
+        var appliedHistory = "", appliedScreen = "", appliedStyle: Preferences?
         var rendering = false
         var wasPinned: Bool
         var revision = 0, appliedRevision = 0
+        private var holdingFrame: Bool { view?.follow == false && appliedRevision != 0 }
         init(_ parent: TerminalViewport) { self.parent = parent; wasPinned = parent.pinned }
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case let .link(url) = textItem.content else { return defaultAction }
@@ -130,8 +131,15 @@ struct TerminalViewport: UIViewRepresentable {
             // Keep only the latest source while the user drags or coasts.
             guard !rendering, revision != appliedRevision, let view, !view.isUserScrolling, !view.isAnimatingScroll,
                   let prefs = style else { return }
+            // A stable offset cannot keep a line still when the live screen is
+            // rewritten or older history is trimmed. Hold the displayed frame
+            // until follow resumes, including when restyling it in View.
+            let reading = holdingFrame
+            guard !reading || appliedStyle != prefs else { return }
             rendering = true
-            let revision = revision, history = sourceHistory, screen = sourceScreen
+            let revision = revision
+            let history = reading ? appliedHistory : sourceHistory
+            let screen = reading ? appliedScreen : sourceScreen
             queue.async { [weak self] in
                 guard let self else { return }
                 if self.cachedSource != history || self.cachedStyle != prefs {
@@ -152,8 +160,9 @@ struct TerminalViewport: UIViewRepresentable {
                     guard let self else { return }
                     self.rendering = false
                     guard self.style == prefs else { self.renderLatest(); return }
-                    // A swipe may have started while ANSI parsing was off the main thread.
+                    // A short swipe can start and finish during background parsing.
                     guard let view = self.view, !view.isUserScrolling, !view.isAnimatingScroll else { return }
+                    guard reading == self.holdingFrame else { self.renderLatest(); return }
                     self.applyingFrame = true
                     view.documentWidth = prefs.wrap ? 0 : ceil(width) + 32
                     let text = view.text, offset = text.contentOffset, selection = text.selectedRange
@@ -173,11 +182,12 @@ struct TerminalViewport: UIViewRepresentable {
                     // VoiceOver needs the text, not thousands of terminal color runs.
                     text.accessibilityAttributedValue = NSAttributedString(string: result.string)
                     self.prompts = prompts
-                    self.appliedHistory = history; self.appliedStyle = prefs; self.appliedRevision = revision
+                    self.appliedHistory = history; self.appliedScreen = screen; self.appliedStyle = prefs
+                    if !reading { self.appliedRevision = revision }
                     if selection.location <= result.length { text.selectedRange = NSRange(location: selection.location, length: min(selection.length, result.length - selection.location)) }
                     view.setNeedsLayout(); view.layoutIfNeeded()
                     text.layoutIfNeeded()
-                    if self.parent.pinned { view.followBottom() }
+                    if view.follow { view.followBottom() }
                     else if text.contentOffset != offset { text.setContentOffset(offset, animated: false) }
                     self.applyingFrame = false
                     self.updatePills()
@@ -272,26 +282,25 @@ struct TerminalViewport: UIViewRepresentable {
                 let activeGesture = scrollView.gestureRecognizers?.contains { $0.state == .began || $0.state == .changed } == true
                 let recentKey = CACurrentMediaTime() - view.text.lastScrollKeyAt < 0.2
                 if activeGesture || recentKey {
-                    syncFollowFromUserScroll(scrollView, view: view)
+                    syncFollowFromUserScroll(view)
                 }
             }
             #endif
             updatePills()
         }
         #if targetEnvironment(macCatalyst)
-        private func syncFollowFromUserScroll(_ scrollView: UIScrollView, view: TerminalScrollView) {
-            let gap = view.bottomOffset.y - scrollView.contentOffset.y
-            if view.follow && gap > 12 {
+        private func syncFollowFromUserScroll(_ view: TerminalScrollView) {
+            if view.follow && !view.isAtBottom {
                 selected = nil
                 view.follow = false; view.animateNextFollow = false; view.cancelScrollAnimation()
                 wasPinned = false; parent.pinned = false
-            } else if !view.follow && gap <= 12 {
+            } else if !view.follow && view.isAtBottom {
                 wasPinned = true; parent.pinned = true; view.follow = true
             }
         }
         @objc func wheelScroll(_ recognizer: UIPanGestureRecognizer) {
             guard let view else { return }
-            syncFollowFromUserScroll(view.text, view: view)
+            syncFollowFromUserScroll(view)
             if recognizer.state == .ended || recognizer.state == .cancelled {
                 repin(view.text)
                 renderLatest()
@@ -333,10 +342,8 @@ struct TerminalViewport: UIViewRepresentable {
             renderLatest()
         }
         func repin(_ scrollView: UIScrollView) {
-            guard scrollView === view?.text else { return }
-            if scrollView.contentOffset.y + scrollView.bounds.height >= scrollView.contentSize.height - 12 {
-                wasPinned = true; parent.pinned = true; view?.follow = true
-            }
+            guard let view, scrollView === view.text, view.isAtBottom else { return }
+            wasPinned = true; parent.pinned = true; view.follow = true
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             #if targetEnvironment(macCatalyst)
@@ -474,6 +481,10 @@ final class TerminalScrollView: UIScrollView {
     }
     var bottomOffset: CGPoint {
         CGPoint(x: 0, y: max(-text.adjustedContentInset.top, text.contentSize.height - text.bounds.height + text.adjustedContentInset.bottom))
+    }
+    var isAtBottom: Bool {
+        // Allow only rounding to the nearest physical pixel.
+        bottomOffset.y - text.contentOffset.y <= 0.5 / max(1, traitCollection.displayScale)
     }
     func stopDecelerating() {
         if isDecelerating { setContentOffset(contentOffset, animated: false) }
