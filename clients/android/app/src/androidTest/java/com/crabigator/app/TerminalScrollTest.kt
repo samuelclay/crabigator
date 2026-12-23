@@ -118,8 +118,8 @@ class TerminalScrollTest {
         val readingText = reading!!.config[SemanticsProperties.Text].single().text
         val readingTop = reading.positionInRoot.y
         compose.runOnIdle { screen.value = (0 until 80).joinToString("\n") { "New output $it" } + "\nNEW LIVE FOOTER" }
-        // The new live frame has four blocks. Await its parse and lazy-list layout before checking.
-        compose.waitUntil(10_000) { list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount == 46 }
+        compose.waitForIdle()
+        assertEquals(43, list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount)
         compose.onNodeWithText(readingText).assertIsDisplayed()
         assertEquals("New output must not move the history being read", readingTop,
             compose.onNodeWithText(readingText).fetchSemanticsNode().positionInRoot.y, 1f)
@@ -136,7 +136,38 @@ class TerminalScrollTest {
         compose.mainClock.advanceTimeBy(32)
         compose.mainClock.autoAdvance = true
         compose.waitUntil(10_000) { compose.onAllNodesWithText("NEW LIVE FOOTER", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(46, list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount)
         compose.onNodeWithText("NEW LIVE FOOTER", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun smallScrollHoldsTheLiveScreenUntilScrollingBackToTheBottom() {
+        val pinned = mutableStateOf(true)
+        val history = mutableStateOf("History\n".repeat(100))
+        val screen = mutableStateOf("Reading here\nWorking")
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize().testTag("terminal")) {
+                    TerminalViewport(history.value, screen.value, UiPreferences(), pinned.value) { pinned.value = it }
+                }
+            }
+        }
+        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.CollectionInfo))
+        compose.waitUntil(10_000) { list.fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount == 6 }
+        val terminal = compose.onNodeWithTag("terminal")
+        terminal.performTouchInput { swipe(center, center.copy(y = center.y + height * 0.04f), durationMillis = 600) }
+        compose.runOnIdle { assertFalse(pinned.value) }
+        val reading = compose.onNodeWithText("Reading here", substring = true)
+        val y = reading.fetchSemanticsNode().positionInRoot.y
+        compose.runOnIdle {
+            history.value = "Trimmed\n".repeat(40)
+            screen.value = "Finished"
+        }
+        compose.waitForIdle()
+        reading.assertIsDisplayed()
+        assertEquals(y, reading.fetchSemanticsNode().positionInRoot.y, 0.1f)
+        terminal.performTouchInput { swipeUp() }
+        compose.waitUntil(10_000) { pinned.value && compose.onAllNodesWithText("Finished").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Finished").assertIsDisplayed()
     }
     @Test fun noWrapKeepsTheEndOfALongAnsiRowReachable() {
         val line = "X".repeat(1000) + " LAST CELL"

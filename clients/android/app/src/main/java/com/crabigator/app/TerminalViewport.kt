@@ -74,11 +74,21 @@ internal fun terminalBlocks(text: AnnotatedString, linesPerBlock: Int = 24): Lis
     return blocks
 }
 
-private data class TerminalDocument(val blocks: List<AnnotatedString> = emptyList(), val widthEm: Float = 0f, val columns: Int = 0, val prompts: List<PromptTarget> = emptyList())
+private data class TerminalDocument(
+    val source: String? = null,
+    val blocks: List<AnnotatedString> = emptyList(),
+    val widthEm: Float = 0f,
+    val columns: Int = 0,
+    val prompts: List<PromptTarget> = emptyList()
+)
 
-@Composable private fun terminalDocument(source: String, wrap: Boolean, cellWidthEm: Float, indentCellWidthEm: Float): State<TerminalDocument> =
-    produceState(TerminalDocument(), source, wrap, cellWidthEm, indentCellWidthEm) {
-        value = withContext(Dispatchers.Default) {
+@Composable private fun terminalDocument(liveSource: String, pinned: Boolean, wrap: Boolean, cellWidthEm: Float, indentCellWidthEm: Float): TerminalDocument {
+    var document by remember { mutableStateOf(TerminalDocument()) }
+    // While reading, keep the displayed rows even when the desktop rewrites
+    // the screen or trims history. A style change can still reflow those rows.
+    val source = if (pinned) liveSource else document.source ?: liveSource
+    LaunchedEffect(source, wrap, cellWidthEm, indentCellWidthEm) {
+        document = withContext(Dispatchers.Default) {
             val parsed = TerminalText.parse(source.removeSuffix("\n"), cellWidthEm).let { if (wrap) TerminalText.trimLineEnds(TerminalText.reflowParagraphs(it, indentCellWidthEm)) else it }
             var widthEm = 0f
             var columns = 0
@@ -95,9 +105,11 @@ private data class TerminalDocument(val blocks: List<AnnotatedString> = emptyLis
                 if (!block.hasStringAnnotations("prompt", 0, 1)) return@mapIndexedNotNull null
                 promptExcerpt(block.text.substringBefore('\n'))?.let { PromptTarget(index, it) }
             }
-            TerminalDocument(blocks, widthEm, columns, prompts)
+            TerminalDocument(source, blocks, widthEm, columns, prompts)
         }
     }
+    return document
+}
 
 @Composable internal fun TerminalViewport(history: String, screen: String, prefs: UiPreferences, pinned: Boolean, setPinned: (Boolean) -> Unit) {
     val cellWidthEm = remember {
@@ -109,8 +121,14 @@ private data class TerminalDocument(val blocks: List<AnnotatedString> = emptyLis
         letterSpacing.isEm -> letterSpacing.value
         else -> 0f
     }
-    val historyDocument by terminalDocument(history, prefs.wrap, cellWidthEm, indentCellWidthEm)
-    val screenDocument by terminalDocument(screen, prefs.wrap, cellWidthEm, indentCellWidthEm)
+    val scroll = rememberLazyListState()
+    var wasPinned by remember { mutableStateOf(pinned) }
+    var followingAnimation by remember { mutableStateOf(false) }
+    // Don't replace rows under a finger or a running animation. The pending
+    // history may even be shorter than the current scroll destination.
+    val showLive = pinned && wasPinned && !followingAnimation && !scroll.isScrollInProgress
+    val historyDocument = terminalDocument(history, showLive, prefs.wrap, cellWidthEm, indentCellWidthEm)
+    val screenDocument = terminalDocument(screen, showLive, prefs.wrap, cellWidthEm, indentCellWidthEm)
     // Capture one immutable list per composition so lazy item counts, keys,
     // and content cannot read different background parse results.
     val historyBlocks = historyDocument.blocks
@@ -120,14 +138,13 @@ private data class TerminalDocument(val blocks: List<AnnotatedString> = emptyLis
     }
     var selected by remember { mutableStateOf<PromptTarget?>(null) }
     val scope = rememberCoroutineScope()
-    val scroll = rememberLazyListState()
     val horizontal = rememberScrollState()
     val currentSetPinned by rememberUpdatedState(setPinned)
     val userScroll = remember(scroll) { object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (source == NestedScrollSource.UserInput && available.y != 0f) {
                 selected = null
-                if (available.y > 0) currentSetPinned(false)
+                if (available.y > 0 && scroll.canScrollBackward) currentSetPinned(false)
             }
             return Offset.Zero
         }
@@ -136,15 +153,13 @@ private data class TerminalDocument(val blocks: List<AnnotatedString> = emptyLis
             return Offset.Zero
         }
     } }
-    var wasPinned by remember { mutableStateOf(pinned) }
-    var followingAnimation by remember { mutableStateOf(false) }
     val currentCount by rememberUpdatedState(historyBlocks.size + screenBlocks.size)
     val currentPinned by rememberUpdatedState(pinned)
     // Only an explicit return to following animates. New output must not cancel
     // that animation or animate every arriving frame.
     LaunchedEffect(pinned) {
         if (pinned) selected = null
-        val animate = pinned && !wasPinned
+        val animate = pinned && !wasPinned && scroll.canScrollForward
         wasPinned = pinned
         if (animate && currentCount > 0) {
             followingAnimation = true
