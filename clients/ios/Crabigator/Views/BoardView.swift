@@ -422,29 +422,32 @@ struct BoardView: View {
                                         if let age = group.age, groups.first(where: { $0.age == age })?.id == group.id {
                                             Text(age.label).boardFont(12, weight: .medium).foregroundStyle(Crab.color(age.palette)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, spacing.gap(6)).background(Crab.color(age.palette).opacity(0.13), in: RoundedRectangle(cornerRadius: 4))
                                         }
-                                        if !group.project.isEmpty { Text(BoardProjects.displayLabel(group.project, options: projectOptions)).boardFont(12).foregroundStyle(Crab.yellow).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.top, spacing.gap(4)) }
+                                        let project = BoardProjects.displayLabel(group.project, options: projectOptions)
+                                        let heading = project.isEmpty ? nil : Session.sharedProjectLabel(project, sessions: group.sessions + group.pullRequests.flatMap(\.sessions))
+                                        if !project.isEmpty { Text(heading ?? project).boardFont(12).foregroundStyle(Crab.yellow).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.top, spacing.gap(4)) }
                                         if list {
                                             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: columns), spacing: spacing.gap(8)) {
-                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions) }
+                                                ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: true, full: false, flowWidth: flowWidth, flowPaused: paused, order: order, showRepo: heading == nil, projectOptions: projectOptions) }
                                             }
                                         } else {
                                             ForEach(group.rows(group.pullRequests)) { row in
                                                 let block = row.value
-                                                let showRepo = model.preferences.grouping != "project"
+                                                let repo = BoardProjects.displayLabel(block.pr.repo, options: projectOptions)
+                                                let prHeading = heading == nil ? Session.sharedProjectLabel(repo, sessions: block.sessions) : ""
                                                 VStack(alignment: .leading, spacing: spacing.gap(4)) {
                                                     Group {
                                                         if let url = URL(string: block.pr.url), url.scheme == "https" {
-                                                            Link(destination: url) { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo, projectOptions: projectOptions) }.buttonStyle(.plain)
-                                                        } else { PRRow(pr: block.pr, wide: wideRow, showRepo: showRepo, projectOptions: projectOptions) }
+                                                            Link(destination: url) { PRRow(pr: block.pr, wide: wideRow, repoLabel: prHeading ?? "") }.buttonStyle(.plain)
+                                                        } else { PRRow(pr: block.pr, wide: wideRow, repoLabel: prHeading ?? "") }
                                                     }
                                                     .padding(.horizontal, 8)
                                                     // Match the session title's inset past its 38-point identity chip and 10-point gap.
                                                     .padding(.leading, wideRow ? 0 : 48)
                                                     .padding(.trailing, wideRow && flowWidth > 0 ? flowWidth + 10 : 0)
-                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, prs: [], showRepo: false, projectOptions: projectOptions) }
+                                                    ForEach(block.sessions) { session in sessionButton(session, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, prs: [], showRepo: prHeading == nil, projectOptions: projectOptions) }
                                                 }
                                             }
-                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions) }
+                                            ForEach(group.rows(group.sessions)) { row in sessionButton(row.value, list: false, full: wideRow, flowWidth: flowWidth, flowPaused: paused, order: order, showRepo: heading == nil, projectOptions: projectOptions) }
                                         }
                                     }
                                 }
@@ -550,15 +553,17 @@ struct BoardView: View {
                         }
                         if !byComputer || !collapsed.contains("tl:\(group.machine)") {
                             ForEach(group.projects) { project in
-                                if byProject && !project.project.isEmpty {
-                                    Text(BoardProjects.displayLabel(project.project, options: projectOptions))
+                                let name = byProject ? BoardProjects.displayLabel(project.project, options: projectOptions) : ""
+                                let heading = name.isEmpty ? nil : Session.sharedProjectLabel(name, sessions: project.entries.map(\.session))
+                                if !name.isEmpty {
+                                    Text(heading ?? name)
                                         .boardFont(12, weight: .medium)
                                         .foregroundStyle(Crab.yellow)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(.horizontal, 8).padding(.top, spacing.gap(4))
                                 }
                                 ForEach(project.entries) { entry in
-                                    toplineButton(entry, showProject: !byProject, showMachine: !byComputer, prColumn: prColumn, showMergeColumn: anyMergeWarning, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
+                                    toplineButton(entry, showProject: heading == nil, showMachine: !byComputer, prColumn: prColumn, showMergeColumn: anyMergeWarning, sideTimes: sideTimes, layoutKey: layoutKey, flowWidth: flowWidth, flowPaused: paused, order: order, projectOptions: projectOptions)
                                 }
                             }
                         }
@@ -834,10 +839,10 @@ struct SessionRow: View {
         let shown = preferences.shown(list ? .listRow : .boardRow)
         let rowFlow = (flowWidth > 0 && session.active && shown.contains("flow")) ? session.flow : nil
         let reserveFlow = flowWidth > 0 && ((!list && wide) || rowFlow != nil)
-        let rawRepo = (showRepo ?? (!list && preferences.grouping != "project"))
-            ? (prs.first(where: \.isOpenForBoard)?.repo ?? (session.repo.isEmpty ? (prs.first?.repo ?? session.projectKey) : session.repo))
-            : ""
-        let repo = BoardProjects.displayLabel(rawRepo, options: projectOptions)
+        let rawRepo = list ? session.projectKey
+            : (prs.first(where: \.isOpenForBoard)?.repo ?? (session.repo.isEmpty ? (prs.first?.repo ?? session.projectKey) : session.repo))
+        let repo = (showRepo ?? (preferences.grouping != "project"))
+            ? session.projectLabel(BoardProjects.displayLabel(rawRepo, options: projectOptions)) : ""
         let showMachine = !preferences.groupByComputer && !session.machine.isEmpty
         HStack(alignment: .sessionTitleCenter, spacing: 10) {
             IdentityChip(session: session)
@@ -895,11 +900,9 @@ struct SessionRow: View {
 }
 struct PRRow: View {
     var pr: PullRequest, wide: Bool
-    var showRepo = false
-    var projectOptions: [ProjectFilterOption] = []
+    var repoLabel = ""
     @Environment(\.boardSpacing) private var spacing
     var body: some View {
-        let repoLabel = showRepo ? BoardProjects.displayLabel(pr.repo, options: projectOptions) : ""
         VStack(alignment: .leading, spacing: spacing.gap(4)) {
             HStack(alignment: .top, spacing: 12) {
                 Text(verbatim: "#\(pr.number)  \(pr.title)").boardFont(13).foregroundStyle(pr.primary || pr.watched ? Crab.purple : Crab.muted).lineLimit(wide || spacing.tight ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
@@ -1043,7 +1046,7 @@ struct ToplineRow: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let meta = metaLine(repo: repo, branch: branch, machine: machine) {
+                if let meta = metaLine(repo: session.projectLabel(repo), branch: branch, machine: machine) {
                     meta
                         .boardFont(12)
                         .lineLimit(1)

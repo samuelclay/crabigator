@@ -196,7 +196,19 @@ struct SessionDetail: View {
                     SessionHeadline(session: session, text: session.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Crab.title).lineLimit(2).accessibilityIdentifier("Selected session \(session.id)")
                     SessionInfoButton(id: session.shortID).id(session.id)
                 }
-                Text(stream.connected ? "\(session.machine) · Live" : !session.active ? "\(session.machine) · Ended" : stream.desktopStatusKnown ? "\(session.machine) · Disconnected" : "Connecting…").font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
+                HStack(spacing: 4) {
+                    let project = BoardProjects.displayLabel(session.projectKey)
+                    if !project.isEmpty {
+                        Text(session.projectLabel(project)).foregroundStyle(Crab.yellow).truncationMode(.middle)
+                        Text("·").foregroundStyle(Crab.dim)
+                    }
+                    if stream.connected || !session.active || stream.desktopStatusKnown {
+                        Text(session.machine).truncationMode(.middle)
+                        Text("·")
+                    }
+                    Text(stream.connected ? "Live" : !session.active ? "Ended" : stream.desktopStatusKnown ? "Disconnected" : "Connecting…")
+                        .layoutPriority(1)
+                }.font(.system(size: 11)).foregroundStyle(stream.connected ? Crab.mint : Crab.muted).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             IconButton(icon: "arrow.down.to.line", label: pinned ? "Stop following output" : "Follow latest output", selected: pinned) { pinned.toggle() }
             IconButton(icon: "slider.horizontal.3", label: "Session settings", selected: style) { style = true }

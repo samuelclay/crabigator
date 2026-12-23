@@ -5,6 +5,33 @@ import UserNotifications
 @testable import Crabigator
 
 final class CrabigatorTests: XCTestCase {
+    func testAssistantGlyphMovesToProjectWithoutChangingProjectIdentity() {
+        for (platform, glyph) in [("codex", "⟁"), ("claude", "ᛝ"), ("antigravity", "⋀"), ("opencode", "▣"), ("grok", "↯")] {
+            let row = Session(["platform": platform, "title": "\(glyph)  Fix sync", "repo_owner": "example", "repo_name": "NewsBlur",
+                               "topline": ["text": "\(glyph) Fix sync"], "session_mark": ["glyph": "◆"]])
+            XCTAssertEqual(row.title, "Fix sync")
+            XCTAssertEqual(toplineDisplayText(row), "Fix sync")
+            XCTAssertEqual(row.glyph, "◆")
+            XCTAssertEqual(row.projectKey, "example/NewsBlur")
+            XCTAssertEqual(row.projectLabel(BoardProjects.displayLabel(row.projectKey)), "\(glyph)\u{00a0}NewsBlur")
+            XCTAssertEqual(row.projectLabel(""), "")
+        }
+        let fresh = Session(["platform": "codex", "title": "New Codex session", "is_new": true, "cwd": "/src/crabigator"])
+        XCTAssertEqual(fresh.projectLabel(fresh.projectKey), "⟁\u{00a0}crabigator")
+        XCTAssertEqual(fresh.title, "New Codex session")
+        XCTAssertEqual(Session.plainTitle("⟁Math ⟁ examples", platform: "codex"), "⟁Math ⟁ examples")
+        XCTAssertEqual(Session.plainTitle("✧  Fix sync", platform: "antigravity"), "Fix sync")
+        XCTAssertEqual(Session.plainTitle("⟁  Fix sync", platform: "unknown"), "⟁  Fix sync")
+    }
+
+    func testProjectHeadingOnlyShowsAnAssistantSharedByAllSessions() {
+        let codex = Session(["platform": "codex"])
+        let claude = Session(["platform": "claude"])
+        XCTAssertEqual(Session.sharedProjectLabel("NewsBlur", sessions: [codex, codex]), "⟁\u{00a0}NewsBlur")
+        XCTAssertNil(Session.sharedProjectLabel("NewsBlur", sessions: [codex, claude]))
+        XCTAssertNil(Session.sharedProjectLabel("", sessions: [codex]))
+    }
+
     func testLaunchOnlyMatchesANewSessionInTheRequestedFolderOnTheSelectedComputer() {
         let launch = SessionModel.SessionLaunch(computer: "desk", path: "/src/app/", platform: "codex")
         let data: JSON = ["session_id": "next", "device_id": "desk", "platform": "codex", "cwd": "/src/app",

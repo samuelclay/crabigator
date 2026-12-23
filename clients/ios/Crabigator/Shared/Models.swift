@@ -66,6 +66,25 @@ struct Session: Identifiable, Equatable {
     static func assistantName(_ platform: String) -> String {
         assistants.first { $0.1 == platform }?.0 ?? platform.capitalized
     }
+    // The CLI includes this marker in the title. On mobile it belongs with
+    // the project and is independent of the session's colored identity chip.
+    private static let assistantGlyphs = ["codex": "⟁", "claude": "ᛝ", "antigravity": "⋀", "opencode": "▣", "grok": "↯"]
+    static func plainTitle(_ raw: String, platform: String) -> String {
+        guard let glyph = assistantGlyphs[platform],
+              raw.hasPrefix(glyph) || (platform == "antigravity" && raw.hasPrefix("✧")),
+              raw.dropFirst().first?.isWhitespace == true else { return raw }
+        return raw.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func projectLabel(_ name: String) -> String {
+        guard !name.isEmpty, let glyph = Self.assistantGlyphs[platform] else { return name }
+        return glyph + "\u{00a0}" + name
+    }
+    // A shared heading can replace the row labels only if it identifies every session.
+    static func sharedProjectLabel(_ name: String, sessions: [Session]) -> String? {
+        guard !name.isEmpty, let first = sessions.first,
+              sessions.allSatisfy({ $0.platform == first.platform }) else { return nil }
+        return first.projectLabel(name)
+    }
     var id, title, repo, machine, state, glyph, color, background, recap, platform, branch, cwd: String
     var shortID: String { String(id.prefix(8)) }
     var deviceID, projectFolder: String
@@ -87,14 +106,16 @@ struct Session: Identifiable, Equatable {
     }
     init(_ j: JSON) {
         id = j.text("session_id", j.text("id"))
-        title = j.text("title"); if title.isEmpty { title = j.text("dir_name", "Session") }
+        platform = j.text("platform")
+        title = Self.plainTitle(j.text("title"), platform: platform)
+        if title.isEmpty { title = j.text("dir_name", "Session") }
         repo = [j.text("repo_owner"), j.text("repo_name")].filter { !$0.isEmpty }.joined(separator: "/")
         machine = j.text("device_name"); if machine.isEmpty { machine = "Unknown machine" }
         state = j.text("state", "ready"); active = j.bool("active", true)
         isNew = active && j.bool("is_new")
         let mark = j.object("session_mark")
         glyph = mark.text("glyph", "◈"); color = mark.text("fg_hex", "#FFAA77"); background = mark.text("bg_hex", "#352B25")
-        recap = recapHeadline(j.object("recap").text("headline")); recapAt = j.object("recap").int("generated_at") / 1000; platform = j.text("platform"); branch = j.text("branch"); cwd = j.text("cwd")
+        recap = recapHeadline(j.object("recap").text("headline")); recapAt = j.object("recap").int("generated_at") / 1000; branch = j.text("branch"); cwd = j.text("cwd")
         deviceID = j.text("device_id")
         projectFolder = j.text("project_folder", cwd)
         startedAt = j.int("started_at"); endedAt = j.int("ended_at"); lastSeenAt = j.int("last_seen_at")
@@ -107,6 +128,7 @@ struct Session: Identifiable, Equatable {
         context = ContextUsage(stats)
         flow = (j["flow"] as? JSON).flatMap(SessionFlow.init)
         topline = (j["topline"] as? JSON).flatMap(SessionTopline.init)
+        if let text = topline?.text { topline?.text = Self.plainTitle(text, platform: platform) }
     }
     func boardActivity(_ now: Int, prs: [PullRequest]) -> Int {
         // Waiting for input keeps its attention badge, but ages from the last prompt.

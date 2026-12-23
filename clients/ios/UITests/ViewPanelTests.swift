@@ -39,6 +39,30 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertTrue(row.exists)
     }
 
+    func testAssistantGlyphIsBesideTheProject() {
+        launch(mode: "topline")
+        let row = app.buttons["Topline sample-live"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        func checkLabel(_ button: XCUIElement) {
+            let label = button.label.replacingOccurrences(of: "\u{00a0}", with: " ")
+            XCTAssertTrue(label.contains("⟁ mobile"), label)
+            XCTAssertFalse(label.contains("⟁ Live updates"), label)
+        }
+        checkLabel(row)
+        capture("assistant-project-topline")
+        app.buttons["List"].tap()
+        let item = app.buttons["Session sample-live"]
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        checkLabel(item)
+        capture("assistant-project-list")
+        item.tap()
+        let title = app.staticTexts["Selected session sample-live"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Live updates for mobile")
+        XCTAssertTrue(app.staticTexts["⟁\u{00a0}mobile"].exists)
+        capture("assistant-project-detail")
+    }
+
     func testFilterChipsAndTheListViewPanel() throws {
         launch(mode: "list")
         capture("list")
@@ -373,6 +397,8 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertTrue(groupProject.waitForExistence(timeout: 5))
         capture("list-project-menu")
         groupProject.tap()
+        // On Studio Mac only Codex is working on mobile.
+        XCTAssertTrue(app.staticTexts["⟁\u{00a0}mobile"].waitForExistence(timeout: 5))
 
         _ = openView("List")
         XCTAssertTrue(app.buttons["Computer, then project"].isSelected)
@@ -384,6 +410,11 @@ final class ViewPanelTests: XCTestCase {
         XCTAssertTrue(groupComputer.waitForExistence(timeout: 5))
         capture("list-computer-menu")
         groupComputer.tap()
+        // Across computers both Codex and Claude are working on mobile.
+        XCTAssertTrue(app.staticTexts["mobile"].waitForExistence(timeout: 5))
+        let live = app.buttons["Session sample-live"]
+        XCTAssertTrue(live.label.replacingOccurrences(of: "\u{00a0}", with: " ").contains("⟁ mobile"), live.label)
+        capture("assistant-project-groups")
 
         _ = openView("List")
         XCTAssertTrue(app.buttons["Project"].isSelected)
