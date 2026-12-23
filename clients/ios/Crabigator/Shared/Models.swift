@@ -568,11 +568,11 @@ struct Preferences: Codable, Equatable {
         }
     }
     /// The activity windows in hours, shortest first; 0 shows every age.
-    static let ageChoices = [1, 3, 6, 9, 12, 24, 0]
+    static let ageChoices = [1, 3, 6, 9, 12, 24, 48, 72, 0]
     static func ageLabel(_ hours: Int) -> String { hours == 0 ? "All" : "\(hours)h" }
     static func ageMenuLabel(_ hours: Int) -> String { hours == 0 ? "All ages" : hours == 1 ? "Last hour" : "Last \(hours) hours" }
     /// The board's colour for the time band a window reaches back to.
-    static func agePalette(_ hours: Int) -> Int { BoardAge.allCases[ageChoices.firstIndex(of: hours) ?? 5].palette }
+    static func agePalette(_ hours: Int) -> Int { hours == 0 ? BoardAge.older.palette : BoardAge.age(hours * 3600 - 1).palette }
     /// The shared "Group by" choice for both the List and the PR board.
     var listGroupBy: GroupBy {
         get { GroupBy(computer: groupByComputer, project: grouping == "project") }
@@ -601,8 +601,9 @@ struct Preferences: Codable, Equatable {
     mutating func clearProjects() { boardProjects = [] }
     func includesActivity(_ timestamp: Int, now: Int) -> Bool {
         guard boardAgeHours > 0 else { return true }
-        let cutoff = boardAgeHours == 24 ? BoardAge.day : BoardAge.age(boardAgeHours * 3600 - 1)
-        return BoardAge.age(max(0, now - timestamp)).rawValue <= cutoff.rawValue
+        // All activity beyond a day shares the Older heading, but has distinct cutoffs.
+        let elapsed = max(0, now - timestamp)
+        return boardAgeHours >= 24 ? elapsed <= boardAgeHours * 3600 : elapsed < boardAgeHours * 3600
     }
     func includesSession(_ session: Session, prs: [PullRequest], now: Int, includeProject: Bool = true, matchPrProjects: Bool = false) -> Bool {
         let matchesProject = !includeProject || includesProject(session.projectKey) || (matchPrProjects && prs.contains { includesProject($0.projectKey) })

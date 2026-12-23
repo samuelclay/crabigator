@@ -28,7 +28,10 @@ struct AdaptiveLayoutFixture: View {
                 }
                 model.navigation.conductor = false
                 model.navigation.expanded = true
-                if let mode = env["CRABIGATOR_TEST_MODE"] { model.navigation.listMode = mode != "prs" }
+                if let mode = env["CRABIGATOR_TEST_MODE"] {
+                    model.navigation.topline = mode == "topline"
+                    model.navigation.listMode = mode != "prs"
+                }
                 model.preferences = Preferences()
                 model.preferences.sidebarRight = env["CRABIGATOR_TEST_RIGHT_SIDEBAR"] == "1"
                 for key in (env["CRABIGATOR_TEST_ROWS"] ?? "").split(separator: ",").map(String.init) { for set in Preferences.Shown.allCases where set.items.contains(key) && !model.preferences.shows(key, in: set) { model.preferences.toggle(key, in: set) } }

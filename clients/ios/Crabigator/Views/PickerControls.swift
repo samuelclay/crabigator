@@ -200,9 +200,20 @@ struct Segments<Value: Hashable>: View {
 struct TimeRuler: View {
     @Binding var hours: Int
     var body: some View {
+        let choices = Preferences.ageChoices
+        ViewThatFits(in: .horizontal) {
+            row(choices[...]).frame(minWidth: panelTouch * CGFloat(choices.count) + CGFloat(choices.count - 1) * 4)
+            VStack(spacing: 4) {
+                row(choices.prefix(5))
+                row(choices.dropFirst(5))
+            }
+        }
+    }
+    private func row(_ choices: ArraySlice<Int>) -> some View {
         let chosen = Preferences.ageChoices.firstIndex(of: hours) ?? 5
-        HStack(spacing: 4) {
-            ForEach(Array(Preferences.ageChoices.enumerated()), id: \.element) { index, choice in
+        return HStack(spacing: 4) {
+            ForEach(choices.indices, id: \.self) { index in
+                let choice = choices[index]
                 let on = index == chosen
                 Button { hours = choice } label: {
                     VStack(spacing: 7) {

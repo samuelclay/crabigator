@@ -301,9 +301,9 @@ final class CrabigatorTests: XCTestCase {
         for (used, palette) in [(690_000, 75), (700_000, 220), (840_000, 220), (850_000, 203)] {
             XCTAssertEqual(ContextUsage(["context_used": used, "context_limit": 1_000_000])?.palette, palette, "\(used)")
         }
-        XCTAssertEqual(Preferences.ageChoices.map(Preferences.ageLabel), ["1h", "3h", "6h", "9h", "12h", "24h", "All"])
-        XCTAssertEqual(Preferences.ageChoices.map(Preferences.ageMenuLabel), ["Last hour", "Last 3 hours", "Last 6 hours", "Last 9 hours", "Last 12 hours", "Last 24 hours", "All ages"])
-        XCTAssertEqual(Preferences.ageChoices.map(Preferences.agePalette), [51, 45, 39, 33, 27, 25, 245])
+        XCTAssertEqual(Preferences.ageChoices.map(Preferences.ageLabel), ["1h", "3h", "6h", "9h", "12h", "24h", "48h", "72h", "All"])
+        XCTAssertEqual(Preferences.ageChoices.map(Preferences.ageMenuLabel), ["Last hour", "Last 3 hours", "Last 6 hours", "Last 9 hours", "Last 12 hours", "Last 24 hours", "Last 48 hours", "Last 72 hours", "All ages"])
+        XCTAssertEqual(Preferences.ageChoices.map(Preferences.agePalette), [51, 45, 39, 33, 27, 25, 245, 245, 245])
     }
 
     func testProjectFilterUsesShortNamesDisambiguatesAndMatchesMultipleProjects() throws {
@@ -1088,7 +1088,7 @@ final class CrabigatorTests: XCTestCase {
         prefs.boardComputer = ""; prefs.boardAgeHours = 0; prefs.boardRecaps = true; prefs.boardGrouping = "prs"
         XCTAssertTrue(prefs.includesSession(session("unknown", prompt: 0), prs: [], now: now))
         XCTAssertEqual(try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs)), prefs)
-        for hours in [1, 3, 6, 9, 12, 24] {
+        for hours in Preferences.ageChoices where hours > 0 {
             prefs.boardAgeHours = hours
             XCTAssertTrue(prefs.includesActivity(now - hours * 3600 + 1, now: now))
             XCTAssertFalse(prefs.includesActivity(now - hours * 3600 - 1, now: now))
