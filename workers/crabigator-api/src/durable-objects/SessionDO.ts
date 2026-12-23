@@ -1047,7 +1047,7 @@ export class SessionDO implements DurableObject {
                     }
                     // Notify SessionListDO so /api/sessions returns correct state
                     if (this.sessionInfo) {
-                        this.notifySessionStateUpdate(this.sessionInfo.id, event.state);
+                        this.notifySessionStateUpdate(this.sessionInfo.id, this.visibleState());
                     }
                     if ((event.state === 'thinking' || event.state === 'question' || event.state === 'permission')
                         && this.persistentState.sessionId) {
@@ -1323,7 +1323,13 @@ export class SessionDO implements DurableObject {
                 const currentPromptJson = JSON.stringify(this.persistentState.currentPrompt);
                 const newPromptJson = JSON.stringify(event.prompt);
                 if (currentPromptJson !== newPromptJson) {
+                    const before = this.visibleState();
                     this.persistentState.currentPrompt = event.prompt;
+                    const after = this.visibleState();
+                    if (before !== after) {
+                        if (this.sessionInfo) this.notifySessionStateUpdate(this.sessionInfo.id, after);
+                        postBroadcastEvents.push({ type: 'state', state: after, timestamp: Date.now() });
+                    }
                     if (event.prompt) this.persistentState.unstructuredAttentionBlocked = true;
                     persistentChanged = true;
                     if (event.prompt) {
@@ -1411,6 +1417,7 @@ export class SessionDO implements DurableObject {
             this.notifyMobileAttention(excludeMobileId);
         }
         if (!suppressBroadcast) {
+            if (event.type === 'state') event = { ...event, state: this.visibleState() };
             this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
         }
         if (newQuestion) {
@@ -1499,7 +1506,7 @@ export class SessionDO implements DurableObject {
         // Send current state (persistent)
         const stateEvent: SessionEvent = {
             type: 'state',
-            state: this.persistentState.state,
+            state: this.visibleState(),
             timestamp: Date.now(),
         };
         this.sendViewerEvent(viewer, stateEvent);
@@ -1677,8 +1684,17 @@ export class SessionDO implements DurableObject {
         }
     }
 
+    private visibleState(): SessionState {
+        // Older desktops mistake Antigravity's running "esc to cancel" footer
+        // for a permission. Real confirmations also send a structured prompt,
+        // sometimes immediately after the state event.
+        if (this.sessionInfo?.platform === 'antigravity' && this.persistentState.state === 'permission'
+            && !this.persistentState.currentPrompt) return 'thinking';
+        return this.persistentState.state;
+    }
+
     private hasPendingAttention(): boolean {
-        return ['question', 'permission'].includes(this.persistentState.state)
+        return ['question', 'permission'].includes(this.visibleState())
             && (this.persistentState.currentPrompt !== null || !this.persistentState.unstructuredAttentionBlocked)
             && this.persistentState.answeredRevision !== (this.persistentState.promptRevision || 0);
     }
@@ -2255,7 +2271,7 @@ export class SessionDO implements DurableObject {
                 conductor_command: this.persistentState.conductorCommand || null,
                 desktop_connected: this.liveDesktopSocket() !== null,
                 disconnected_at: this.disconnectedAt,
-                state: this.persistentState.state,
+                state: this.visibleState(),
                 title,
                 title_history: titleHistory,
                 title_timestamps: this.titleTimestampsFor(titleHistory),
@@ -2296,7 +2312,7 @@ export class SessionDO implements DurableObject {
         const attentionPending = this.hasPendingAttention();
         return new Response(
             JSON.stringify({
-                state: this.persistentState.state,
+                state: this.visibleState(),
                 scrollback_lines: this.ephemeralState.lastScrollbackLine,
                 has_screen: this.ephemeralState.lastScreen !== null,
                 title: this.normalizedTitle(this.persistentState.lastTitle),

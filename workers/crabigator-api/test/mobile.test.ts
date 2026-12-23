@@ -198,6 +198,38 @@ it('sends only refresh hints to current paired devices and removes invalid FCM t
 });
 
 
+it('waits for a real Antigravity permission prompt before alerting on an older desktop', async () => {
+    const id = 'mobile-antigravity-running';
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&platform=antigravity',
+        { headers: { Upgrade: 'websocket' } })).webSocket!;
+    desktop.accept();
+    try {
+        await runInDurableObject(stub, async instance => {
+            const session = instance as unknown as {
+                handleEvent(event: unknown): Promise<void>; notifyMobileAttention(): void; visibleState(): string;
+            };
+            const notify = vi.spyOn(session, 'notifyMobileAttention').mockImplementation(() => {});
+            try {
+                for (const state of ['thinking', 'permission', 'thinking', 'permission']) {
+                    await session.handleEvent({ type: 'state', state });
+                    expect(session.visibleState()).toBe('thinking');
+                }
+                expect(notify).not.toHaveBeenCalled();
+                await session.handleEvent({ type: 'prompt', prompt: { prompt_type: 'permission', tool_name: 'run_command', options: [] } });
+                expect(session.visibleState()).toBe('permission');
+                expect(notify).toHaveBeenCalledTimes(1);
+                await session.handleEvent({ type: 'prompt', prompt: null });
+                expect(session.visibleState()).toBe('thinking');
+                expect(notify).toHaveBeenCalledTimes(2);
+                await session.handleEvent({ type: 'state', state: 'ready' });
+                await session.handleEvent({ type: 'state', state: 'question' });
+                expect(notify).toHaveBeenCalledTimes(3);
+            } finally { notify.mockRestore(); }
+        });
+    } finally { desktop.close(); }
+});
+
 it('pushes only transitions that create, update, or clear pending attention', async () => {
     const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName('mobile-attention-transitions'));
     await runInDurableObject(stub, async instance => {
