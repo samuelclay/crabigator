@@ -192,6 +192,35 @@ final class ViewPanelTests: XCTestCase {
         closeView()
     }
 
+    func testCompletionSettingsStayWithEachSession() {
+        launch(mode: "list")
+        let own = app.buttons[tablet ? "Notify on completion This iPad" : "Notify on completion This phone"]
+        let never = app.buttons["Notify on completion Never"]
+        let all = app.buttons["Notify on completion Every turn"]
+        func open(_ name: String, selected: XCUIElement) {
+            app.buttons["Session " + name].tap()
+            let settings = app.buttons["Session view"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            XCTAssertEqual(settings.label, "Session settings")
+            settings.tap()
+            XCTAssertTrue(selected.waitForExistence(timeout: 5))
+            XCTAssertTrue(selected.isSelected)
+        }
+        func choose(_ option: XCUIElement) {
+            option.tap()
+            XCTAssertTrue(option.isSelected)
+            closeView()
+            app.buttons[tablet ? "Close session" : "Back to list"].tap()
+        }
+        open("sample-live", selected: own)
+        choose(never)
+        open("sample-settings", selected: own)
+        choose(all)
+        open("sample-live", selected: never)
+        choose(own)
+        open("sample-settings", selected: all)
+    }
+
     func testSessionViewPanel() throws {
         launch(mode: "list")
         app.buttons["Session sample-live"].tap()
@@ -200,7 +229,7 @@ final class ViewPanelTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.8)
         capture("session")
         view.tap()
-        XCTAssertTrue(app.staticTexts["View Session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Session settings"].waitForExistence(timeout: 5))
         let panel = app.scrollViews["View panel"]
         capture("session-view-1-terminal-text")
         XCTAssertEqual(app.staticTexts["Terminal text size"].label, "13 pt")
@@ -248,7 +277,7 @@ final class ViewPanelTests: XCTestCase {
         transcripts.tap()
         XCTAssertTrue(app.navigationBars["Voice transcripts"].waitForExistence(timeout: 5))
         app.navigationBars["Voice transcripts"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["View Session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Session settings"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         // The stats strip follows its own set.
         let summary = app.descendants(matching: .any).matching(identifier: "session-summary").firstMatch

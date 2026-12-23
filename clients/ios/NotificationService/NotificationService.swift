@@ -7,12 +7,15 @@ final class NotificationService: UNNotificationServiceExtension {
     private let lock = NSLock()
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
         let info = request.content.userInfo
+        let completedID = info[NotificationContent.completedSessionKey] as? String
         let isDismiss = info["dismiss"] as? Bool == true
         let isSilentUpdate = info["silent_update"] as? Bool == true
         lock.lock()
         handler = contentHandler
         fallback = request.content.mutableCopy() as? UNMutableNotificationContent
-        if isDismiss || isSilentUpdate {
+        if completedID != nil {
+            fallback?.sound = .default
+        } else if isDismiss || isSilentUpdate {
             fallback?.sound = nil
             fallback?.interruptionLevel = .passive
         } else if let question = info["question"] as? Bool {
@@ -20,6 +23,12 @@ final class NotificationService: UNNotificationServiceExtension {
         } else { fallback?.sound = nil }
         lock.unlock()
         work = Task {
+            if let completedID {
+                if let snapshot = try? await API.shared.snapshot(completedID) {
+                    finish(NotificationContent.completion(snapshot, id: completedID))
+                } else { finish(fallback ?? UNMutableNotificationContent()) }
+                return
+            }
             guard let id = info["session_id"] as? String else { finish(fallback ?? UNMutableNotificationContent()); return }
             if isDismiss {
                 let resolved = info["resolved_revision"] as? Int ?? Int.max

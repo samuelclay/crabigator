@@ -220,7 +220,7 @@ final class ReadingTests: XCTestCase {
         // The session's View panel holds the terminal's line spacing, which row spacing must leave alone.
         func lineSpacing() -> String? {
             app.buttons["Session view"].tap()
-            XCTAssertTrue(app.staticTexts["View Session"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Session settings"].waitForExistence(timeout: 5))
             defer { closePanel() }
             return spacings.first { app.buttons["Line spacing " + $0].isSelected }
         }

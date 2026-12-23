@@ -700,8 +700,53 @@ struct ColumnsArt: View {
     }
 }
 
-/// View for the session screen: terminal text, long lines, the terminal's height, the
-/// details drawer and the stats strip.
+/// The server keeps this choice for the paired device even when the app is closed.
+private struct CompletionPicker: View {
+    enum Mode: String { case all, phone, off }
+    let model: SessionModel
+    let sessionID: String
+    @State private var mode: Mode?
+    @State private var pending: Mode?
+    @State private var failed = false
+    private var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone" }
+    var body: some View {
+        PanelSection(title: "Notify on completion") {
+            Segments(name: "Notify on completion", options: [(.all, "Every turn"), (.phone, "This \(device)"), (.off, "Never")],
+                     selection: Binding<Mode?>(get: { failed ? mode : pending ?? mode }, set: { next in
+                         guard let next, next != mode else { return }
+                         pending = next
+                         Task { await sync(next) }
+                     }), size: 13)
+                .disabled(mode == nil || (pending != nil && !failed))
+            if failed {
+                Button(pending == nil ? "Couldn’t load. Tap to retry." : "Couldn’t save. Tap to retry.") { Task { await sync(pending) } }
+                    .font(.system(size: 13)).foregroundStyle(Crab.cyan).frame(minHeight: 44)
+            } else if pending != nil || mode == nil {
+                HStack { ProgressView().controlSize(.small); PanelNote(pending == nil ? "Loading…" : "Saving…") }
+            } else {
+                switch mode {
+                case .all: PanelNote("Get an alert after each turn in this session, from any device.")
+                case .phone: PanelNote("Only for prompts you send from this \(device) in this session.")
+                case .off: PanelNote("Completion alerts are off for this session.")
+                case nil: EmptyView()
+                }
+            }
+        }.task { await sync() }
+    }
+    private func sync(_ next: Mode? = nil) async {
+        failed = false
+        do {
+            let response = try await model.boardRequest("/api/mobile/sessions/\(sessionID)/completion", next.map { ["mode": $0.rawValue] })
+            guard let saved = Mode(rawValue: response.text("mode")) else { throw URLError(.badServerResponse) }
+            mode = saved
+            pending = nil
+        } catch {
+            failed = true
+        }
+    }
+}
+
+/// Session notifications, terminal text and layout, the details drawer and the stats strip.
 struct SessionViewPanel: View {
     @ObservedObject var model: SessionModel
     var sessionID: String
@@ -714,9 +759,12 @@ struct SessionViewPanel: View {
         let size = CGFloat(model.preferences.fontSize)
         NavigationStack {
             VStack(spacing: 0) {
-            PanelHeader(scope: "Session") { dismiss() }
+            PanelHeader(title: "Session settings") { dismiss() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    #if !targetEnvironment(macCatalyst)
+                    CompletionPicker(model: model, sessionID: sessionID).id(sessionID)
+                    #endif
                     PanelSection(title: "Terminal text") {
                         (Text("● ").foregroundColor(Crab.mint) + Text("Read SettingsMenu.swift\nMapped every setting on the screen."))
                             .font(.system(size: size, design: .monospaced)).lineSpacing(max(0, size * (CGFloat(model.preferences.lineSpacing) / 100 - 1.2))).foregroundStyle(Crab.soft)
@@ -778,7 +826,7 @@ struct SessionViewPanel: View {
                 }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
             }.accessibilityIdentifier("View panel")
             }.background(Crab.panel).foregroundStyle(Crab.text)
-                .navigationTitle("View").navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .navigationBar)
+                .navigationTitle("Session settings").navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .navigationBar)
         }.tint(Crab.cyan)
     }
 }

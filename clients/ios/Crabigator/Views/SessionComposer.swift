@@ -126,7 +126,12 @@ struct SessionComposer: View {
         let sentSuggestion = blank && !suggestion.isEmpty
         let text = sentSuggestion ? suggestion : draft.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let accepted = stream.send(TerminalAction(route: "answer", body: ["text": text])) { success in
+        // Only new messages from the composer count as phone-initiated turns.
+        var message: JSON = ["text": text]
+        #if !targetEnvironment(macCatalyst)
+        message["phone_prompt"] = true
+        #endif
+        let accepted = stream.send(TerminalAction(route: "answer", body: message)) { success in
             if success && sentSuggestion && stream.selected?.id == sessionID {
                 if stream.suggestion == text { stream.suggestion = nil }
             } else if !success && !sentSuggestion && draft.text.isEmpty {

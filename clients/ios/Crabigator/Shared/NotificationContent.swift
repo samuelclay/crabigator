@@ -4,6 +4,22 @@ import UserNotifications
 /// Shared by the app and both notification extensions. Answers always re-fetch state.
 enum NotificationContent {
     static let category = "CRABIGATOR_PROMPT"
+    // Completion banners aren't answerable and must survive prompt reconciliation.
+    static let completedSessionKey = "completed_session_id"
+    static func targetSession(_ info: [AnyHashable: Any]) -> String? {
+        info[completedSessionKey] as? String ?? info["session_id"] as? String
+    }
+    static func completion(_ snapshot: JSON, id: String) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        let assistant = Session.assistantName(snapshot.text("platform"))
+        let title = snapshot.text("title").trimmingCharacters(in: .whitespacesAndNewlines)
+        content.title = assistant.isEmpty ? "Turn complete" : "\(assistant) finished"
+        content.body = title.isEmpty ? "Your response is ready in session \(id.prefix(8))." : title
+        content.userInfo = [completedSessionKey: id]
+        content.threadIdentifier = id
+        content.sound = .default
+        return content
+    }
     /// Keep old identifiers registered so already-delivered notifications also
     /// lose their system buttons when the app updates.
     static var extensionCategories: [String] {

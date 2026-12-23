@@ -1262,6 +1262,22 @@ final class CrabigatorTests: XCTestCase {
             XCTAssertEqual(Set(heights).count, 1)
         }
     }
+    func testCompletionOpensTheSessionAndSurvivesPromptCleanup() {
+        let id = "12345678-abcdef"
+        let content = NotificationContent.completion(["platform": "codex", "title": "Fix sync"], id: id)
+        XCTAssertEqual(content.title, "Codex finished")
+        XCTAssertEqual(content.body, "Fix sync")
+        XCTAssertEqual(content.threadIdentifier, id)
+        XCTAssertNotNil(content.sound)
+        XCTAssertTrue(content.categoryIdentifier.isEmpty)
+        XCTAssertEqual(NotificationContent.targetSession(content.userInfo), id)
+        XCTAssertEqual(NotificationContent.targetSession(["session_id": id]), id)
+        let request = UNNotificationRequest(identifier: "done", content: content, trigger: nil)
+        XCTAssertTrue(NotificationContent.resolvedRequests([request], by: ["session_id": id, "resolved_revision": 7]).isEmpty)
+        let fallback = NotificationContent.completion([:], id: id)
+        XCTAssertEqual(fallback.title, "Turn complete")
+        XCTAssertTrue(fallback.body.contains("12345678"))
+    }
     func testNotificationsUseRevisionSilentDefaultAndGuardPermissionReplies() {
         let defaults = Credentials.defaults
         let oldSound = defaults.object(forKey: "notificationSound")

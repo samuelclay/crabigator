@@ -115,6 +115,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         Task { @MainActor in
             let info = notification.request.content.userInfo
+            if info[NotificationContent.completedSessionKey] is String {
+                completionHandler([.banner, .list, .sound])
+                return
+            }
             if let id = info["session_id"] as? String, let snap = try? await API.shared.snapshot(id), !NotificationContent.answerable(snap) {
                 await NotificationContent.remove(id: id)
                 await Notifications.shared.refreshWatchActivity()
@@ -130,7 +134,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         Task { @MainActor in
             defer { completionHandler() }
-            guard let id = response.notification.request.content.userInfo["session_id"] as? String else { return }
+            guard let id = NotificationContent.targetSession(response.notification.request.content.userInfo) else { return }
             if [UNNotificationDefaultActionIdentifier, NotificationContent.open].contains(response.actionIdentifier) {
                 if let model { await model.open(id) } else { pendingOpen = id }
                 return

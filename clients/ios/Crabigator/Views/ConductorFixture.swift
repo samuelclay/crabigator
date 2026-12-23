@@ -18,6 +18,14 @@ struct AdaptiveLayoutFixture: View {
                 let env = ProcessInfo.processInfo.environment, sample = env["CRABIGATOR_TEST_SAMPLE"] == "1" ? Self.sampleRoster() : nil
                 model.close()
                 model.paired = true
+                var completionModes: [String: String] = [:]
+                model.boardRequest = { path, body in
+                    guard path.hasPrefix("/api/mobile/sessions/"), path.hasSuffix("/completion") else {
+                        return try await API.shared.call(path, body: body)
+                    }
+                    if let mode = body?["mode"] as? String { completionModes[path] = mode }
+                    return ["mode": completionModes[path] ?? "phone"]
+                }
                 model.navigation.conductor = false
                 model.navigation.expanded = true
                 if let mode = env["CRABIGATOR_TEST_MODE"] { model.navigation.listMode = mode != "prs" }
