@@ -5,6 +5,45 @@ import UserNotifications
 @testable import Crabigator
 
 final class CrabigatorTests: XCTestCase {
+    func testLaunchOnlyMatchesANewSessionInTheRequestedFolderOnTheSelectedComputer() {
+        let launch = SessionModel.SessionLaunch(computer: "desk", path: "/src/app/", platform: "codex")
+        let data: JSON = ["session_id": "next", "device_id": "desk", "platform": "codex", "cwd": "/src/app",
+                          "project_folder": "/src/app", "started_at": 10]
+        func matches(_ changes: JSON) -> Bool {
+            launch.matches(Session(data.merging(changes) { _, new in new }), since: 10, excluding: ["existing"])
+        }
+        XCTAssertTrue(matches([:]))
+        XCTAssertFalse(matches(["session_id": "existing"]))
+        XCTAssertFalse(matches(["started_at": 9]))
+        XCTAssertFalse(matches(["active": false]))
+        XCTAssertFalse(matches(["device_id": "laptop"]))
+        XCTAssertFalse(matches(["platform": "claude"]))
+        XCTAssertFalse(matches(["cwd": "/src/app/.worktree/feature"]))
+    }
+
+    @MainActor
+    func testLaunchRejectsDuplicateTapsAndAmbiguousResults() async throws {
+        let model = SessionModel()
+        let source = Session(["session_id": "old", "device_id": "desk", "platform": "codex", "cwd": "/src/app"])
+        model.sessions = [source]
+        var spawns = 0
+        model.boardRequest = { _, body in
+            if body != nil {
+                spawns += 1
+                return ["requested_at": 50]
+            }
+            return ["sessions": ["one", "two"].map { id -> JSON in
+                ["session_id": id, "device_id": "desk", "platform": "codex", "cwd": "/src/app", "started_at": 51]
+            }]
+        }
+        for _ in 0..<2 { model.startSession(on: source, path: "/src/app", platform: "codex") }
+        for _ in 0..<100 where model.sessionLaunch.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(spawns, 1)
+        XCTAssertTrue(model.sessionLaunch.failed)
+        XCTAssertTrue(model.sessionLaunch.message.contains("Several"))
+        XCTAssertNil(model.selectionID)
+    }
+
     @MainActor
     func testNewSessionKeepsItsStartTimeAndDropsTheLabelOnTheFirstTurn() {
         let fresh = Session(["session_id": "new", "platform": "claude", "is_new": true, "started_at": 900,

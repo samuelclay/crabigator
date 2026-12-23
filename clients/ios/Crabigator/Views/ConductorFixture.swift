@@ -146,8 +146,47 @@ struct ConductorFixture: View {
         }
     }
     private func seedTestRoster() {
-        let session: JSON = ["session_id": "news-session", "title": "Review the NewsBlur release", "repo_owner": "fixture", "repo_name": "NewsBlur", "cwd": "/projects/NewsBlur/.worktrees/release", "project_folder": "/projects/NewsBlur", "device_name": "Fixture computer", "state": "thinking", "started_at": Int(Date().timeIntervalSince1970), "active": true,
+        var session: JSON = ["session_id": "news-session", "title": "Review the NewsBlur release", "repo_owner": "fixture", "repo_name": "NewsBlur", "cwd": "/projects/NewsBlur/.worktrees/release", "project_folder": "/projects/NewsBlur", "device_name": "Fixture computer", "state": "thinking", "started_at": Int(Date().timeIntervalSince1970), "active": true,
                              "session_mark": ["glyph": "¬‿¬", "fg_hex": "#AFFFD7", "bg_hex": "#243B35"]]
+        if ProcessInfo.processInfo.environment["CRABIGATOR_TEST_LAUNCH"] == "1" {
+            session["device_id"] = "fixture"
+            session["platform"] = "codex"
+            session["cwd"] = "/projects/NewsBlur"
+            var launched: JSON?
+            var polls = 0
+            model.boardRequest = { [weak model] path, body in
+                if path.hasPrefix("/api/projects?") {
+                    // Keep the roster changing while the project list is scrolled.
+                    Task { @MainActor in
+                        for _ in 0..<60 {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            guard let model, !model.sessionLaunch.busy, !model.sessions.isEmpty else { return }
+                            model.sessions[0].lastSeenAt += 1
+                        }
+                    }
+                    return ["folders": [["cwd": "/projects/NewsBlur", "repo": "NewsBlur"]] +
+                        (1...30).map { ["cwd": "/projects/Project\($0)", "repo": "Project \($0)"] }]
+                }
+                if path.hasSuffix("/spawn"), let body {
+                    var next = session
+                    let now = Int(Date().timeIntervalSince1970)
+                    next["session_id"] = "new-session"
+                    next["state"] = "ready"
+                    next["is_new"] = true
+                    next["title"] = "New Codex session"
+                    next["started_at"] = now
+                    next["cwd"] = body["cwd"]
+                    next["platform"] = body["platform"]
+                    launched = next
+                    return ["ok": true, "requested_at": now]
+                }
+                if let launched {
+                    polls += 1
+                    if polls >= 3 { return ["sessions": [session, launched]] }
+                }
+                return ["sessions": [session]]
+            }
+        }
         model.paired = true; model.close()
         model.sessions = [Session(session)]
         model.prs = [PullRequest(["owner": "fixture", "repo": "NewsBlur", "number": 42, "pr": ["title": "Prepare the NewsBlur release", "state": "OPEN", "primary": true], "sessions": [session]])]

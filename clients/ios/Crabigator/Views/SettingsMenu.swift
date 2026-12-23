@@ -207,7 +207,7 @@ struct VoiceTranscripts: View {
 }
 private extension Dictionary where Key == String, Value == Any { var transcriptID: String { text("id") } }
 struct NewSessionButton: View {
-    @ObservedObject var model: SessionModel
+    let model: SessionModel
     @State private var presented = false
     var body: some View {
         IconButton(icon: "plus", label: "New session", selected: presented) { presented = true }
@@ -223,7 +223,7 @@ struct NewSessionButton: View {
 /// The board's + button: start a session, or watch a pull request that no session touches.
 struct AddButton: View {
     enum Choice: String, Identifiable { case session, watch; var id: String { rawValue } }
-    @ObservedObject var model: SessionModel
+    let model: SessionModel
     @State private var presented: Choice?
     var body: some View {
         Menu {
@@ -283,6 +283,7 @@ private struct SessionProjectPicker: View {
 
 struct NewSessionForm: View {
     @ObservedObject var model: SessionModel
+    @Environment(\.dismiss) private var dismiss
     @State private var computer = ""
     @State private var computerName = ""
     @State private var chosenFolder = ""
@@ -307,7 +308,7 @@ struct NewSessionForm: View {
         var recent = ""
         if !desktop.deviceID.isEmpty {
             do {
-                let data = try await model.api.call("/api/projects?device_id=\(desktop.deviceID)")
+                let data = try await model.boardRequest("/api/projects?device_id=\(desktop.deviceID)", nil)
                 guard !Task.isCancelled, key == computer else { return }
                 for row in data.array("folders") {
                     let path = row.text("cwd")
@@ -420,16 +421,30 @@ struct NewSessionForm: View {
         }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    Button {
-                        guard let source else { return }
-                        model.startSession(on: source, path: path, platform: platform)
-                    } label: { HStack { Spacer(); if busy { ProgressView().controlSize(.small) }; Text(busy ? "Starting…" : "Start session"); Spacer() }.frame(minHeight: 28) }
+                    if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).tint(Crab.orange)
+                            Text(message).font(.subheadline.weight(.medium)).foregroundStyle(Crab.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Crab.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    } else {
+                        Button {
+                            guard let source else { return }
+                            model.startSession(on: source, path: path, platform: platform)
+                        } label: {
+                            Text("Start session").frame(maxWidth: .infinity, minHeight: 28)
+                        }
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(Crab.orange).foregroundStyle(Crab.ink)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(busy || loading || source == nil || !path.hasPrefix("/") || path.contains("\0"))
-                    if !message.isEmpty { Text(message).font(.caption).foregroundStyle(failed ? Crab.red : Crab.mint) }
+                        .disabled(loading || source == nil || !path.hasPrefix("/") || path.contains("\0"))
+                    }
+                    if failed { Text(message).font(.caption).foregroundStyle(Crab.red) }
                 }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
             }.navigationTitle("New session").navigationBarTitleDisplayMode(.inline)
+            .onChange(of: model.sessionLaunch.openedID) { _, id in if id != nil { dismiss() } }
+            .onDisappear { model.stopWaitingForSession() }
             .onAppear {
                 if busy {
                     computer = model.sessionLaunch.computer

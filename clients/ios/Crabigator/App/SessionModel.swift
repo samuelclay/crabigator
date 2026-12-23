@@ -213,23 +213,67 @@ import OSLog
         var busy = false
         var message = ""
         var failed = false
+        var openedID: String?
+
+        func matches(_ session: Session, since: Int, excluding known: Set<String>) -> Bool {
+            guard session.active, session.computerKey == computer, session.platform == platform,
+                  !known.contains(session.id), session.startedAt >= since else { return false }
+            // Compare actual working directories. A sibling worktree can share the same project root.
+            return URL(fileURLWithPath: session.cwd, isDirectory: true).standardized.path
+                == URL(fileURLWithPath: path, isDirectory: true).standardized.path
+        }
     }
     @Published var sessionLaunch = SessionLaunch()
+    private var launchTask: Task<Void, Never>?
+    var boardRequest: (String, JSON?) async throws -> JSON = API.shared.call
+
+    func stopWaitingForSession() {
+        guard launchTask != nil else { return }
+        launchTask?.cancel()
+        launchTask = nil
+        sessionLaunch = SessionLaunch()
+    }
 
     func startSession(on source: Session, path: String, platform: String) {
         guard !sessionLaunch.busy else { return }
-        sessionLaunch = SessionLaunch(computer: source.computerKey, computerName: source.machine, path: path, platform: platform, busy: true)
-        Task {
+        let known = Set(sessions.map(\.id))
+        let started = Int(Date().timeIntervalSince1970)
+        let assistant = Session.assistantName(platform)
+        sessionLaunch = SessionLaunch(computer: source.computerKey, computerName: source.machine, path: path,
+                                      platform: platform, busy: true, message: "Starting \(assistant) on \(source.machine)…")
+        launchTask = Task {
             do {
-                _ = try await api.call("/api/sessions/\(source.id)/spawn", body: ["cwd": path, "platform": platform])
-                sessionLaunch.busy = false
-                sessionLaunch.message = "Requested \(platform) in \(path) on \(source.machine). Waiting for it to connect."
-                await refresh()
+                // Only send the launch once. Polling a delayed desktop must never create a second tab.
+                let result = try await boardRequest("/api/sessions/\(source.id)/spawn", ["cwd": path, "platform": platform])
+                try Task.checkCancellation()
+                let since = result.int("requested_at", started)
+                let deadline = ContinuousClock.now + .seconds(60)
+                sessionLaunch.message = "Waiting for \(assistant) to connect…"
+                while ContinuousClock.now < deadline {
+                    await refresh(duringLaunch: true)
+                    try Task.checkCancellation()
+                    let matches = sessions.filter { sessionLaunch.matches($0, since: since, excluding: known) }
+                    if matches.count > 1 {
+                        sessionLaunch.message = "Several new sessions match. Choose one from the list."
+                        break
+                    }
+                    if let match = matches.first {
+                        sessionLaunch = SessionLaunch(openedID: match.id)
+                        navigation.conductor = false
+                        select(match, order: sessions)
+                        return
+                    }
+                    try await Task.sleep(for: .seconds(1.5))
+                }
+                if ContinuousClock.now >= deadline {
+                    sessionLaunch.message = "\(assistant) hasn’t connected. Check \(source.machine) before starting another session."
+                }
             } catch {
-                sessionLaunch.busy = false
-                sessionLaunch.failed = true
-                sessionLaunch.message = "\(platform) in \(path) on \(source.machine): \(error.localizedDescription) Check the desktop before trying again."
+                guard !Task.isCancelled else { return }
+                sessionLaunch.message = "\(error.localizedDescription) Check \(source.machine) before trying again."
             }
+            sessionLaunch.busy = false
+            sessionLaunch.failed = true
         }
     }
 
@@ -266,6 +310,7 @@ import OSLog
     private var polling: Task<Void, Never>?
     private var undoTask: Task<Void, Never>?
     private var epoch = 0, foreground = false
+    private var rosterRequest = 0
     private var restoreSelection = true
     /// A session a notification opened, selected once the roster has loaded.
     private var pendingOpen: String?
@@ -285,7 +330,7 @@ import OSLog
         guard paired, polling == nil else { return }
         polling = Task {
             while !Task.isCancelled {
-                await refresh()
+                if !sessionLaunch.busy { await refresh() }
                 await stream.refreshPrompt()
                 await Notifications.shared.reconcile()
                 try? await Task.sleep(for: .seconds(12))
@@ -314,13 +359,16 @@ import OSLog
         Notifications.shared.stopStream()
         #endif
     }
-    func refresh() async {
+    func refresh(duringLaunch: Bool = false) async {
+        // A slower Topline request from before the launch must not replace the updated list.
+        rosterRequest += 1
+        let request = rosterRequest
         let generation = epoch
         if rosterStatus != .ready { rosterStatus = .loading }
         do {
-            let path = navigation.topline ? "/api/prs/board?topline=1" : "/api/prs/board"
-            let result = try await api.call(path)
-            guard !Task.isCancelled, generation == epoch else { return }
+            let path = navigation.topline && !duringLaunch ? "/api/prs/board?topline=1" : "/api/prs/board"
+            let result = try await boardRequest(path, nil)
+            guard !Task.isCancelled, generation == epoch, request == rosterRequest else { return }
             prs = result.array("prs").map(PullRequest.init)
             var seen = Set<String>()
             sessions = (result.array("sessions").map(Session.init) + prs.flatMap(\.sessions)).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
@@ -330,7 +378,7 @@ import OSLog
                 stream.selected?.title = current.title
             }
             rosterStatus = .ready; error = nil; updateOrder()
-            Task { await Notifications.shared.reconcileFromBoard(sessions) }
+            if !duringLaunch { Task { await Notifications.shared.reconcileFromBoard(sessions) } }
             if let id = pendingOpen {
                 pendingOpen = nil
                 if let session = sessions.first(where: { $0.id == id }) { select(session, order: sessions) }
@@ -346,7 +394,7 @@ import OSLog
                 }
             }
         } catch {
-            guard !Task.isCancelled, generation == epoch else { return }
+            guard !Task.isCancelled, generation == epoch, request == rosterRequest else { return }
             self.error = error.localizedDescription; if rosterStatus != .ready { rosterStatus = .failed }
         }
     }

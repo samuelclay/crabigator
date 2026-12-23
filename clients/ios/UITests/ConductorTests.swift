@@ -1,6 +1,40 @@
 import XCTest
 
 final class ConductorTests: XCTestCase {
+    func testNewSessionKeepsScrollPositionAndOpensTheDelayedSession() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["CRABIGATOR_TEST_CONDUCTOR"] = "1"
+        app.launchEnvironment["CRABIGATOR_TEST_CONDUCTOR_ROSTER"] = "1"
+        app.launchEnvironment["CRABIGATOR_TEST_LAUNCH"] = "1"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Check app store review"].waitForExistence(timeout: 12))
+        try XCTUnwrap(app.buttons.matching(identifier: "List").allElementsBoundByIndex.first { $0.isHittable }).tap()
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 5))
+        app.buttons["Add"].tap()
+        XCTAssertTrue(app.buttons["New session"].waitForExistence(timeout: 5))
+        app.buttons["New session"].tap()
+        let picker = app.buttons["New session project"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.tap()
+        let other = app.buttons["Other folder…"]
+        for _ in 0..<8 where !other.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(other.isHittable)
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertTrue(other.isHittable, "The project list jumped back to the top when the roster changed")
+        app.navigationBars["Project"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Start session"].waitForExistence(timeout: 5))
+        app.buttons["Start session"].tap()
+        let progress = app.staticTexts["Waiting for Codex to connect…"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Start session"].exists)
+        let selected = app.descendants(matching: .any)["Selected session new-session"]
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        XCTAssertTrue(selected.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(picker.exists)
+        XCTAssertTrue(selected.label.contains("New Codex session"))
+    }
+
     func testNewSessionHeaderShowsProjectAndAllAssistants() {
         continueAfterFailure = false
         let app = XCUIApplication()
