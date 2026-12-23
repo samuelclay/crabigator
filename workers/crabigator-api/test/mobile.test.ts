@@ -258,13 +258,13 @@ it('remembers completion settings per phone and session and attributes a turn ac
         expect(await response.json()).toMatchObject({ ok: true });
     };
     const states = (...values: (string | number)[]) => runInDurableObject(stub, async instance => {
-        const session = instance as unknown as { handleEvent(event: unknown): Promise<void>; notifyCompletion(id: string, recipients: string[]): void };
+        const session = instance as unknown as { handleEvent(event: unknown): Promise<void>; notifyCompletion(id: string, recipients: string[], dismiss?: boolean): void };
         const notify = vi.spyOn(session, 'notifyCompletion').mockImplementation(() => {});
         try {
             for (const state of values) {
                 await session.handleEvent(typeof state === 'number' ? { type: 'stats', prompts: state } : { type: 'state', state });
             }
-            return notify.mock.calls.map(([, ids]) => ids.sort());
+            return notify.mock.calls.filter(([, , dismiss]) => !dismiss).map(([, ids]) => ids.sort());
         } finally { notify.mockRestore(); }
     });
     try {
@@ -288,6 +288,27 @@ it('remembers completion settings per phone and session and attributes a turn ac
         await states(4, 'thinking');
         await submit('/Users/me/project has a flaky test');
         expect(await states(4, 5, 5, 'complete', 'complete')).toEqual([['phone']]);
+        const current = async () => (await (await mobileSnapshot(phone.request('/api/mobile/sessions/' + id), testEnv, { id })).json() as { completion_id: string | null }).completion_id;
+        const turn = await current();
+        expect(turn).toBeTruthy();
+        await (await stub.fetch('https://internal/viewer-active', { method: 'POST' })).text();
+        expect(await current()).toBe(turn);
+        await evictDurableObject(stub);
+        await runInDurableObject(stub, async instance => {
+            const session = instance as unknown as { handleEvent(event: unknown): Promise<void>; notifyCompletion(id: string, recipients: string[], dismiss?: boolean): void };
+            const notify = vi.spyOn(session, 'notifyCompletion').mockImplementation(() => {});
+            try {
+                await session.handleEvent({ type: 'user_input' });
+                await session.handleEvent({ type: 'user_input' });
+                expect(notify).toHaveBeenCalledExactlyOnceWith(turn, ['phone'], true);
+            } finally { notify.mockRestore(); }
+        });
+        expect(await current()).toBeNull();
+        await submit('Check another turn');
+        await states('thinking', 'complete');
+        expect(await current()).toBeTruthy();
+        await (await stub.fetch('https://internal/viewer-active?interaction=1', { method: 'POST' })).text();
+        expect(await current()).toBeNull();
         expect(await states('thinking', 'complete')).toEqual([]);
     } finally { desktop.close(); }
 });
@@ -310,10 +331,17 @@ it('sends one private completion alert per turn to the selected linked phone onl
         expect(new Headers(options?.headers).get('apns-collapse-id')).toBe('done:' + id);
         expect(String(options?.body)).not.toContain('Secret title');
         const payload = JSON.parse(String(options?.body));
-        expect(payload).toMatchObject({ completed_session_id: id, aps: { alert: { title: 'Turn complete' }, sound: 'default' } });
+        expect(payload).toMatchObject({ completed_session_id: id, completion_id: 'turn-1', aps: { alert: { title: 'Turn complete' }, sound: 'default' } });
         expect(payload).not.toHaveProperty('session_id');
         expect(await testEnv.DB.prepare('SELECT kind, status FROM notification_deliveries WHERE session_id = ?').bind(id).first())
             .toEqual({ kind: 'completion', status: 'accepted' });
+        await notifyMobileCompletion(pushEnv, group, id, 'turn-1', ['watcher'], 'Secret title', true);
+        expect(send).toHaveBeenCalledTimes(2);
+        const [, clear] = send.mock.calls[1];
+        expect(new Headers(clear?.headers).get('apns-push-type')).toBe('background');
+        expect(JSON.parse(String(clear?.body))).toEqual({
+            clear_completed_session_id: id, completion_id: 'turn-1', aps: { 'content-available': 1 },
+        });
     } finally { send.mockRestore(); }
 });
 

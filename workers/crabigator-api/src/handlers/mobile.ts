@@ -62,6 +62,7 @@ export async function mobileSnapshot(request: Request, env: Env, params: Record<
     const snapshot = await result.json() as Record<string, unknown>;
     const terminal = new URL(request.url).searchParams.get('terminal') === '1';
     return jsonResponse({ id: snapshot.id, title: snapshot.title, state: snapshot.state, platform: snapshot.platform,
+        completion_id: snapshot.completion_id,
         desktop_connected: snapshot.desktop_connected, prompt: snapshot.prompt,
         notification_id: snapshot.notification_id, prompt_revision: snapshot.prompt_revision, attention_pending: snapshot.attention_pending,
         ...(terminal ? { screen: snapshot.screen, scrollback: snapshot.screen !== null || snapshot.scrollback

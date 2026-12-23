@@ -71,7 +71,7 @@ async function finishDelivery(env: Env, id: string): Promise<void> {
 }
 
 export async function notifyMobileCompletion(env: Env, groupId: string, sessionId: string,
-    turn: string, recipients: string[], title: string | null): Promise<void> {
+    turn: string, recipients: string[], title: string | null, dismiss = false): Promise<void> {
     if (!env.APNS_CREDENTIALS || !recipients.length) return;
     const devices = await linkedPushDevices(env, groupId);
     await Promise.all(devices.map(async device => {
@@ -80,13 +80,13 @@ export async function notifyMobileCompletion(env: Env, groupId: string, sessionI
         const claim = await env.DB.prepare(`INSERT INTO notification_deliveries
             (id, group_id, session_id, mobile_id, platform, environment, notification_key, kind,
              prompt_revision, session_title, created_at)
-            VALUES (?, ?, ?, ?, 'ios', ?, ?, 'completion', 0, ?, ?)
+            VALUES (?, ?, ?, ?, 'ios', ?, ?, ?, 0, ?, ?)
             ON CONFLICT(group_id, session_id, mobile_id, notification_key, kind) DO NOTHING RETURNING id`)
             .bind(crypto.randomUUID(), groupId, sessionId, device.mobile_id, device.environment,
-                turn, title, Date.now()).first<{ id: string }>();
+                turn, dismiss ? 'completion_clear' : 'completion', title, Date.now()).first<{ id: string }>();
         if (!claim) return;
         try {
-            await sendAppleCompletion(env, device, sessionId, auditedPushFetch(env, claim.id));
+            await sendAppleCompletion(env, device, sessionId, turn, dismiss, auditedPushFetch(env, claim.id));
         } finally {
             await finishDelivery(env, claim.id);
         }

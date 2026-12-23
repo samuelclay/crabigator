@@ -473,6 +473,7 @@ export type SessionEvent =
     | ScrollbackEvent
     | ScrollbackHistoryEvent
     | StateEvent
+    | { type: 'user_input' }
     | HeartbeatEvent
     | GitEvent
     | CommitHistoryEvent

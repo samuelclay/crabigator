@@ -49,11 +49,19 @@ export async function sendApplePush(env: Env, device: AppleDevice, sessionId: st
 
 /** Keep completions separate from answerable prompts and their dismissal pushes.
  * The phone fetches the session name with its own credentials. */
-export function sendAppleCompletion(env: Env, device: AppleDevice, sessionId: string, send: PushFetch): Promise<void> {
+export function sendAppleCompletion(env: Env, device: AppleDevice, sessionId: string, turn: string, dismiss: boolean, send: PushFetch): Promise<void> {
+    if (dismiss) {
+        return postApplePush(env, device, 'clear-done:' + sessionId, false, {
+            aps: { 'content-available': 1 },
+            clear_completed_session_id: sessionId,
+            completion_id: turn,
+        }, send);
+    }
     return postApplePush(env, device, 'done:' + sessionId, true, {
         aps: { alert: { title: 'Turn complete', body: 'Your response is ready. Tap to open the session.' },
             'mutable-content': 1, 'thread-id': sessionId, sound: 'default' },
         completed_session_id: sessionId,
+        completion_id: turn,
     }, send);
 }
 

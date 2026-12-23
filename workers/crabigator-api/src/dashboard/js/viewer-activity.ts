@@ -15,9 +15,9 @@ export const viewerActivityJs = `
         }
 
         // Send heartbeat for a specific session (for desktop notifications)
-        async function sendViewerHeartbeat(sessionId) {
+        async function sendViewerHeartbeat(sessionId, interaction = false) {
             try {
-                const resp = await fetch(API_BASE + '/sessions/' + sessionId + '/viewer-active', {
+                const resp = await fetch(API_BASE + '/sessions/' + sessionId + '/viewer-active' + (interaction ? '?interaction=1' : ''), {
                     method: 'POST',
                     headers: getAuthHeaders()
                 });

@@ -93,6 +93,7 @@ interface PersistentState {
     completionModes?: Record<string, 'all' | 'off'>;
     pendingPhonePrompt?: { mobileId: string; sentAt: number };
     completionTurn?: { id: string; mobileId?: string };
+    completionAlert?: { id: string; recipients: string[] };
     notificationId?: string;
     notificationPrompt?: string;
     notificationTurn?: number;
@@ -276,6 +277,7 @@ export class SessionDO implements DurableObject {
     private sessionInfo: SessionInfo | null = null;
     /** Last time a viewer (dashboard/phone) signaled activity */
     private lastViewerActivity: number = 0;
+    private completionDelivery = Promise.resolve();
     /** Whether we've notified desktop that viewers are active */
     private desktopNotifiedViewerActive: boolean = false;
     /** Last time we notified SessionListDO of activity (throttled) */
@@ -448,6 +450,7 @@ export class SessionDO implements DurableObject {
                 // the session's local scrollback.log.
                 return this.handleScrollbackSearch(request);
             case '/viewer-active':
+                if (url.searchParams.get('interaction') === '1') this.clearCompletion();
                 return this.handleViewerActive();
             case '/pr-overrides-changed':
                 return this.handlePrOverridesChanged();
@@ -487,6 +490,9 @@ export class SessionDO implements DurableObject {
             if (!replacement) throw error;
             this.desktopWs = replacement;
             replacement.send(payload);
+        }
+        if (message.type === 'answer' || message.type === 'key' || message.type === 'key_sequence' || message.type === 'conductor_input') {
+            this.clearCompletion();
         }
     }
 
@@ -1010,6 +1016,10 @@ export class SessionDO implements DurableObject {
 
     /** Handle incoming event from desktop. */
     private async handleEvent(event: SessionEvent): Promise<void> {
+        if (event.type === 'user_input') {
+            this.clearCompletion();
+            return;
+        }
         event = cleanRecapEvent(event);
         if (event.type === 'heartbeat') {
             if (event.conductor_command && event.conductor_command !== this.persistentState.conductorCommand) {
@@ -1034,7 +1044,6 @@ export class SessionDO implements DurableObject {
         let suppressBroadcast = false;
         let attentionTurnChanged = false;
         let newQuestion = false;
-        let completed: PersistentState['completionTurn'];
         const postBroadcastEvents: SessionEvent[] = [];
 
         // Update local state based on event type
@@ -1044,13 +1053,23 @@ export class SessionDO implements DurableObject {
                     const previousState = this.persistentState.state;
                     this.persistentState.state = event.state;
                     persistentChanged = true;
+                    if (event.state !== 'complete') this.clearCompletion();
                     // Questions and permission dialogs suspend the same turn. Replaying
                     // a completed session on connect must never create a new alert.
                     if (event.state === 'thinking' && !this.persistentState.completionTurn) {
                         this.startCompletionTurn();
                     } else if (event.state === 'complete') {
-                        completed = this.persistentState.completionTurn;
+                        const completed = this.persistentState.completionTurn;
                         this.persistentState.completionTurn = undefined;
+                        if (completed) {
+                            const modes = this.persistentState.completionModes ?? {};
+                            const recipients = Object.keys(modes).filter(id => modes[id] === 'all');
+                            if (completed.mobileId && !modes[completed.mobileId]) recipients.push(completed.mobileId);
+                            if (recipients.length) {
+                                this.persistentState.completionAlert = { id: completed.id, recipients };
+                                this.notifyCompletion(completed.id, recipients);
+                            }
+                        }
                     } else if (event.state === 'ready' || event.state === 'interrupted') {
                         this.persistentState.completionTurn = undefined;
                         this.persistentState.pendingPhonePrompt = undefined;
@@ -1431,12 +1450,6 @@ export class SessionDO implements DurableObject {
         // no longer trigger storage writes
         if (persistentChanged) {
             await this.state.storage.put('persistentState', this.persistentState);
-        }
-        if (completed) {
-            const modes = this.persistentState.completionModes ?? {};
-            const recipients = Object.keys(modes).filter(id => modes[id] === 'all');
-            if (completed.mobileId && !modes[completed.mobileId]) recipients.push(completed.mobileId);
-            if (recipients.length) this.notifyCompletion(completed.id, recipients);
         }
 
         // Broadcast to all dashboard viewers (still immediate for real-time feel)
@@ -1908,11 +1921,23 @@ export class SessionDO implements DurableObject {
         this.persistentState.completionTurn = { id: crypto.randomUUID(), mobileId };
     }
 
-    private notifyCompletion(turnId: string, recipients: string[]): void {
-        if (!this.sessionInfo?.group_id) return;
-        this.state.waitUntil(notifyMobileCompletion(this.env, this.sessionInfo.group_id, this.sessionInfo.id,
-            turnId, recipients, this.normalizedTitle(this.persistentState.lastTitle))
-            .catch(error => console.error('Completion notification failed:', error)));
+    private clearCompletion(): void {
+        const alert = this.persistentState.completionAlert;
+        if (!alert) return;
+        this.persistentState.completionAlert = undefined;
+        this.state.waitUntil(this.state.storage.put('persistentState', this.persistentState));
+        this.notifyCompletion(alert.id, alert.recipients, true);
+    }
+
+    private notifyCompletion(turnId: string, recipients: string[], dismiss = false): void {
+        const group = this.sessionInfo?.group_id, session = this.sessionInfo?.id;
+        if (!group || !session) return;
+        const title = this.normalizedTitle(this.persistentState.lastTitle);
+        // Don't let a fast first keystroke put the dismissal ahead of its alert.
+        this.completionDelivery = this.completionDelivery.then(() =>
+            notifyMobileCompletion(this.env, group, session, turnId, recipients, title, dismiss))
+            .catch(error => console.error('Completion notification failed:', error));
+        this.state.waitUntil(this.completionDelivery);
     }
 
     /** Handle answer from mobile, forward to desktop. */
@@ -2159,6 +2184,7 @@ export class SessionDO implements DurableObject {
         try {
             const body = await request.json() as { text?: string };
             const text = body.text || '';
+            if (text) this.clearCompletion();
             await this.state.storage.put('draft', text);
             return new Response(JSON.stringify({ ok: true }), {
                 headers: { 'Content-Type': 'application/json' }
@@ -2336,6 +2362,7 @@ export class SessionDO implements DurableObject {
                 id: this.persistentState.sessionId || this.sessionInfo?.id || null,
                 cwd: this.sessionInfo?.cwd || null,
                 platform: this.sessionInfo?.platform || null,
+                completion_id: this.persistentState.completionAlert?.id ?? null,
                 started_at: this.sessionInfo?.started_at || null,
                 conductor_command: this.persistentState.conductorCommand || null,
                 desktop_connected: this.liveDesktopSocket() !== null,

@@ -174,6 +174,8 @@ export const inputJs = `
             // Debounce server save (500ms)
             if (inputSaveTimers.has(sessionId)) {
                 clearTimeout(inputSaveTimers.get(sessionId));
+            } else {
+                sendViewerHeartbeat(sessionId, true);
             }
             inputSaveTimers.set(sessionId, setTimeout(() => {
                 saveInputToServer(sessionId, text);

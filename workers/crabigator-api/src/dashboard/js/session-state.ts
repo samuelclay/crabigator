@@ -133,8 +133,10 @@ export const sessionStateJs = `
             data.moduleResize?.disconnect();
             closeSessionSocket(data);
             if (activeTerminalId === sessionId) activeTerminalId = null;
-            if (expanded) expandedSessions.add(sessionId);
-            else expandedSessions.delete(sessionId);
+            if (expanded) {
+                expandedSessions.add(sessionId);
+                sendViewerHeartbeat(sessionId, true);
+            } else expandedSessions.delete(sessionId);
             const height = oldCard.offsetHeight;
             function replaceCard() {
                 if (sessions.get(sessionId) !== data || !oldCard.isConnected) return;
