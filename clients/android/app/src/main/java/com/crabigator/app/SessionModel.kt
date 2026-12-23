@@ -215,7 +215,19 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
         undoJob?.cancel(); undoJob = null
         toplineUndo.value = null
     }
+    private var inputReported = false
+    private fun reportInteraction(id: String) {
+        if (!foreground || !state.value.paired) return
+        viewModelScope.launch {
+            try { api.call("/api/sessions/$id/viewer-active?interaction=1", JSONObject()) }
+            catch (e: Exception) { if (e is CancellationException) throw e }
+        }
+    }
     fun setDraft(id: String, text: String) {
+        if (!inputReported && state.value.selected?.id == id && drafts.value[id].orEmpty() != text) {
+            inputReported = true
+            reportInteraction(id)
+        }
         drafts.update { if (text.isEmpty()) it - id else it + (id to text) }
     }
     fun clearSuggestion(expected: String? = null) {
@@ -358,6 +370,8 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
     }
     fun select(session: Session, direction: Int = 1, restoring: Boolean = false) {
         restoreSelection = false
+        if (!restoring) reportInteraction(session.id)
+        inputReported = false
         if (!restoring) navigate { it.copy(selectedId = session.id, expanded = false) }
         if (state.value.selected?.id == session.id) {
             state.update { it.copy(navigationId = it.navigationId + 1) }
@@ -399,6 +413,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
             override fun onMessage(webSocket: WebSocket, text: String) { viewModelScope.launch {
                 if (socket !== webSocket || connectionEpoch != epoch || state.value.selected?.id != id) return@launch
                 runCatching { JSONObject(text) }.onSuccess { event ->
+                    if (event.text("type") == "state" && event.text("state") == "complete") inputReported = false
                     state.update { s -> applySessionEvent(s, event) }
                     if (event.text("type") in listOf("prompt", "state", "desktop_status")) { refreshPrompt(id); Notifications.reconcile(getApplication(), id) }
                 }
