@@ -198,10 +198,10 @@ it('sends only refresh hints to current paired devices and removes invalid FCM t
 });
 
 
-it('waits for a real Antigravity permission prompt before alerting on an older desktop', async () => {
-    const id = 'mobile-antigravity-running';
+it.each(['antigravity', 'codex'])('waits for a real %s permission prompt before alerting on an older desktop', async platform => {
+    const id = 'mobile-running-' + platform;
     const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
-    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&platform=antigravity',
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&platform=' + platform,
         { headers: { Upgrade: 'websocket' } })).webSocket!;
     desktop.accept();
     try {

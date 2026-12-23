@@ -1685,11 +1685,13 @@ export class SessionDO implements DurableObject {
     }
 
     private visibleState(): SessionState {
-        // Older desktops mistake Antigravity's running "esc to cancel" footer
-        // for a permission. Real confirmations also send a structured prompt,
-        // sometimes immediately after the state event.
-        if (this.sessionInfo?.platform === 'antigravity' && this.persistentState.state === 'permission'
-            && !this.persistentState.currentPrompt) return 'thinking';
+        // Older desktops infer a permission from the cancel shortcut in a
+        // running Antigravity footer or quoted Codex output. Both assistants
+        // send a structured prompt for real confirmations, sometimes just
+        // after the state event.
+        const platform = this.sessionInfo?.platform;
+        if ((platform === 'antigravity' || platform === 'codex')
+            && this.persistentState.state === 'permission' && !this.persistentState.currentPrompt) return 'thinking';
         return this.persistentState.state;
     }
 
