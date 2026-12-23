@@ -119,6 +119,13 @@ import OSLog
             try? await Task.sleep(for: .seconds(2))
         }
     }
+    // Local turn events can arrive before the next board title.
+    private func clearNewTitle() {
+        guard var session = selected, session.isNew else { return }
+        session.isNew = false
+        session.title = session.projectKey.isEmpty ? Session.assistantName(session.platform) : session.projectKey
+        selected = session
+    }
     func receive(_ e: JSON) {
         switch e.text("type") {
         case "screen":
@@ -136,10 +143,12 @@ import OSLog
         case "prompt": revision = nil
         case "state":
             let nextState = e.text("state")
+            if nextState != "ready" { clearNewTitle() }
             selected?.state = nextState; revision = nil
             if !["question", "permission"].contains(nextState) { prompt = nil }
             if !["ready", "complete"].contains(nextState) { suggestion = nil }
         case "stats":
+            if e.int("prompts") > 0 || e.int("completions") > 0 || e.int("tools") > 0 { clearNewTitle() }
             details["stats"] = e
             let next = e.text("suggestion").trimmingCharacters(in: .whitespacesAndNewlines)
             suggestion = next.isEmpty ? nil : next
@@ -315,6 +324,11 @@ import OSLog
             prs = result.array("prs").map(PullRequest.init)
             var seen = Set<String>()
             sessions = (result.array("sessions").map(Session.init) + prs.flatMap(\.sessions)).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+            if let id = stream.selected?.id, let current = sessions.first(where: { $0.id == id }),
+               !current.isNew, stream.selected?.title != current.title || stream.selected?.isNew == true {
+                stream.selected?.isNew = false
+                stream.selected?.title = current.title
+            }
             rosterStatus = .ready; error = nil; updateOrder()
             Task { await Notifications.shared.reconcileFromBoard(sessions) }
             if let id = pendingOpen {

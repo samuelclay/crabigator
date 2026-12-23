@@ -49,6 +49,25 @@ struct IdentityChip: View {
     @Environment(\.boardTextSize) private var size
     var body: some View { Text(session.glyph).font(.system(size: 13 * size / 14, design: .monospaced)).lineLimit(1).frame(width: 38, height: max(16, 25 * size / 14)).foregroundStyle(Crab.hex(session.color)).background(Crab.hex(session.background), in: RoundedRectangle(cornerRadius: 5)).accessibilityHidden(true) }
 }
+/// Keep the assistant visible even when a branch already has a pull request.
+struct SessionHeadline: View {
+    var session: Session
+    var text: String
+    var prefix: Text = Text("")
+    var body: some View {
+        if session.isNew {
+            HStack(spacing: 5) {
+                prefix
+                Text("New").boardFont(11, weight: .semibold)
+                    .foregroundStyle(Crab.mint).padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Crab.mint.opacity(0.14), in: Capsule()).fixedSize()
+                Text("\(Session.assistantName(session.platform)) session")
+            }.accessibilityElement(children: .ignore).accessibilityLabel(session.title)
+        } else {
+            prefix + Text(text)
+        }
+    }
+}
 struct SessionStatus: View {
     var session: Session
     var label: String { !session.active ? "Ended" : session.state == "thinking" ? "Working" : session.state.capitalized }

@@ -61,7 +61,7 @@ func groupBoardByPullRequest(_ sections: [RosterSection], prsBySession: [String:
         }
         func groupActivity(_ group: BoardPRGroup) -> Int {
             let prompted = group.sessions.map { session in
-                session.active && session.state == "thinking" ? now : session.promptAt
+                session.active && session.state == "thinking" ? now : (session.isNew ? session.startedAt : session.promptAt)
             }.max() ?? 0
             return prompted > 0 ? prompted : max(group.pr.updatedAt, group.pr.closedAt, group.pr.mentionedAt)
         }

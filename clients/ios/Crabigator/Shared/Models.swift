@@ -62,11 +62,15 @@ struct SessionTopline: Equatable {
 }
 
 struct Session: Identifiable, Equatable {
+    static let assistants = [("Codex", "codex"), ("Claude", "claude"), ("OpenCode", "opencode"), ("Grok", "grok"), ("Antigravity", "antigravity")]
+    static func assistantName(_ platform: String) -> String {
+        assistants.first { $0.1 == platform }?.0 ?? platform.capitalized
+    }
     var id, title, repo, machine, state, glyph, color, background, recap, platform, branch, cwd: String
     var shortID: String { String(id.prefix(8)) }
     var deviceID, projectFolder: String
     var computerKey: String { deviceID.isEmpty ? machine : deviceID }
-    var active: Bool
+    var active, isNew: Bool
     var startedAt, endedAt, lastSeenAt, promptAt, completionAt, recapAt: Int
     var workSeconds, thinkingSeconds, tools, compactions: Int?
     /// Files not committed in the session's worktree, and the lines they add and remove.
@@ -87,6 +91,7 @@ struct Session: Identifiable, Equatable {
         repo = [j.text("repo_owner"), j.text("repo_name")].filter { !$0.isEmpty }.joined(separator: "/")
         machine = j.text("device_name"); if machine.isEmpty { machine = "Unknown machine" }
         state = j.text("state", "ready"); active = j.bool("active", true)
+        isNew = active && j.bool("is_new")
         let mark = j.object("session_mark")
         glyph = mark.text("glyph", "◈"); color = mark.text("fg_hex", "#FFAA77"); background = mark.text("bg_hex", "#352B25")
         recap = recapHeadline(j.object("recap").text("headline")); recapAt = j.object("recap").int("generated_at") / 1000; platform = j.text("platform"); branch = j.text("branch"); cwd = j.text("cwd")
@@ -106,6 +111,7 @@ struct Session: Identifiable, Equatable {
     func boardActivity(_ now: Int, prs: [PullRequest]) -> Int {
         // Waiting for input keeps its attention badge, but ages from the last prompt.
         if active && state == "thinking" { return now }
+        if isNew { return startedAt }
         return promptAt > 0 ? promptAt : (prs.map { max($0.updatedAt, $0.closedAt, $0.mentionedAt) }.max() ?? 0)
     }
     func duration(_ now: Int) -> Int? {

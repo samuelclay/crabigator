@@ -5,6 +5,22 @@ import UserNotifications
 @testable import Crabigator
 
 final class CrabigatorTests: XCTestCase {
+    @MainActor
+    func testNewSessionKeepsItsStartTimeAndDropsTheLabelOnTheFirstTurn() {
+        let fresh = Session(["session_id": "new", "platform": "claude", "is_new": true, "started_at": 900,
+                             "title": "New Claude session", "cwd": "/projects/app"])
+        let oldPR = PullRequest(["owner": "o", "repo": "app", "number": 5, "updated_at": 200_000])
+        XCTAssertEqual(fresh.boardActivity(1000, prs: [oldPR]), 900)
+        let stream = SessionStream()
+        stream.select(fresh)
+        stream.receive(["type": "stats", "prompts": 0, "completions": 0])
+        XCTAssertEqual(stream.selected?.isNew, true)
+        stream.receive(["type": "stats", "prompts": 1])
+        XCTAssertEqual(stream.selected?.isNew, false)
+        XCTAssertEqual(stream.selected?.title, "app")
+        XCTAssertFalse(Session(["title": "New Claude session"]).isNew)
+    }
+
     func testSessionColumnsKeepBothSidesClearOfAnAsymmetricFold() {
         let fold = CGRect(x: 380, y: 0, width: 24, height: 720)
         let left = SessionColumns(width: 867, sidebarRight: false, division: fold)

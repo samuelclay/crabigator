@@ -838,7 +838,7 @@ struct SessionRow: View {
             IdentityChip(session: session)
             VStack(alignment: .leading, spacing: spacing.gap(6)) {
                 HStack(alignment: .sessionTitleCenter, spacing: 12) {
-                    Text(session.title).sessionTitleAlignment().boardFont(14, weight: .medium).foregroundStyle(session.active ? Crab.title : Crab.muted).lineLimit(wide || spacing.tight ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                    SessionHeadline(session: session, text: session.title).sessionTitleAlignment().boardFont(14, weight: .medium).foregroundStyle(session.active ? Crab.title : Crab.muted).lineLimit(wide || spacing.tight ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
                     if wide {
                         Text(session.branch).boardFont(12).foregroundStyle(Crab.muted).lineLimit(1).frame(width: 180, alignment: .leading)
                         HStack(alignment: .sessionTitleCenter, spacing: 8) { SessionStatus(session: session); recency(shown); Spacer(minLength: 0) }.frame(width: 360, alignment: .leading)
@@ -1021,12 +1021,10 @@ struct ToplineRow: View {
         let activeRecencyCols = (showPromptAge ? 1 : 0) + (showCompletionAge ? 1 : 0)
         let timesWidth: CGFloat = (showStatus ? 22 : 0) + CGFloat(activeRecencyCols) * (recencyColWidth + 4) + (showStatus && (entry.isInteractiveNeedsYou || entry.canMarkHandled || entry.canRestoreNeedsYou) ? 74 : 0)
         let prColWidth: CGFloat = ((showMergeColumn ? 330 : 274) * min(1.25, scale)).rounded()
-        let headlineText: Text = showChip
-            ? (Text(chipImage).baselineOffset(chipBaselineOffset) + Text("\u{00A0}") + Text(entry.text))
-            : Text(entry.text)
+        let prefix: Text = showChip ? Text(chipImage).baselineOffset(chipBaselineOffset) + Text("\u{00A0}") : Text("")
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: spacing.gap(4)) {
-                headlineText
+                SessionHeadline(session: session, text: entry.text, prefix: prefix)
                     .boardFont(sideTimes ? 17 : 15.5, weight: entry.needsYou ? .semibold : .medium)
                     .foregroundStyle(entry.needsYou ? Crab.hex("F7D2A8") : (session.active ? Crab.text : Crab.muted))
                     .lineLimit(3)
