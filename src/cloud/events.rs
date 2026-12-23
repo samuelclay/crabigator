@@ -623,6 +623,10 @@ pub enum CloudEvent {
     ScrollbackHistory(ScrollbackHistoryEvent),
     State(StateEvent),
     Heartbeat(HeartbeatEvent),
+    UserInput {
+        #[serde(rename = "type")]
+        event_type: String,
+    },
     Git(GitEvent),
     Changes(ChangesEvent),
     Stats(StatsEvent),
@@ -926,6 +930,13 @@ impl SessionEventBuilder {
     /// Build a liveness heartbeat event
     pub fn heartbeat() -> CloudEvent {
         CloudEvent::Heartbeat(HeartbeatEvent::new())
+    }
+
+    /// Signal the first interaction after a completion without sending the key or paste.
+    pub fn user_input() -> CloudEvent {
+        CloudEvent::UserInput {
+            event_type: "user_input".to_string(),
+        }
     }
 
     /// Build a screen event
@@ -1249,6 +1260,14 @@ fn change_type_label(change_type: &ChangeType) -> &'static str {
         ChangeType::Modified => "modified",
         ChangeType::Deleted => "deleted",
     }
+}
+
+#[test]
+fn typing_signal_has_no_input_contents() {
+    assert_eq!(
+        serde_json::to_value(SessionEventBuilder::user_input()).unwrap(),
+        serde_json::json!({"type": "user_input"})
+    );
 }
 
 #[cfg(test)]

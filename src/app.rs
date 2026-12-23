@@ -336,6 +336,8 @@ pub struct App {
     cloud_client: Option<CloudClient>,
     /// Last state sent to cloud (to avoid duplicate events)
     last_cloud_state: Option<SessionState>,
+    /// Only the first key or paste following a completion needs to dismiss a push.
+    awaiting_completion_input: bool,
     /// Last title sent to cloud (to avoid duplicate events)
     last_cloud_title: Option<String>,
     /// Last Slack thread list sent to cloud.
@@ -871,6 +873,7 @@ impl App {
             initial_git_time_ms: None,
             initial_diff_time_ms: None,
             last_cloud_state: None,
+            awaiting_completion_input: false,
             last_cloud_title: None,
             last_cloud_slack_threads: Vec::new(),
             last_cloud_pr_slack_threads: Vec::new(),
@@ -3279,6 +3282,15 @@ impl App {
         Ok(())
     }
 
+    fn note_local_input(&mut self) {
+        self.platform.note_user_input();
+        if std::mem::take(&mut self.awaiting_completion_input) {
+            if let Some(client) = &mut self.cloud_client {
+                client.send_event(SessionEventBuilder::user_input());
+            }
+        }
+    }
+
     /// Forward a paste the way a local bracketed paste reaches the agent.
     fn inject_bracketed_paste(&mut self, text: &str) -> Result<()> {
         if self.flow.picker_open() || self.status_modules.picker_open() {
@@ -3291,7 +3303,7 @@ impl App {
         buf.extend_from_slice(BRACKETED_PASTE_START);
         buf.extend_from_slice(text.as_bytes());
         buf.extend_from_slice(BRACKETED_PASTE_END);
-        self.platform.note_user_input();
+        self.note_local_input();
         self.platform_pty.write(&buf)?;
         Ok(())
     }
@@ -3408,7 +3420,7 @@ impl App {
             {
                 self.platform.note_question_skipped(&question);
             }
-            self.platform.note_user_input();
+            self.note_local_input();
             self.platform_pty
                 .write(&[escape::key::CTRL_RIGHT_BRACKET])?;
             return Ok(());
@@ -3426,7 +3438,7 @@ impl App {
             _ => {}
         }
 
-        self.platform.note_user_input();
+        self.note_local_input();
 
         // Detect interrupt keys (ESC or Ctrl+C) while thinking
         let is_interrupt = key.code == KeyCode::Esc
@@ -3541,6 +3553,7 @@ impl App {
         if let Some(ref mut client) = self.cloud_client {
             // Only mark as sent when client is available to actually send
             self.last_cloud_state = Some(state);
+            self.awaiting_completion_input = state == SessionState::Complete;
 
             let event = SessionEventBuilder::state(state);
             client.send_event(event);
