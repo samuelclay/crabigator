@@ -1,6 +1,10 @@
 import { jsonResponse } from '../router';
 import type { Env } from '../types/env';
 
+export function projectHistoryCutoff(): number {
+    return Math.floor(Date.now() / 1000) - 14 * 24 * 60 * 60;
+}
+
 interface FolderRow {
     cwd: string | null;
     project_folder: string | null;
@@ -18,13 +22,19 @@ export function projectFolder(row: FolderRow): string {
 }
 
 export async function desktopProjectFolders(env: Env, group: string, device: string): Promise<Response> {
+    // Opening a shell or leaving it connected does not count as using a project.
+    // Older desktops reported turn counts without the corresponding timestamps.
     const rows = await env.DB.prepare(`
         SELECT s.cwd, s.project_folder, s.pr_scope,
-               s.repo_owner, s.repo_name, MAX(s.started_at) AS last_used
+               s.repo_owner, s.repo_name,
+               MAX(MAX(COALESCE(s.prompts_changed_at, 0), COALESCE(s.completions_changed_at, 0),
+                       CASE WHEN s.prompts > 0 OR s.completions > 0 THEN s.started_at ELSE 0 END)) AS last_used
         FROM sessions s JOIN devices d ON d.id = s.device_id
         WHERE d.group_id = ? AND d.id = ? AND s.cwd IS NOT NULL
-        GROUP BY s.cwd, s.project_folder, s.pr_scope, s.repo_owner, s.repo_name ORDER BY last_used DESC
-    `).bind(group, device).all<FolderRow & { repo_owner: string | null; repo_name: string | null }>();
+        GROUP BY s.cwd, s.project_folder, s.pr_scope, s.repo_owner, s.repo_name
+        HAVING last_used >= ?
+        ORDER BY last_used DESC
+    `).bind(group, device, projectHistoryCutoff()).all<FolderRow & { repo_owner: string | null; repo_name: string | null }>();
     const hidden = new Set<string>(JSON.parse(await env.TOKENS.get(`hidden-projects:${group}`) || '[]'));
     const folders = new Map<string, string>();
     // A session on an older client may have used the same linked worktree

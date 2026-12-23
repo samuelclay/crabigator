@@ -164,12 +164,13 @@ it('keeps the account display name when an old desktop registers its hostname ag
         .toEqual({ name: 'ClayBook.local', display_name: 'ClayBook M4' });
 });
 
-it('offers historical folders only on their own desktop and groups linked worktrees under the main checkout', async () => {
+it('offers two weeks of used folders on their own desktop and groups worktrees under the main checkout', async () => {
     const db = env as Env;
     await ensureAccountSchema(db);
     for (const id of ['desk-a', 'desk-b']) {
         await db.DB.prepare("INSERT INTO devices (id, secret_hash, group_id) VALUES (?, 'secret', 'folders')").bind(id).run();
     }
+    const now = Math.floor(Date.now() / 1000);
     const paths = [
         ['desk-a', '/src/app/.worktrees/feature', null],
         ['desk-a', '/src/app/.claude/worktrees/another', null],
@@ -178,11 +179,16 @@ it('offers historical folders only on their own desktop and groups linked worktr
         ['desk-b', '/another/computer', null],
     ];
     for (const [index, [device, cwd, root]] of paths.entries()) {
-        await db.DB.prepare(`INSERT INTO sessions (id, client_session_id, device_id, cwd, project_folder, platform, is_active, started_at)
-            VALUES (?, ?, ?, ?, ?, 'codex', 0, 1000)`).bind('folder-' + index, 'local-' + index, device, cwd, root).run();
+        await db.DB.prepare(`INSERT INTO sessions (id, client_session_id, device_id, cwd, project_folder, platform, is_active, started_at, prompts)
+            VALUES (?, ?, ?, ?, ?, 'codex', 0, ?, 1)`).bind('folder-' + index, 'local-' + index, device, cwd, root, now - 13 * 86400).run();
     }
+    await db.DB.prepare(`INSERT INTO sessions (id, client_session_id, device_id, cwd, platform, started_at, prompts, prompts_changed_at, last_seen_at)
+        VALUES ('empty', 'empty', 'desk-a', '/src', 'codex', ?, 0, NULL, ?),
+               ('stale', 'stale', 'desk-a', '/tmp/smoke', 'codex', 1000, 1, ?, ?),
+               ('long', 'long', 'desk-a', '/src/long', 'codex', 1000, 3, ?, ?)`)
+        .bind(now, now, now - 15 * 86400, now, now - 60, now).run();
     const folders = async (group: string) => (await (await desktopProjectFolders(db, group, 'desk-a')).json() as { folders: { cwd: string }[] }).folders;
-    expect((await folders('folders')).map(f => f.cwd).sort()).toEqual(['/archive/older project', '/src/app']);
+    expect((await folders('folders')).map(f => f.cwd).sort()).toEqual(['/archive/older project', '/src/app', '/src/long']);
     expect(await folders('another-account')).toEqual([]);
 });
 

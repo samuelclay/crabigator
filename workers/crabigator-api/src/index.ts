@@ -1,4 +1,4 @@
-import { desktopProjectFolders } from './handlers/project-folders';
+import { desktopProjectFolders, projectHistoryCutoff } from './handlers/project-folders';
 import { ownerShareLink, sharedSession } from './handlers/shared-session';
 import { sharedSessionJs } from './dashboard/shared-session';
 import { conductorRoute } from './conductor';
@@ -41,9 +41,6 @@ import {
 } from './handlers/account';
 import { handleMcp, isMcpPath } from './mcp/server';
 import { listMcpLogs } from './mcp/log';
-
-const PROJECT_HISTORY_RETENTION_DAYS = 14;
-const SECONDS_PER_DAY = 24 * 60 * 60;
 
 // Build version - deterministic hash of dashboard content
 // This ensures all worker instances return the same version for the same code
@@ -381,8 +378,6 @@ router.get('/api/projects', async (request, env) => {
     if (device) return desktopProjectFolders(env, group_id, device);
 
     // Keep recently-used projects visible even when they have no active sessions.
-    const projectHistoryCutoff = Math.floor(Date.now() / 1000) - PROJECT_HISTORY_RETENTION_DAYS * SECONDS_PER_DAY;
-
     const result = await env.DB.prepare(`
         SELECT cwd,
                MAX(COALESCE(sessions.ended_at, sessions.last_seen_at, sessions.started_at)) as last_active,
@@ -393,7 +388,7 @@ router.get('/api/projects', async (request, env) => {
         GROUP BY cwd
         HAVING last_active > ?
         ORDER BY last_active DESC
-    `).bind(group_id, projectHistoryCutoff).all<{ cwd: string; last_active: number; total_sessions: number }>();
+    `).bind(group_id, projectHistoryCutoff()).all<{ cwd: string; last_active: number; total_sessions: number }>();
 
     // Filter out manually hidden projects
     const hiddenJson = await env.TOKENS.get(`hidden-projects:${group_id}`);
