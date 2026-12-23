@@ -18,7 +18,8 @@ import UserNotifications
                     #endif
                     delegate.model = model; model.start()
                 }
-                .onChange(of: phase) { _, phase in
+                .onChange(of: phase, initial: true) { _, phase in
+                    if phase == .active { Task { await NotificationContent.removeCompletions() } }
                     #if targetEnvironment(macCatalyst)
                     if phase == .background { model.stop() } else { model.start() }
                     #else
@@ -115,8 +116,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         Task { @MainActor in
             let info = notification.request.content.userInfo
-            if info[NotificationContent.completedSessionKey] is String {
-                completionHandler([.banner, .list, .sound])
+            if let id = info[NotificationContent.completedSessionKey] as? String {
+                let viewing = model?.selectionID == id && model?.navigation.expanded == false && model?.navigation.conductor == false
+                completionHandler(viewing || notification.request.content.interruptionLevel == .passive ? [] : [.banner, .sound])
                 return
             }
             if let id = info["session_id"] as? String, let snap = try? await API.shared.snapshot(id), !NotificationContent.answerable(snap) {

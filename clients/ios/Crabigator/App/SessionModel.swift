@@ -20,6 +20,7 @@ import OSLog
     private var terminalTask: Task<Void, Never>?, screenWatchdog: Task<Void, Never>?
     private var socketScreenReceived = false, socketHistoryReceived = false
     private var historyRevision = 0
+    private var inputReported = false
     private let log = Logger(subsystem: "com.newsblur.crabigator", category: "TerminalStream")
     private var generation = 0, snapshotRequest = 0
     private let api = API.shared
@@ -27,6 +28,7 @@ import OSLog
 
     func select(_ session: Session) {
         if selected?.id == session.id { return }
+        inputReported = false
         stop(); selected = session; screen = ""; history = ""; screenLoaded = false; historyLoaded = false
         prompt = nil; suggestion = nil; details = [:]; error = nil; sending = false
         if foreground { start() }
@@ -143,6 +145,7 @@ import OSLog
         case "prompt": revision = nil
         case "state":
             let nextState = e.text("state")
+            if nextState == "complete" { inputReported = false }
             if nextState != "ready" { clearNewTitle() }
             selected?.state = nextState; revision = nil
             if !["question", "permission"].contains(nextState) { prompt = nil }
@@ -182,6 +185,15 @@ import OSLog
             revision = snap["prompt_revision"] as? Int; connected = snap.bool("desktop_connected"); desktopStatusKnown = true
         } catch { /* Screen streaming still works with servers without the mobile snapshot route. */ }
     }
+    /// Opening a session or editing its draft clears the last completion on linked phones.
+    /// The interaction signal carries no draft text.
+    func interact(with id: String, opening: Bool = false) {
+        guard foreground, selected?.id == id, opening || !inputReported else { return }
+        inputReported = true
+        Task { await NotificationContent.removeCompletions(id: id) }
+        Task { _ = try? await api.call("/api/sessions/\(id)/viewer-active?interaction=1", body: [:]) }
+    }
+
     @discardableResult
     func send(_ action: TerminalAction, guarded: Bool = false, expectedRevision: Int? = nil, completion: @escaping (Bool) -> Void = { _ in }) -> Bool {
         guard let id = selected?.id, connected, !sending else { return false }
@@ -526,6 +538,7 @@ import OSLog
         navigation.selectedID = session.id; navigation.expanded = false
         pageDirection = (order.firstIndex(where: { $0.id == session.id }) ?? 0) < (order.firstIndex(where: { $0.id == selectionID }) ?? 0) ? -1 : 1
         selectionID = session.id; stream.select(session)
+        stream.interact(with: session.id, opening: true)
     }
     /// Opens a session from a notification. The app may still be launching or
     /// coming to the foreground, so the next roster refresh selects it.

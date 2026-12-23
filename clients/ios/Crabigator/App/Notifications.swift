@@ -265,7 +265,7 @@ import UserNotifications
         guard !api.credentials.connection().token.isEmpty else { clear(); return }
         let epoch = generation
         if let id { await sync(id); await refreshWatchActivity(); return }
-        let ids = Set(await UNUserNotificationCenter.current().deliveredNotifications().compactMap { $0.request.content.userInfo["session_id"] as? String })
+        let ids = Set(await UNUserNotificationCenter.current().deliveredNotifications().compactMap { NotificationContent.targetSession($0.request.content.userInfo) })
         // One slow session must not use the entire background execution window
         // before another session's answered notification can be removed.
         await withTaskGroup(of: Void.self) { group in
@@ -359,11 +359,13 @@ import UserNotifications
     }
     private func syncCurrent(_ id: String, generation epoch: Int) async {
         do {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications().map(\.request)
             let snap = try await api.snapshot(id)
             guard epoch == generation, !Task.isCancelled else { return }
+            let stale = NotificationContent.staleCompletions(delivered, id: id, snapshot: snap)
+            if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
             guard NotificationContent.answerable(snap) else { await NotificationContent.remove(id: id); return }
-            let delivered = await UNUserNotificationCenter.current().deliveredNotifications().map(\.request)
-            guard epoch == generation, !Task.isCancelled else { return }
             guard NotificationContent.needsReplacement(delivered: delivered, id: id, snapshot: snap) else { return }
             // Silently replace an already-delivered banner in place when the prompt moved
             // to a newer question page (e.g., Question 1 -> Question 2 or Review).

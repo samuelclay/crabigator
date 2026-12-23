@@ -6,19 +6,52 @@ enum NotificationContent {
     static let category = "CRABIGATOR_PROMPT"
     // Completion banners aren't answerable and must survive prompt reconciliation.
     static let completedSessionKey = "completed_session_id"
+    static let completionKey = "completion_id"
     static func targetSession(_ info: [AnyHashable: Any]) -> String? {
         info[completedSessionKey] as? String ?? info["session_id"] as? String
     }
-    static func completion(_ snapshot: JSON, id: String) -> UNMutableNotificationContent {
+    static func completion(_ snapshot: JSON, id: String, turn: String? = nil) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         let assistant = Session.assistantName(snapshot.text("platform"))
         let title = snapshot.text("title").trimmingCharacters(in: .whitespacesAndNewlines)
         content.title = assistant.isEmpty ? "Turn complete" : "\(assistant) finished"
         content.body = title.isEmpty ? "Your response is ready in session \(id.prefix(8))." : title
         content.userInfo = [completedSessionKey: id]
+        if let turn { content.userInfo[completionKey] = turn }
         content.threadIdentifier = id
         content.sound = .default
         return content
+    }
+
+    /// Opening the app clears all completions. A remote dismissal must match one exact turn.
+    static func completionRequests(_ requests: [UNNotificationRequest], id: String? = nil, turn: String? = nil) -> [String] {
+        requests.compactMap { request in
+            let info = request.content.userInfo
+            guard let session = info[completedSessionKey] as? String,
+                  id == nil || session == id,
+                  turn == nil || info[completionKey] as? String == turn else { return nil }
+            return request.identifier
+        }
+    }
+    @discardableResult
+    static func removeCompletions(id: String? = nil, turn: String? = nil) async -> Int {
+        let center = UNUserNotificationCenter.current()
+        let requests = await center.deliveredNotifications().map(\.request)
+        let ids = completionRequests(requests, id: id, turn: turn)
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        return ids.count
+    }
+
+    /// If iOS coalesced silent pushes, the authenticated snapshot is authoritative.
+    static func staleCompletions(_ requests: [UNNotificationRequest], id: String, snapshot: JSON) -> [String] {
+        guard snapshot.keys.contains(completionKey) else { return [] }
+        let current = snapshot[completionKey] as? String
+        return requests.compactMap { request in
+            let info = request.content.userInfo
+            guard info[completedSessionKey] as? String == id, let turn = info[completionKey] as? String,
+                  turn != current else { return nil }
+            return request.identifier
+        }
     }
     /// Keep old identifiers registered so already-delivered notifications also
     /// lose their system buttons when the app updates.
@@ -179,6 +212,10 @@ enum NotificationContent {
     }
     @discardableResult
     static func removeResolved(by info: [AnyHashable: Any]) async -> Int {
+        if let session = info["clear_completed_session_id"] as? String,
+           let turn = info[completionKey] as? String, !session.isEmpty, !turn.isEmpty {
+            return await removeCompletions(id: session, turn: turn)
+        }
         guard let id = info["session_id"] as? String,
               let resolved = info["resolved_revision"] as? Int else { return 0 }
         return await removeResolved(id: id, resolvedRevision: resolved)
@@ -189,7 +226,7 @@ enum NotificationContent {
     static func removeStale(excluding id: String, timeout: Duration = .milliseconds(1200)) async {
         let center = UNUserNotificationCenter.current()
         let requests = await center.deliveredNotifications().map(\.request)
-        let ids = Set(requests.compactMap { $0.content.userInfo["session_id"] as? String }).subtracting([id, ""])
+        let ids = Set(requests.compactMap { targetSession($0.content.userInfo) }).subtracting([id, ""])
         guard !ids.isEmpty else { return }
         // Cleanup must not hold a new alert behind another session's slow request.
         await withTaskGroup(of: Void.self) { work in
@@ -199,9 +236,11 @@ enum NotificationContent {
                         group.addTask {
                             do {
                                 let snapshot = try await API.shared.snapshot(session)
-                                guard !Task.isCancelled, !answerable(snapshot) else { return }
-                                let resolved = snapshot.int("prompt_revision")
-                                let matching = resolvedRequests(requests, id: session, resolvedRevision: resolved)
+                                guard !Task.isCancelled else { return }
+                                var matching = staleCompletions(requests, id: session, snapshot: snapshot)
+                                if !answerable(snapshot) {
+                                    matching += resolvedRequests(requests, id: session, resolvedRevision: snapshot.int("prompt_revision"))
+                                }
                                 if !matching.isEmpty { center.removeDeliveredNotifications(withIdentifiers: matching) }
                             } catch {
                                 // Keep the notification if its state could not be read.

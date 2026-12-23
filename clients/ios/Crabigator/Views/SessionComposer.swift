@@ -106,6 +106,9 @@ struct SessionComposer: View {
             .animation(composerAnimation, value: voice.error)
             .animation(composerAnimation, value: hasSendable)
             .onAppear { voice.timedOut = { finish(send: false) } }
+            .onChange(of: draft.text) { _, _ in
+                if active && phase == .active { stream.interact(with: sessionID) }
+            }
             .onChange(of: active) { _, value in if !value { voice.leave(); focused = false; keys = false } }
             .onChange(of: model.navigation.conductor) { _, value in if value { voice.leave(); focused = false; keys = false } }
             // Leaving the app ends the recording, so transcribe what was said instead of dropping it.

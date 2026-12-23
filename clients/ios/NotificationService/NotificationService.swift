@@ -24,8 +24,21 @@ final class NotificationService: UNNotificationServiceExtension {
         lock.unlock()
         work = Task {
             if let completedID {
+                let turn = info[NotificationContent.completionKey] as? String
                 if let snapshot = try? await API.shared.snapshot(completedID) {
-                    finish(NotificationContent.completion(snapshot, id: completedID))
+                    let content = NotificationContent.completion(snapshot, id: completedID, turn: turn)
+                    if let turn, snapshot.keys.contains(NotificationContent.completionKey),
+                       snapshot[NotificationContent.completionKey] as? String != turn {
+                        // A delayed alert arrived after the user had already interacted.
+                        #if CRABIGATOR_NOTIFICATION_FILTERING
+                        finish(UNNotificationContent())
+                        return
+                        #else
+                        content.sound = nil
+                        content.interruptionLevel = .passive
+                        #endif
+                    }
+                    finish(content)
                 } else { finish(fallback ?? UNMutableNotificationContent()) }
                 return
             }

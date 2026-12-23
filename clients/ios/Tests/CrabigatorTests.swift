@@ -1278,6 +1278,21 @@ final class CrabigatorTests: XCTestCase {
         XCTAssertEqual(fallback.title, "Turn complete")
         XCTAssertTrue(fallback.body.contains("12345678"))
     }
+    func testCompletionCleanupMatchesOnlyTheRequestedTurnOrSession() {
+        func done(_ id: String, _ turn: String) -> UNNotificationRequest {
+            UNNotificationRequest(identifier: turn, content: NotificationContent.completion([:], id: id, turn: turn), trigger: nil)
+        }
+        let prompt = NotificationContent.content(["state": "permission", "prompt_revision": 6], id: "a")
+        let requests = [done("a", "old"), done("a", "new"), done("b", "other"),
+                        UNNotificationRequest(identifier: "permission", content: prompt, trigger: nil)]
+        XCTAssertEqual(NotificationContent.completionRequests(requests), ["old", "new", "other"])
+        XCTAssertEqual(NotificationContent.completionRequests(requests, id: "a"), ["old", "new"])
+        XCTAssertEqual(NotificationContent.completionRequests(requests, id: "a", turn: "old"), ["old"])
+        XCTAssertTrue(NotificationContent.completionRequests(requests, id: "b", turn: "old").isEmpty)
+        XCTAssertEqual(NotificationContent.staleCompletions(requests, id: "a", snapshot: ["completion_id": "new"]), ["old"])
+        XCTAssertEqual(NotificationContent.staleCompletions(requests, id: "a", snapshot: ["completion_id": NSNull()]), ["old", "new"])
+        XCTAssertTrue(NotificationContent.staleCompletions(requests, id: "a", snapshot: [:]).isEmpty)
+    }
     func testNotificationsUseRevisionSilentDefaultAndGuardPermissionReplies() {
         let defaults = Credentials.defaults
         let oldSound = defaults.object(forKey: "notificationSound")
