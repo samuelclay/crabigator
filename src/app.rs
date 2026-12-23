@@ -2707,13 +2707,7 @@ impl App {
             // Anchored to last ❯ prompt to avoid false positives from scrollback
             {
                 let stripped = crate::parsers::strip_ansi_for_debug(&screen);
-                let has_esc_cancel =
-                    |s: &str| s.contains("Esc to cancel") || s.contains("esc to cancel");
-                let shows_input_wait = if let Some(prompt_pos) = stripped.rfind('❯') {
-                    has_esc_cancel(&stripped[prompt_pos..])
-                } else {
-                    stripped.lines().rev().take(10).any(has_esc_cancel)
-                };
+                let shows_input_wait = screen_waits_for_input(self.platform.kind(), &stripped);
                 // Claude's question dialog ends in "Esc to cancel" too. Read
                 // before the hook's state arrives, it must not pass for a
                 // permission request.
@@ -4561,6 +4555,20 @@ fn symlink_session_alias(target: &str, link: &str) {
     }
 }
 
+fn screen_waits_for_input(platform: PlatformKind, screen: &str) -> bool {
+    // Antigravity displays this footer throughout normal work. Its status line
+    // reports real confirmations and questions separately.
+    if platform == PlatformKind::Antigravity {
+        return false;
+    }
+    let has_esc_cancel = |s: &str| s.contains("Esc to cancel") || s.contains("esc to cancel");
+    if let Some(prompt_pos) = screen.rfind('❯') {
+        has_esc_cancel(&screen[prompt_pos..])
+    } else {
+        screen.lines().rev().take(10).any(has_esc_cancel)
+    }
+}
+
 fn session_state_label(state: SessionState) -> &'static str {
     match state {
         SessionState::Ready => "ready",
@@ -4575,6 +4583,20 @@ fn session_state_label(state: SessionState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_cancel_footer_is_not_a_permission_request() {
+        let running = "⣾ 1/3 steps · Running command...\n>\nesc to cancelauto · Gemini Neon · xhigh";
+        assert!(!screen_waits_for_input(PlatformKind::Antigravity, running));
+        assert!(screen_waits_for_input(
+            PlatformKind::Claude,
+            "❯ 1. Yes\n  2. No\nEsc to cancel"
+        ));
+        assert!(!screen_waits_for_input(
+            PlatformKind::Claude,
+            "Esc to cancel\n❯ new prompt"
+        ));
+    }
 
     #[test]
     fn alert_once_per_question_including_replacements() {
