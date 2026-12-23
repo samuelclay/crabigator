@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { antigravityStableTitle, cleanSessionTitle, cleanTitleHistory, latestSessionTitle } from '../src/title';
 
+describe('Codex title normalization', () => {
+    it('drops both blinking status prefixes from active and stored titles', () => {
+        const title = 'Run tests | crabigator';
+        const history = ['⟁  ' + title, '⟁  [ . ] Action Required | ' + title, '⟁  [ ! ] Action Required | ' + title];
+        expect(cleanTitleHistory(history).history).toEqual(['⟁  ' + title]);
+        expect(latestSessionTitle(JSON.stringify(history), 'codex')).toBe('⟁  ' + title);
+        expect(cleanSessionTitle('[ ! ] Action Required | ' + title, 'codex')).toBe(title);
+        expect(cleanSessionTitle('Check Action Required | docs', 'codex')).toBe('Check Action Required | docs');
+    });
+});
+
 describe('Antigravity title normalization', () => {
     it('strips Antigravity CLI and middot prefixes while keeping the conversation title', () => {
         expect(antigravityStableTitle('Antigravity CLI · Investigate NewsBlur Reddit RSS Feeds'))

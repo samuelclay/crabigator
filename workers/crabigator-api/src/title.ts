@@ -48,13 +48,15 @@ function isAntigravityTitle(raw: string, platform?: string | null): boolean {
 }
 
 /**
- * Normalize a session title, stripping Antigravity CLI's `Antigravity CLI · `
- * and status prefixes while preserving its `⋀  ` provider marker when present.
+ * Remove transient CLI status prefixes while keeping provider markers.
  * Returns empty string if an Antigravity title carries no conversation name.
  */
 export function cleanSessionTitle(title: string | null | undefined, platform?: string | null): string {
     const raw = String(title || '');
     if (!raw.trim()) return '';
+    if (platform?.toLowerCase() === 'codex' || /^⟁\s+/.test(raw)) {
+        return raw.replace(/^(⟁\s+)?\[\s*[!.]\s*\]\s+Action Required\s*\|\s*/i, '$1');
+    }
     if (!isAntigravityTitle(raw, platform)) return raw;
     const stable = antigravityStableTitle(raw);
     if (!stable) return '';
