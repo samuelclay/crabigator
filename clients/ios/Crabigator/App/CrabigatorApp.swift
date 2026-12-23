@@ -157,6 +157,7 @@ struct RootView: View {
     @AppStorage("sessionSplit.flat") private var flatSplit = 0.0
     @AppStorage("sessionSplit.book") private var bookSplit = 0.0
     @GestureState private var dividerDrag: CGFloat?
+    @State private var lastDividerTouch: Date?
     init(model: SessionModel, conductor: ConductorModel? = nil) {
         self.model = model
         _conductor = StateObject(wrappedValue: conductor ?? ConductorModel())
@@ -262,27 +263,43 @@ struct RootView: View {
     }
     private func divider(_ columns: SessionColumns, split: Binding<Double>, sidebar: CGFloat) -> some View {
         let dragging = dividerDrag != nil
+        let visible = dragging || lastDividerTouch != nil
         return ZStack {
             Crab.line.frame(width: columns.gap).allowsHitTesting(false)
+            // Keep the full line tappable without covering controls along the pane edges.
+            Color.clear.frame(width: 16).contentShape(Rectangle())
             Capsule()
                 .fill(dragging ? Crab.orange : Crab.dim)
                 .frame(width: dragging ? 6 : 5, height: 44)
                 .background(Capsule().fill(Crab.ink).padding(-3))
+                .opacity(visible ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: visible)
                 .frame(width: 44, height: 88)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                    .updating($dividerDrag) { value, delta, _ in delta = value.translation.width }
-                    .onEnded { value in split.wrappedValue = columns.dragged(by: value.translation.width) / columns.available })
-                .onTapGesture(count: 2) { split.wrappedValue = 0 }
-                .accessibilityElement()
-                .accessibilityLabel("Session width")
-                .accessibilityValue(Text(Double(1 - sidebar / columns.available), format: .percent.precision(.fractionLength(0))))
-                .accessibilityAdjustableAction { direction in
-                    let delta = direction == .increment ? -0.05 : 0.05
-                    split.wrappedValue = columns.clamped(sidebar + delta * columns.available) / columns.available
-                }
-                .accessibilityAction(named: "Reset session width") { split.wrappedValue = 0 }
         }
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($dividerDrag) { value, delta, _ in delta = value.translation.width }
+            .onEnded { value in
+                split.wrappedValue = columns.dragged(by: value.translation.width) / columns.available
+                lastDividerTouch = .now
+            })
+        .onTapGesture(count: 2) { split.wrappedValue = 0; lastDividerTouch = .now }
+        .onTapGesture { lastDividerTouch = .now }
+        .task(id: lastDividerTouch) {
+            guard lastDividerTouch != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { lastDividerTouch = nil }
+        }
+        .onDisappear { lastDividerTouch = nil }
+        .accessibilityElement()
+        .accessibilityLabel("Session width")
+        .accessibilityIdentifier(visible ? "Session width handle" : "Session divider")
+        .accessibilityValue(Text(Double(1 - sidebar / columns.available), format: .percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { direction in
+            let delta = direction == .increment ? -0.05 : 0.05
+            split.wrappedValue = columns.clamped(sidebar + delta * columns.available) / columns.available
+        }
+        .accessibilityAction(named: "Reset session width") { split.wrappedValue = 0 }
     }
     @ViewBuilder private func detail(headerInset: CGFloat) -> some View {
         ZStack {

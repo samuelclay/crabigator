@@ -17,6 +17,7 @@ final class NavigationTests: XCTestCase {
             XCTAssertTrue(terminal.waitForExistence(timeout: 10))
             if app.frame.width < 720 { throw XCTSkip("Requires a wide display with room to resize both panes") }
             XCTAssertTrue(handle.waitForExistence(timeout: 5))
+            XCTAssertEqual(handle.identifier, "Session divider")
             if right {
                 XCTAssertEqual(terminal.frame.minX, app.frame.minX, accuracy: 1)
                 XCTAssertEqual(terminal.frame.maxX, handle.frame.midX, accuracy: 1)
@@ -34,6 +35,10 @@ final class NavigationTests: XCTestCase {
             return terminal.frame.width
         }
         try open(book: false)
+        let shown = app.descendants(matching: .any)["Session width handle"]
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        XCTAssertTrue(shown.waitForExistence(timeout: 2))
+        XCTAssertTrue(shown.waitForNonExistence(timeout: 4))
         handle.doubleTap()
         let flat = resize(by: -32)
         try open(book: true)
