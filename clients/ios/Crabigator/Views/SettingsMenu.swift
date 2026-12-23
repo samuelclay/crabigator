@@ -246,48 +246,112 @@ struct AddButton: View {
     }
 }
 
+/// The native menu rebuilds its actions when live session rows change. A list
+/// with stable folder IDs keeps the user's scroll position while they choose.
+private struct SessionProjectPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    let folders: [(key: String, value: String)]
+    let selection: String
+    let choose: (String) -> Void
+
+    var body: some View {
+        List {
+            Section("Used in the last 14 days") {
+                ForEach(folders, id: \.key) { project in
+                    Button {
+                        choose(project.key)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(project.value).font(.subheadline.weight(.medium)).foregroundStyle(Crab.text)
+                                Text(project.key).font(.system(.caption2, design: .monospaced)).foregroundStyle(Crab.dim)
+                            }
+                            Spacer(minLength: 4)
+                            if selection == project.key { Image(systemName: "checkmark").foregroundStyle(Crab.orange) }
+                        }.contentShape(Rectangle())
+                    }.accessibilityAddTraits(selection == project.key ? .isSelected : [])
+                }
+            }
+            Button {
+                choose("")
+                dismiss()
+            } label: { Label("Other folder…", systemImage: "folder.badge.plus") }
+        }.navigationTitle("Project").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct NewSessionForm: View {
     @ObservedObject var model: SessionModel
     @State private var computer = ""
     @State private var computerName = ""
-    // nil follows the suggested project until the user chooses a folder.
-    @State private var chosenFolder: String?
-    @State private var history: [String: String] = [:]
+    @State private var chosenFolder = ""
+    @State private var folders: [(key: String, value: String)] = []
+    @State private var loadedComputer: String?
     @State private var historyFailed = false
     @State private var customFolder = ""
     @State private var platform = "codex"
     private var busy: Bool { model.sessionLaunch.busy }
     private var message: String { model.sessionLaunch.message }
     private var failed: Bool { model.sessionLaunch.failed }
-    private let assistants = [("Codex", "codex"), ("Claude", "claude"), ("OpenCode", "opencode"), ("Grok", "grok"), ("Antigravity", "antigravity")]
     private var desktops: [Session] {
         var seen = Set<String>()
         return model.sessions.filter { $0.active && seen.insert($0.computerKey).inserted }
     }
     private var selected: Session? { model.sessions.first { $0.id == model.selectionID } }
     private var source: Session? { desktops.first { $0.computerKey == computer } }
-    private var projects: [String: String] {
-        var folders = history
-        for session in model.sessions where session.computerKey == computer && !session.projectFolder.isEmpty {
-            if folders[session.projectFolder, default: ""].isEmpty { folders[session.projectFolder] = session.repo }
+    private func loadProjects(on desktop: Session) async {
+        let key = desktop.computerKey
+        guard key != loadedComputer else { return }
+        var names = [String: String]()
+        var recent = ""
+        if !desktop.deviceID.isEmpty {
+            do {
+                let data = try await model.api.call("/api/projects?device_id=\(desktop.deviceID)")
+                guard !Task.isCancelled, key == computer else { return }
+                for row in data.array("folders") {
+                    let path = row.text("cwd")
+                    guard path.hasPrefix("/") else { continue }
+                    if recent.isEmpty { recent = path }
+                    names[path] = row.text("repo")
+                }
+            } catch {
+                guard !Task.isCancelled, key == computer else { return }
+                historyFailed = true
+            }
         }
-        for (path, label) in folders where label.isEmpty { folders[path] = URL(fileURLWithPath: path).lastPathComponent }
-        return folders
+        // Only fall back to board data when history is unavailable. Merging
+        // every board row would bring back hidden, unused and stale folders.
+        if desktop.deviceID.isEmpty || historyFailed {
+            let cutoff = Int(Date().timeIntervalSince1970) - 14 * 86400
+            for session in model.sessions where session.computerKey == key && session.projectFolder.hasPrefix("/")
+                && (max(session.promptAt, session.completionAt) >= cutoff || (session.state == "thinking" && session.startedAt >= cutoff)) {
+                names[session.projectFolder] = session.repo
+            }
+        }
+        for (path, label) in names where label.isEmpty { names[path] = URL(fileURLWithPath: path).lastPathComponent }
+        folders = names.sorted {
+            let order = $0.value.localizedStandardCompare($1.value)
+            return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
+        }
+        if !busy { chosenFolder = suggestedFolder(folders) ?? (recent.isEmpty ? folders.first?.key ?? "" : recent) }
+        loadedComputer = key
     }
-    private func suggestedFolder(_ folders: [(key: String, value: String)]) -> String {
+    private func suggestedFolder(_ folders: [(key: String, value: String)]) -> String? {
         let filters = model.preferences.boardProjects
         let project = filters.count == 1 ? filters[0] : selected?.projectKey
-        if let selected, selected.computerKey == computer, !selected.projectFolder.isEmpty,
+        if let selected, selected.computerKey == computer, folders.contains(where: { $0.key == selected.projectFolder }),
            project.map({ BoardProjects.matches(selected.projectKey, $0) }) ?? true { return selected.projectFolder }
         if let project, let match = folders.first(where: { BoardProjects.matches($0.value, project) }) { return match.key }
-        return folders.first?.key ?? ""
+        return nil
     }
     private func chooseComputer(_ key: String) {
         computer = key
         computerName = source?.machine ?? ""
-        chosenFolder = nil
+        chosenFolder = ""
         customFolder = ""
-        history = [:]
+        folders = []
+        loadedComputer = nil
         historyFailed = false
     }
     private var preferredDesktop: Session? {
@@ -301,35 +365,26 @@ struct NewSessionForm: View {
         return available.first { $0.computerKey == selected?.computerKey } ?? available.first ?? desktops.first
     }
     var body: some View {
-        let names = projects
-        let folders = names.sorted {
-            let order = $0.value.localizedStandardCompare($1.value)
-            return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
-        }
-        let folder = chosenFolder ?? suggestedFolder(folders)
+        let loading = source != nil && loadedComputer != computer
+        let folder = chosenFolder
         let path = (folder.isEmpty ? customFolder : folder).trimmingCharacters(in: .whitespacesAndNewlines)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Project").font(.caption).foregroundStyle(Crab.muted)
                     VStack(alignment: .leading, spacing: 12) {
-                        Menu {
-                            ForEach(folders, id: \.key) { project in
-                                Button { chosenFolder = project.key } label: {
-                                    Text(project.value)
-                                    Text(project.key)
-                                }
-                            }
-                            Button("Other folder…") { chosenFolder = "" }
+                        NavigationLink {
+                            SessionProjectPicker(folders: folders, selection: folder) { chosenFolder = $0 }
                         } label: {
                             HStack {
-                                Text(names[folder] ?? "Other folder…").lineLimit(2)
+                                if loading { ProgressView().controlSize(.small); Text("Loading projects…") }
+                                else { Text(folders.first { $0.key == folder }?.value ?? "Other folder…").lineLimit(2) }
                                 Spacer(minLength: 4)
-                                Image(systemName: "chevron.down").font(.caption)
+                                Image(systemName: "chevron.right").font(.caption)
                             }.foregroundStyle(Crab.orange).frame(minHeight: 32).contentShape(Rectangle())
-                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityIdentifier("New session project")
-                        if folder.isEmpty {
-                            TextField("/path/to/project", text: Binding(get: { customFolder }, set: { chosenFolder = ""; customFolder = $0 }))
+                        }.buttonStyle(.plain).disabled(loading || source == nil).accessibilityIdentifier("New session project")
+                        if folder.isEmpty && !loading {
+                            TextField("/path/to/project", text: $customFolder)
                                 .textFieldStyle(.roundedBorder)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .font(.system(.caption, design: .monospaced)).accessibilityLabel("Folder")
@@ -337,7 +392,7 @@ struct NewSessionForm: View {
                                     guard !busy, let source, path.hasPrefix("/"), !path.contains("\0") else { return }
                                     model.startSession(on: source, path: path, platform: platform)
                                 }
-                        } else { Text(folder).font(.system(.caption, design: .monospaced)).foregroundStyle(Crab.muted).textSelection(.enabled) }
+                        } else if !folder.isEmpty { Text(folder).font(.system(.caption, design: .monospaced)).foregroundStyle(Crab.muted).textSelection(.enabled) }
                         if historyFailed { Text("Couldn’t load past project folders.").font(.caption).foregroundStyle(Crab.muted) }
                         if desktops.count > 1 || (source == nil && !desktops.isEmpty) {
                             Picker("Computer", selection: Binding(get: { computer }, set: chooseComputer)) {
@@ -351,7 +406,7 @@ struct NewSessionForm: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Assistant").font(.caption).foregroundStyle(Crab.muted)
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        ForEach(assistants, id: \.1) { name, value in
+                        ForEach(Session.assistants, id: \.1) { name, value in
                             Button { platform = value } label: {
                                 HStack { Text(name); Spacer(minLength: 4); if platform == value { Image(systemName: "checkmark") } }
                                     .font(.system(size: 14, weight: .medium)).padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 44)
@@ -371,7 +426,7 @@ struct NewSessionForm: View {
                     } label: { HStack { Spacer(); if busy { ProgressView().controlSize(.small) }; Text(busy ? "Starting…" : "Start session"); Spacer() }.frame(minHeight: 28) }
                         .buttonStyle(.borderedProminent).controlSize(.large).tint(Crab.orange).foregroundStyle(Crab.ink)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(busy || source == nil || !path.hasPrefix("/") || path.contains("\0"))
+                        .disabled(busy || loading || source == nil || !path.hasPrefix("/") || path.contains("\0"))
                     if !message.isEmpty { Text(message).font(.caption).foregroundStyle(failed ? Crab.red : Crab.mint) }
                 }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
             }.navigationTitle("New session").navigationBarTitleDisplayMode(.inline)
@@ -379,7 +434,7 @@ struct NewSessionForm: View {
                 if busy {
                     computer = model.sessionLaunch.computer
                     computerName = model.sessionLaunch.computerName
-                    chosenFolder = projects[model.sessionLaunch.path] != nil ? model.sessionLaunch.path : ""
+                    chosenFolder = folders.contains { $0.key == model.sessionLaunch.path } ? model.sessionLaunch.path : ""
                     customFolder = model.sessionLaunch.path
                     platform = model.sessionLaunch.platform
                 } else if computer.isEmpty {
@@ -389,17 +444,7 @@ struct NewSessionForm: View {
             .onChange(of: desktops.map(\.computerKey)) { _, _ in
                 if computer.isEmpty, let desktop = preferredDesktop { chooseComputer(desktop.computerKey) }
             }
-            .task(id: source?.deviceID) {
-                guard let id = source?.deviceID, !id.isEmpty else { return }
-                do {
-                    let data = try await model.api.call("/api/projects?device_id=\(id)")
-                    guard !Task.isCancelled, computer == id else { return }
-                    for row in data.array("folders") { history[row.text("cwd")] = row.text("repo") }
-                    historyFailed = false
-                } catch {
-                    if !Task.isCancelled, computer == id { historyFailed = true }
-                }
-            }
+            .task(id: source?.computerKey) { if let source { await loadProjects(on: source) } }
     }
 }
 
