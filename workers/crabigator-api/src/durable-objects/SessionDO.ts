@@ -2042,6 +2042,9 @@ export class SessionDO implements DurableObject {
             );
         }
 
+        // Match sessions.started_at on the server clock, even when the phone's
+        // last roster is stale or the new desktop connects before this reply.
+        const requestedAt = Math.floor(Date.now() / 1000);
         const message: CloudToDesktopMessage = {
             type: 'spawn',
             cwd: body.cwd,
@@ -2059,7 +2062,7 @@ export class SessionDO implements DurableObject {
         }
 
         return new Response(
-            JSON.stringify({ ok: true }),
+            JSON.stringify({ ok: true, requested_at: requestedAt }),
             { headers: { 'Content-Type': 'application/json' } }
         );
     }

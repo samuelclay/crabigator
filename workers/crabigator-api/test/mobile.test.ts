@@ -477,7 +477,12 @@ it('spawns only on the selected desktop and rejects another account or invalid i
         expect((await spawnOnSessionDesktop(owner.request(path, { ...body, cwd: 'relative' }), testEnv, ids[0])).status).toBe(400);
         expect((await spawnOnSessionDesktop(owner.request(path, { ...body, platform: 'shell' }), testEnv, ids[0])).status).toBe(400);
         expect((await spawnOnSessionDesktop(owner.request(path, { ...body, platform: ['codex'] }), testEnv, ids[0])).status).toBe(400);
-        expect((await spawnOnSessionDesktop(owner.request(path, body), testEnv, ids[0])).status).toBe(200);
+        const before = Math.floor(Date.now() / 1000);
+        const response = await spawnOnSessionDesktop(owner.request(path, body), testEnv, ids[0]);
+        expect(response.status).toBe(200);
+        const { requested_at } = await response.json() as { requested_at: number };
+        expect(requested_at).toBeGreaterThanOrEqual(before);
+        expect(requested_at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
         await expect.poll(() => received[0].filter(m => m.type === 'spawn')).toEqual([{ type: 'spawn', ...body }]);
         expect(received[1].filter(m => m.type === 'spawn')).toEqual([]);
     } finally {
