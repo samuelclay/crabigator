@@ -92,7 +92,7 @@ interface PersistentState {
     /** Missing entries mean only prompts composed on that phone. */
     completionModes?: Record<string, 'all' | 'off'>;
     pendingPhonePrompt?: { mobileId: string; sentAt: number };
-    completionTurn?: { id: string; mobileId?: string };
+    completionTurn?: { id: string; mobileId?: string; priorTasks?: AntigravityTasks; checkAt?: number };
     completionAlert?: { id: string; recipients: string[] };
     notificationId?: string;
     notificationPrompt?: string;
@@ -202,6 +202,29 @@ function stripAnsi(text: string): string {
         .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
         .replace(/\x1b[@-Z\\-_]/g, '')
         .replace(/\r/g, '');
+}
+
+// Antigravity can go idle after a progress report, then wake up when a
+// background command finishes. The desktop sends its screen just after state.
+const ANTIGRAVITY_SETTLE_MS = 3_000;
+type AntigravityTasks = { count: number; starts: string[]; agents: number };
+
+function antigravityTasks(screen: string | null): AntigravityTasks {
+    // Read only the CLI footer. Keep start times, never command text or agent names.
+    const panel = stripAnsi(screen?.slice(-8192) ?? '').trimEnd();
+    const footer = panel.slice(panel.lastIndexOf('\n') + 1);
+    const agents = Number(footer.match(/\b(\d+) subagents?\s*·\s*\/agents\b/)?.[1] ?? 0);
+    const count = Number(footer.match(/\b(\d+) task(?:\(s\)|s)?\s*·\s*\/tasks\b/)?.[1] ?? 0);
+    if (!count) return { count: 0, starts: [], agents };
+    const starts = Array.from(panel.matchAll(/^ *● +\[(\d\d:\d\d:\d\d)\] .* running *$/gm), m => m[1]);
+    return { count, starts: starts.slice(-count), agents };
+}
+
+function stillWorking(before: AntigravityTasks, now: AntigravityTasks): boolean {
+    // A persistent server from an earlier turn should not block later alerts.
+    // A test can also replace an old task without changing the count.
+    return now.agents > 0 || now.count > before.count || (before.starts.length === before.count
+        && now.starts.some(start => !before.starts.includes(start)));
 }
 
 /** JSON body for the DO's internal search route. */
@@ -450,7 +473,7 @@ export class SessionDO implements DurableObject {
                 // the session's local scrollback.log.
                 return this.handleScrollbackSearch(request);
             case '/viewer-active':
-                if (url.searchParams.get('interaction') === '1') this.clearCompletion();
+                if (url.searchParams.get('interaction') === '1') this.clearCompletion({ viewing: true });
                 return this.handleViewerActive();
             case '/pr-overrides-changed':
                 return this.handlePrOverridesChanged();
@@ -562,7 +585,9 @@ export class SessionDO implements DurableObject {
         this.desktopWs = server;
         this.disconnectedAt = null;
         await this.state.storage.delete('disconnectedAt');
-        await this.state.storage.deleteAlarm();
+        const checkAt = this.persistentState.completionTurn?.checkAt;
+        if (checkAt) await this.state.storage.setAlarm(Math.max(checkAt, Date.now() + ANTIGRAVITY_SETTLE_MS));
+        else await this.state.storage.deleteAlarm();
         this.broadcastDesktopStatus(true);
         if (this.hasActiveViewers() || this.state.getWebSockets('viewer').length > 0) {
             this.notifyDesktopViewerStatus(true);
@@ -1053,23 +1078,19 @@ export class SessionDO implements DurableObject {
                     const previousState = this.persistentState.state;
                     this.persistentState.state = event.state;
                     persistentChanged = true;
-                    if (event.state !== 'complete') this.clearCompletion();
+                    if (event.state !== 'complete') {
+                        this.clearCompletion();
+                        const turn = this.persistentState.completionTurn;
+                        if (turn) delete turn.checkAt;
+                    }
                     // Questions and permission dialogs suspend the same turn. Replaying
                     // a completed session on connect must never create a new alert.
                     if (event.state === 'thinking' && !this.persistentState.completionTurn) {
                         this.startCompletionTurn();
                     } else if (event.state === 'complete') {
-                        const completed = this.persistentState.completionTurn;
-                        this.persistentState.completionTurn = undefined;
-                        if (completed) {
-                            const modes = this.persistentState.completionModes ?? {};
-                            const recipients = Object.keys(modes).filter(id => modes[id] === 'all');
-                            if (completed.mobileId && !modes[completed.mobileId]) recipients.push(completed.mobileId);
-                            if (recipients.length) {
-                                this.persistentState.completionAlert = { id: completed.id, recipients };
-                                this.notifyCompletion(completed.id, recipients);
-                            }
-                        }
+                        if (this.sessionInfo?.platform === 'antigravity' && this.completionRecipients().length) {
+                            this.scheduleCompletionCheck();
+                        } else this.finishCompletion();
                     } else if (event.state === 'ready' || event.state === 'interrupted') {
                         this.persistentState.completionTurn = undefined;
                         this.persistentState.pendingPhonePrompt = undefined;
@@ -1111,8 +1132,15 @@ export class SessionDO implements DurableObject {
                     this.ephemeralState.scrollbackContent + event.diff);
                 break;
             case 'screen':
-                // Ephemeral state - no storage write
                 this.ephemeralState.lastScreen = event.content;
+                // A task may leave the panel without another state change.
+                if (this.persistentState.state === 'complete') {
+                    const turn = this.persistentState.completionTurn;
+                    if (turn?.priorTasks && !turn.checkAt && !stillWorking(turn.priorTasks, antigravityTasks(event.content))) {
+                        this.scheduleCompletionCheck();
+                        persistentChanged = true;
+                    }
+                }
                 if (this.desktopWs && desktopAttachment(this.desktopWs).screenRequestedAt !== undefined) {
                     setScreenRequestedAt(this.desktopWs, undefined);
                 }
@@ -1918,10 +1946,51 @@ export class SessionDO implements DurableObject {
         this.persistentState.pendingPhonePrompt = undefined;
         // Don't attach an abandoned send to an unrelated desktop prompt later.
         const mobileId = pending && Date.now() - pending.sentAt < 120_000 ? pending.mobileId : undefined;
-        this.persistentState.completionTurn = { id: crypto.randomUUID(), mobileId };
+        const priorTasks = this.sessionInfo?.platform === 'antigravity' ? this.currentTasks() : undefined;
+        this.persistentState.completionTurn = { id: crypto.randomUUID(), mobileId, priorTasks };
     }
 
-    private clearCompletion(): void {
+    private currentTasks(): AntigravityTasks {
+        return antigravityTasks(this.ephemeralState.lastScreen ?? this.archive.getJson<string>('lastScreen'));
+    }
+
+    private scheduleCompletionCheck(): void {
+        const turn = this.persistentState.completionTurn;
+        if (!turn) return;
+        // A turn already in progress at deployment has no saved starting panel.
+        turn.priorTasks ??= this.currentTasks();
+        turn.checkAt = Date.now() + ANTIGRAVITY_SETTLE_MS;
+        this.state.waitUntil(this.state.storage.setAlarm(turn.checkAt));
+    }
+
+    private completionRecipients(): string[] {
+        const turn = this.persistentState.completionTurn;
+        if (!turn) return [];
+        const modes = this.persistentState.completionModes ?? {};
+        const recipients = Object.keys(modes).filter(id => modes[id] === 'all');
+        if (turn.mobileId && !modes[turn.mobileId]) recipients.push(turn.mobileId);
+        return recipients;
+    }
+
+    private finishCompletion(): void {
+        const turn = this.persistentState.completionTurn;
+        if (!turn) return;
+        const recipients = this.completionRecipients();
+        this.persistentState.completionTurn = undefined;
+        if (recipients.length) {
+            this.persistentState.completionAlert = { id: turn.id, recipients };
+            this.notifyCompletion(turn.id, recipients);
+        }
+    }
+
+    private clearCompletion({ viewing = false } = {}): void {
+        const turn = this.persistentState.completionTurn;
+        // Viewing a progress report must not cancel the phone's eventual completion.
+        if (this.persistentState.state === 'complete' && turn
+            && !(viewing && turn.priorTasks && stillWorking(turn.priorTasks, this.currentTasks()))) {
+            this.persistentState.completionTurn = undefined;
+            this.state.waitUntil(this.state.storage.put('persistentState', this.persistentState));
+        }
         const alert = this.persistentState.completionAlert;
         if (!alert) return;
         this.persistentState.completionAlert = undefined;
@@ -2631,15 +2700,22 @@ export class SessionDO implements DurableObject {
     }
 
     /**
-     * Alarm handler for cleaning up disconnected sessions.
-     *
-     * Called after the reconnect grace period. If desktop has reconnected
-     * (e.g., after a deploy), do nothing. If the session is still active but
-     * has not been seen recently, mark it ended and notify SessionListDO.
+     * Connected desktops use the alarm to verify an Antigravity completion.
+     * Disconnect replaces that alarm with the existing cleanup deadline.
      */
     async alarm(): Promise<void> {
-        // If desktop reconnected (e.g., after deploy), nothing to clean up
         if (this.liveDesktopSocket() !== null) {
+            const turn = this.persistentState.completionTurn;
+            if (this.persistentState.state !== 'complete' || !turn?.checkAt) return;
+            if (Date.now() < turn.checkAt) {
+                await this.state.storage.setAlarm(turn.checkAt);
+                return;
+            }
+            delete turn.checkAt;
+            // Keep the same turn (including its originating phone) across
+            // task results. Wait for the next screen or state instead of polling.
+            if (!turn.priorTasks || !stillWorking(turn.priorTasks, this.currentTasks())) this.finishCompletion();
+            await this.state.storage.put('persistentState', this.persistentState);
             return;
         }
 

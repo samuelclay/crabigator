@@ -313,6 +313,75 @@ it('remembers completion settings per phone and session and attributes a turn ac
     } finally { desktop.close(); }
 });
 
+it('keeps the originating phone through Antigravity progress reports and alerts once after the tests finish', async () => {
+    const id = 'antigravity-completion';
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const desktop = (await stub.fetch('https://internal/connect?sessionId=' + id + '&platform=antigravity',
+        { headers: { Upgrade: 'websocket' } })).webSocket!;
+    desktop.accept();
+    const tasks = (...starts: string[]) => ({ type: 'screen', content: [
+        'Progress report', '────────────', '>', '────────────',
+        ...starts.map(time => '  \x1b[33m●\x1b[m [' + time + '] command \x1b[33mrunning\x1b[0m'),
+        '────────────', '? for shortcuts\x1b[22Cauto · Gemini · ' + starts.length + ' task(s) · /tasks\x1b[0m\n',
+    ].join('\n') });
+    const servers = tasks('13:41:11', '11:58:50');
+    const running = tasks('19:12:33', '13:41:11', '11:58:50');
+    const agents = (label: string) => ({ type: 'screen',
+        content: '  ● Agent(self: Fix layout) · Running command\n──────\n? for shortcuts\x1b[30Cauto · Gemini · ' + label + ' · /agents · 2 task(s) · /tasks\n' });
+    const events = (...values: unknown[]) => runInDurableObject(stub, async (instance, state) => {
+        const session = instance as unknown as {
+            handleEvent(event: unknown): Promise<void>;
+            notifyCompletion(id: string, recipients: string[], dismiss?: boolean): void;
+            alarm(): Promise<void>;
+        };
+        const notify = vi.spyOn(session, 'notifyCompletion').mockImplementation(() => {});
+        try {
+            for (const event of values) {
+                if (event === 'settle') {
+                    const alarm = await state.storage.getAlarm();
+                    expect(alarm).not.toBeNull();
+                    await state.storage.deleteAlarm();
+                    const now = vi.spyOn(Date, 'now').mockReturnValue(alarm! + 1);
+                    try { await session.alarm(); } finally { now.mockRestore(); }
+                } else {
+                    await session.handleEvent(typeof event === 'string' ? { type: 'state', state: event } : event);
+                }
+            }
+            return notify.mock.calls.filter(([, , dismiss]) => !dismiss).map(([, recipients]) => recipients.sort());
+        } finally { notify.mockRestore(); }
+    });
+    try {
+        await events(servers);
+        const answer = await stub.fetch('https://internal/answer', { method: 'POST', headers: { 'X-Answer-Mobile-Id': 'phone' },
+            body: JSON.stringify({ text: 'Fix the reader and run tests', phone_prompt: true }) });
+        expect(await answer.json()).toMatchObject({ ok: true });
+        // The desktop sends complete before the screen showing the new background test.
+        expect(await events('thinking', 'complete', running, 'settle')).toEqual([]);
+        const open = async () => (await stub.fetch('https://internal/viewer-active?interaction=1', { method: 'POST' })).text();
+        await open();
+        await evictDurableObject(stub);
+        // A second test can replace the first. Permission dialogs belong to the same turn.
+        expect(await events('thinking', 'permission', 'thinking', 'complete',
+            tasks('19:15:03', '11:58:50'), 'settle')).toEqual([]);
+        // The task disappears and Antigravity resumes working before the alert goes out.
+        expect(await events(servers, 'thinking', 'settle')).toEqual([]);
+        // The active agents panel replaces command rows even with both servers still up.
+        expect(await events('complete', agents('2 subagents'), 'settle')).toEqual([]);
+        expect(await events('thinking', 'complete', agents('1 subagent'), 'settle')).toEqual([]);
+        expect(await events('thinking', 'complete', servers, 'settle', 'complete', servers)).toEqual([['phone']]);
+
+        await (await stub.fetch('https://internal/completion-preference', { method: 'POST',
+            headers: { 'X-Mobile-Id': 'watcher' }, body: JSON.stringify({ mode: 'all' }) })).text();
+        expect(await events('thinking', 'complete', running, 'settle', servers, 'settle')).toEqual([['watcher']]);
+        expect(await events('thinking', 'complete', { type: 'user_input' }, 'settle')).toEqual([]);
+        expect(await events('thinking', 'complete', 'interrupted', 'settle')).toEqual([]);
+        await events('thinking', 'complete', servers);
+        await open();
+        expect(await events('settle')).toEqual([]);
+        expect(await events('thinking', 'complete', { type: 'screen', content: 'Tests passed' }, 'settle')).toEqual([['watcher']]);
+    } finally { desktop.close(); }
+});
+
 it('sends one private completion alert per turn to the selected linked phone only', async () => {
     const group = 'completion-push', id = 'completed';
     for (const [name, accountGroup, digit] of [['watcher', group, '4'], ['quiet', group, '5'], ['outsider', 'another', '6']]) {
