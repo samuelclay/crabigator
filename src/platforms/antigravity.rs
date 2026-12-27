@@ -1,6 +1,7 @@
 //! Google Antigravity CLI reports its active conversation and agent state to a
 //! status-line command. Each wrapped CLI gets a private snapshot, including
 //! when several panes run in the same checkout or switch conversations.
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,9 @@ struct PendingTool {
 struct History {
     stats: PlatformStats,
     offset: u64,
+    replay_until: u64,
+    /// Commands started since the latest user prompt, keyed by Antigravity task ID.
+    turn_commands: HashSet<String>,
     awaiting_reply: bool,
     pending_tools: Vec<PendingTool>,
     pending_step_index: Option<u64>,
@@ -357,7 +361,8 @@ impl History {
             .as_str()
             .filter(|s| uuid::Uuid::parse_str(s).is_ok());
         let path = id.and_then(|id| transcript_path(snapshot, id, home.as_deref()));
-        if self.stats.native_session_id.as_deref() != id {
+        let conversation_changed = self.stats.native_session_id.as_deref() != id;
+        if conversation_changed {
             *self = History::default();
             self.stats.native_session_id = id.map(str::to_owned);
             if let Some(id) = id {
@@ -376,8 +381,11 @@ impl History {
         self.refresh_native_title(id, home.as_deref());
         self.stats.transcript_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
         if let Some(file) = path.as_deref().and_then(|p| fs::File::open(p).ok()) {
-            if file.metadata()?.len() < self.offset {
+            let len = file.metadata()?.len();
+            if len < self.offset {
                 self.offset = 0;
+                self.replay_until = 0;
+                self.turn_commands.clear();
                 self.stats.prompts = 0;
                 self.stats.prompts_changed_at = None;
                 self.stats.completions = 0;
@@ -393,6 +401,11 @@ impl History {
                 self.full_transcript_len = None;
                 self.cwd.reset();
             }
+            // An idle conversation can reopen with unfinished commands from the
+            // previous process. The transcript can take several passes to replay.
+            if conversation_changed && snapshot["agent_state"] == "idle" {
+                self.replay_until = len;
+            }
             let (lines, offset) = crate::jsonl::read_pass(file, self.offset)?;
             for entry in lines
                 .iter()
@@ -401,6 +414,9 @@ impl History {
                 self.count(&entry);
             }
             self.offset = offset;
+            if offset <= self.replay_until {
+                self.turn_commands.clear();
+            }
         }
         let (working_directory, from_command) = self.cwd.refresh();
         self.stats.working_directory = working_directory;
@@ -470,6 +486,8 @@ impl History {
         } else {
             match snapshot["agent_state"].as_str() {
                 Some("working" | "tool_use" | "reviewing") => SessionState::Thinking,
+                // A progress report can leave the planner idle while its command runs.
+                Some("idle") if !self.turn_commands.is_empty() => SessionState::Thinking,
                 Some("idle" | "error") if stats.prompts > 0 => SessionState::Complete,
                 _ => SessionState::Ready,
             }
@@ -555,7 +573,18 @@ impl History {
                 self.full_transcript_len = None;
             }
             Some("GENERIC") => {
-                self.complete_pending_tool(entry["content"].as_str().unwrap_or(""));
+                let content = entry["content"].as_str().unwrap_or("");
+                self.complete_pending_tool(content);
+                if entry["status"] == "RUNNING" {
+                    if let Some(id) = background_command_id(content) {
+                        self.turn_commands.insert(id.to_owned());
+                    }
+                }
+            }
+            Some("SYSTEM_MESSAGE") => {
+                if let Some((id, _)) = task_result(entry["content"].as_str().unwrap_or("")) {
+                    self.turn_commands.remove(id);
+                }
             }
             Some("CHECKPOINT") if entry["status"].as_str().is_none_or(|s| s == "DONE") => {
                 self.stats.compressions = self.stats.compressions.saturating_add(1);
@@ -564,6 +593,8 @@ impl History {
             _ => {}
         }
         if user_prompt(entry).is_some() {
+            // Older servers can keep running across many unrelated turns.
+            self.turn_commands.clear();
             self.stats.prompts += 1;
             self.stats.prompts_changed_at = time;
             self.awaiting_reply = true;
@@ -1123,20 +1154,37 @@ fn decode_tool_args(args: &Value) -> Value {
     Value::Object(decoded)
 }
 
-/// Extract the body of a completed background task notification from a
-/// `SYSTEM_MESSAGE` entry, ignoring running reminders and other system notes.
-fn finished_task_result(content: &str) -> Option<&str> {
-    let start = content.find("Task id \"")?;
-    let body = &content[start..];
-    let first_line = body.lines().next()?;
-    if !first_line.ends_with("\" finished with result:") {
+fn background_command_id(content: &str) -> Option<&str> {
+    let mut lines = content
+        .lines()
+        .skip_while(|s| s.starts_with("Created At: "));
+    let id = lines
+        .next()?
+        .strip_prefix("Tool is running as a background task with task id: ")?;
+    // Scheduled reminders share this header but never send a command result.
+    if lines
+        .next()
+        .is_some_and(|s| s.starts_with("Task Description: Timer:"))
+    {
         return None;
     }
-    let trimmed = body
+    id.split_whitespace().next()
+}
+
+/// A finished or canceled command stops counting as active. Only finished
+/// commands supply tool output to transcript readers.
+fn task_result(content: &str) -> Option<(&str, Option<&str>)> {
+    let body = &content[content.find("Task id \"")?..];
+    let header = body.lines().next()?.strip_prefix("Task id \"")?;
+    if let Some(id) = header.strip_suffix("\" was canceled with result:") {
+        return Some((id, None));
+    }
+    let id = header.strip_suffix("\" finished with result:")?;
+    let result = body
         .rsplit_once("</SYSTEM_MESSAGE>")
         .map_or(body, |(inner, _)| inner)
         .trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    Some((id, Some(result)))
 }
 
 pub(crate) fn visit_activity(entry: &Value, mut emit: impl FnMut(&str, &str)) {
@@ -1157,7 +1205,7 @@ pub(crate) fn visit_activity(entry: &Value, mut emit: impl FnMut(&str, &str)) {
         }
         Some("GENERIC") if !content.is_empty() => emit("tool_result", content),
         Some("SYSTEM_MESSAGE") => {
-            if let Some(result) = finished_task_result(content) {
+            if let Some((_, Some(result))) = task_result(content) {
                 emit("tool_result", result);
             }
         }
@@ -1260,6 +1308,65 @@ mod tests {
             .unwrap()
             .0
             .contains("You chose Green."));
+    }
+
+    #[test]
+    fn idle_progress_reports_keep_only_this_turns_background_commands_active() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript.jsonl");
+        let mut log = fs::File::create(&path).unwrap();
+        let mut history = History::default();
+        let mut status = json!({
+            "conversation_id": uuid::Uuid::new_v4().to_string(),
+            "agent_state": "working",
+            "transcript_path": path,
+        });
+        let mut append = |entry: Value| writeln!(log, "{entry}").unwrap();
+        let start = |id: &str, description: &str| {
+            json!({
+                "type": "GENERIC", "status": "RUNNING",
+                "content": format!("Created At: ...\nTool is running as a background task with task id: conv/{id}\nTask Description: {description}")
+            })
+        };
+        let message = |text: &str| json!({"type": "SYSTEM_MESSAGE", "content": format!("[Message] content={text}\n")});
+        append(json!({"type":"USER_INPUT","content":"Start a server"}));
+        append(start("server", "python -m http.server"));
+        append(json!({"type":"USER_INPUT","content":"Deploy and test"}));
+        history.update(&status, "").unwrap();
+
+        append(start("deploy", "deploy to staging"));
+        append(start("test", "run tests"));
+        append(start("timer", "Timer: 5m, Prompt: Check results"));
+        append(json!({"type":"PLANNER_RESPONSE","content":"Both are running."}));
+        status["agent_state"] = json!("idle");
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert!(history.stats.idle_since.is_none());
+        assert!(history.stats.active_prompt.is_none());
+
+        // Reopening this log in another process must not resurrect the same jobs.
+        let mut reopened = History::default();
+        reopened.update(&status, "").unwrap();
+        assert_eq!(reopened.stats.state, SessionState::Complete);
+
+        status["tool_confirmation_pending"] = json!(true);
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Permission);
+        status["tool_confirmation_pending"] = json!(false);
+        append(message("Task id \"conv/test\" was canceled with result:"));
+        append(message(
+            "Background command is still running after 60s: deploy",
+        ));
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
+
+        append(message(
+            "Task id \"conv/deploy\" finished with result:\nCommand exited with code 0.",
+        ));
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Complete);
+        assert!(history.stats.idle_since.is_some());
     }
 
     #[test]
