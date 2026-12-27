@@ -83,6 +83,15 @@ fn quote(value: &str) -> String {
     format!("\"{value}\"")
 }
 
+/// "reviewing" means an artifact is available for the user to review.
+/// The planner is idle, though commands from this turn may still be running.
+fn planner_state(snapshot: &Value) -> Option<&str> {
+    match snapshot["agent_state"].as_str() {
+        Some("reviewing") => Some("idle"),
+        state => state,
+    }
+}
+
 /// The CLI runs this short-lived command on each status change. Publish a
 /// complete snapshot before passing the original input to a user's status line.
 pub fn save_status(dir: &Path, forward: bool) -> Result<()> {
@@ -90,6 +99,11 @@ pub fn save_status(dir: &Path, forward: bool) -> Result<()> {
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
     let mut value: Value = serde_json::from_slice(&input)?;
+    // Already-running wrappers also read this private snapshot after a binary
+    // upgrade. Forward the original bytes to any user-supplied status line.
+    if let Some(state) = planner_state(&value) {
+        value["agent_state"] = json!(state);
+    }
     if let Some(object) = value.as_object_mut() {
         object.retain(|key, _| {
             matches!(
@@ -357,6 +371,7 @@ impl History {
 
     fn update(&mut self, snapshot: &Value, launch_cwd: &str) -> io::Result<()> {
         let home = dirs::home_dir();
+        let agent_state = planner_state(snapshot);
         let id = snapshot["conversation_id"]
             .as_str()
             .filter(|s| uuid::Uuid::parse_str(s).is_ok());
@@ -403,7 +418,7 @@ impl History {
             }
             // An idle conversation can reopen with unfinished commands from the
             // previous process. The transcript can take several passes to replay.
-            if conversation_changed && snapshot["agent_state"] == "idle" {
+            if conversation_changed && agent_state == Some("idle") {
                 self.replay_until = len;
             }
             let (lines, offset) = crate::jsonl::read_pass(file, self.offset)?;
@@ -422,7 +437,7 @@ impl History {
         self.stats.working_directory = working_directory;
         self.stats.working_directory_from_command = from_command;
         let waiting_for_user = snapshot["tool_confirmation_pending"] == true
-            || (snapshot["agent_state"] == "tool_use"
+            || (agent_state == Some("tool_use")
                 && self
                     .pending_tools
                     .iter()
@@ -470,7 +485,7 @@ impl History {
                 tool_input: call.and_then(|c| c.get("args")).cloned(),
             });
             SessionState::Permission
-        } else if snapshot["agent_state"] == "tool_use"
+        } else if agent_state == Some("tool_use")
             && self
                 .pending_tools
                 .iter()
@@ -484,8 +499,8 @@ impl History {
             stats.active_question_at = pending.and_then(|p| p.time);
             SessionState::Question
         } else {
-            match snapshot["agent_state"].as_str() {
-                Some("working" | "tool_use" | "reviewing") => SessionState::Thinking,
+            match agent_state {
+                Some("working" | "tool_use") => SessionState::Thinking,
                 // A progress report can leave the planner idle while its command runs.
                 Some("idle") if !self.turn_commands.is_empty() => SessionState::Thinking,
                 Some("idle" | "error") if stats.prompts > 0 => SessionState::Complete,
@@ -1344,6 +1359,12 @@ mod tests {
         assert_eq!(history.stats.state, SessionState::Thinking);
         assert!(history.stats.idle_since.is_none());
         assert!(history.stats.active_prompt.is_none());
+
+        // With an artifact available, Antigravity reports "reviewing" instead
+        // of "idle" both during a background command and after the last result.
+        status["agent_state"] = json!("reviewing");
+        history.update(&status, "").unwrap();
+        assert_eq!(history.stats.state, SessionState::Thinking);
 
         // Reopening this log in another process must not resurrect the same jobs.
         let mut reopened = History::default();
