@@ -341,7 +341,7 @@ internal class ModuleSummary(data: SessionModuleData, prs: List<PullRequest>, pr
         return if (timestamp > 0) sessionAge(timestamp, now) else "—"
     }
     Row(modifier.height(44.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        SessionStatus(session)
+        SessionStatus(session, showTaskLabel = true)
         if ("sessionTime" in shown) ModuleStat("◉", sessionDuration(if (stats.has("work_seconds")) stats.optLong("work_seconds") else session.stats.workSeconds), "Session time", CrabColors.Blue)
         if ("thinkingTime" in shown) ModuleStat("◐", sessionDuration(if (stats.has("thinking_seconds")) stats.optLong("thinking_seconds") else session.stats.thinkingSeconds), "Thinking time", CrabColors.Green)
         if ("prompts" in shown) ModuleStat("⟩", stats.opt("prompts")?.toString() ?: session.stats.prompts?.toString() ?: "—", "Prompts", CrabColors.Orange, age("prompts_changed_at", session.stats.promptAt), "prompts" !in agoKeys)

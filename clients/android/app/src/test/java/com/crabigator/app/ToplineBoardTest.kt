@@ -9,6 +9,26 @@ import org.junit.Test
 
 class ToplineBoardTest {
     @Test
+    fun waitingTasksStayActiveUntilTheSessionEnds() {
+        val task = Session.parse(JSONObject(mapOf(
+            "session_id" to "tasks", "state" to "waiting_on_tasks", "active" to true, "prompts_changed_at" to 10L,
+            "topline" to JSONObject(mapOf("text" to "Running tests", "kind" to "working", "needs_you" to true, "done" to true)),
+        )))
+        assertEquals("Waiting on tasks", task.statusLabel)
+        assertTrue(task.isWorking)
+        assertFalse(task.attention)
+        assertEquals(500L, toplineActivity(task, now = 500L))
+        assertEquals(3, toplineRank(task))
+        assertFalse(toplineNeedsYou(task))
+        assertFalse(toplineIsDone(task))
+        val bands = buildToplineBands(listOf(task), emptyList(), UiPreferences(), "", 500L)
+        assertFalse(bands.activeRecent.single().canMarkDone)
+        val ended = task.copy(active = false)
+        assertEquals("Ended", ended.statusLabel)
+        assertFalse(ended.isWorking)
+    }
+
+    @Test
     fun prioritizesLiveAsksAndExcludesEndedSessions() {
         val now = 2_000_000L
         val ask = Session.parse(JSONObject(mapOf(

@@ -90,7 +90,7 @@ internal object BoardFilters {
             if (!prefs.showEnded && !session.active) continue
             if (prefs.boardComputer.isNotBlank() && prefs.boardComputer != session.machineGroup) continue
             val local = bySession[session.id].orEmpty().distinctBy { it.key }
-            val working = session.active && session.state in listOf("thinking", "question", "permission")
+            val working = session.isWorking || session.attention
             val activity = if (working) now else session.stats.promptAt.takeIf { it > 0 }
                 ?: local.maxOfOrNull { maxOf(it.updatedAt, it.closedAt, it.lastMentionedAt) } ?: 0
             if (!prefs.includesActivity(activity, now)) continue
@@ -111,7 +111,7 @@ internal object BoardFilters {
                     if (prefs.includesActivity(maxOf(pr.updatedAt, pr.closedAt, pr.lastMentionedAt), now)) visibleKeys.add(pr.projectKey)
                 } else if (matching.isNotEmpty() && (pr.primary || pr.watched)) {
                     val prompted = matching.maxOfOrNull {
-                        if (it.active && it.state in listOf("thinking", "question", "permission")) now else it.stats.promptAt
+                        if (it.isWorking || it.attention) now else it.stats.promptAt
                     } ?: 0
                     val activity = prompted.takeIf { it > 0 } ?: maxOf(pr.updatedAt, pr.closedAt, pr.lastMentionedAt)
                     if (prefs.includesActivity(activity, now)) visibleKeys.add(pr.projectKey)

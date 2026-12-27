@@ -31,7 +31,7 @@ internal fun compactDuration(seconds: Long?): String = sessionDuration(seconds).
         if ("completionRecency" in items) add("Last completion: $completion")
     }.joinToString("; ")
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        OneLineTimeline(summary, statusLabel = if (!session.active) "Ended" else if (session.state == "thinking") "Working" else session.state.replaceFirstChar { it.uppercase() }, prioritizeDuration = "promptRecency" !in items && "completionRecency" !in items, start = { compact ->
+        OneLineTimeline(summary, statusLabel = session.statusLabel, prioritizeDuration = "promptRecency" !in items && "completionRecency" !in items, start = { compact ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if ("sessionTime" in items) Stat("◉", if (compact) compactDuration(duration) else sessionDuration(duration), "Session time: ${sessionDuration(duration)}", CrabColors.Blue)
                 if ("thinkingTime" in items) Stat("◐", if (compact) compactDuration(stats.thinkingSeconds) else sessionDuration(stats.thinkingSeconds), "Thinking time: ${sessionDuration(stats.thinkingSeconds)}", Mint)

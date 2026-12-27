@@ -150,7 +150,7 @@ import androidx.compose.ui.unit.sp
                         if (wide) {
                             Text(session.branch, color = Muted, fontSize = 12.sp, lineHeight = spacing.lineHeight(17), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(180.dp))
                             Row(Modifier.width(360.dp), verticalAlignment = Alignment.Top) {
-                                SessionStatus(session)
+                                SessionStatus(session, showTaskLabel = true)
                                 Spacer(Modifier.width(8.dp))
                                 BoardRecency(session, clock, "promptRecency" in items, "completionRecency" in items)
                                 Spacer(Modifier.weight(1f))

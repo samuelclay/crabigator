@@ -253,6 +253,14 @@ data class Session(val id: String, val title: String, val repo: String, val mach
     val shortId get() = id.take(8)
     fun matches(query: String) = "$shortId $title $repo $branch $machine".contains(query, ignoreCase = true)
     val computerKey get() = deviceId.ifEmpty { machineGroup }
+    val waitingOnTasks get() = active && state == "waiting_on_tasks"
+    val isWorking get() = (active && state == "thinking") || waitingOnTasks
+    val statusLabel get() = when {
+        !active -> "Ended"
+        waitingOnTasks -> "Waiting on tasks"
+        state == "thinking" -> "Working"
+        else -> state.replaceFirstChar { it.uppercase() }
+    }
     val attention get() = active && (state == "question" || state == "permission")
     val projectKey: String get() = repo.trim().ifEmpty { cwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\') }
     companion object {

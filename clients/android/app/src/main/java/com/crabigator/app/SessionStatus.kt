@@ -6,6 +6,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.geometry.Offset
@@ -54,7 +59,33 @@ internal val Session.attentionColor: Color? get() = if (!active) null else when 
     else -> null
 }
 
-@Composable internal fun SessionStatus(session: Session) {
+@Composable internal fun SessionStatus(session: Session, showTaskLabel: Boolean = false) {
+    if (session.waitingOnTasks) {
+        Row(
+            Modifier.clearAndSetSemantics { contentDescription = session.statusLabel },
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(with(LocalDensity.current) { 14.sp.toDp() })) {
+                val u = size.width / 16f
+                val layers = Path().apply {
+                    moveTo(u, 5 * u)
+                    lineTo(8 * u, 1.5f * u)
+                    lineTo(15 * u, 5 * u)
+                    lineTo(8 * u, 8.5f * u)
+                    close()
+                    for (y in 8..11 step 3) {
+                        moveTo(u, y * u)
+                        lineTo(8 * u, (y + 3.5f) * u)
+                        lineTo(15 * u, y * u)
+                    }
+                }
+                drawPath(layers, CrabColors.Cyan, style = Stroke(width = 1.5f * u))
+            }
+            if (showTaskLabel) Text(session.statusLabel, color = CrabColors.Cyan, fontSize = 11.sp, maxLines = 1)
+        }
+        return
+    }
     // Same frames and 100ms clock as src/ui/stats.rs; rows stay in sync.
     val frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
     var frame by remember { mutableIntStateOf(0) }

@@ -23,7 +23,7 @@ internal data class BoardSession(val session: Session, val prs: List<PullRequest
 internal data class BoardPRGroup(val pr: PullRequest, val sessions: List<BoardSession>) {
     val activity: Long get() {
         val prompted = sessions.maxOfOrNull {
-            if (it.session.active && it.session.state in listOf("thinking", "question", "permission")) it.activity
+            if (it.session.isWorking || it.session.attention) it.activity
             else it.session.stats.promptAt
         } ?: 0
         return prompted.takeIf { it > 0 } ?: maxOf(pr.updatedAt, pr.closedAt, pr.lastMentionedAt)
@@ -55,7 +55,7 @@ internal fun prBoardGroups(roster: List<Session>, prs: List<PullRequest>, machin
         val local = bySession[session.id].orEmpty().distinctBy { it.key }.sortedWith(prOrder)
         if (!(session.matches(query) ||
                 local.any { it.visibleOnBoard(session.id) && "${it.title} ${it.repo} ${it.number}".contains(query, true) })) return@mapNotNull null
-        val working = session.active && session.state in listOf("thinking", "question", "permission")
+        val working = session.isWorking || session.attention
         val activity = if (working) now else session.stats.promptAt.takeIf { it > 0 }
             ?: local.maxOfOrNull { maxOf(it.updatedAt, it.closedAt, it.lastMentionedAt) } ?: 0
         BoardSession(session, local, activity)

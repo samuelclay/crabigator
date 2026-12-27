@@ -72,7 +72,7 @@ internal data class ToplineEntry(
     /** Recap ask dismissed for this turn — shown in Active & recent and restorable. */
     val canRestoreNeedsYou: Boolean get() = !needsYou && !isDone && session.active && !session.attention && session.topline?.handled == true
     /** Idle/completed active session movable to Done until the next prompt. */
-    val canMarkDone: Boolean get() = !isDone && session.active && !session.attention && session.state != "thinking"
+    val canMarkDone: Boolean get() = !isDone && session.active && !session.attention && !session.isWorking
     /** User-marked Done session movable back to Active & recent. */
     val canRestoreFromDone: Boolean get() = isDone
 }
@@ -85,14 +85,14 @@ internal data class ToplineBands(
 
 internal fun toplineIsDone(session: Session): Boolean {
     if (!session.active) return false
-    if (session.attention || session.state == "thinking") return false
+    if (session.attention || session.isWorking) return false
     return session.topline?.done == true
 }
 
 internal fun toplineNeedsYou(session: Session, prs: List<PullRequest> = emptyList()): Boolean {
     if (!session.active) return false
     if (session.attention) return true
-    if (session.state == "thinking") return false
+    if (session.isWorking) return false
     if (session.topline?.done == true) return false
     return session.topline?.needsYou == true && session.topline.handled != true
 }
@@ -101,14 +101,14 @@ internal fun toplineRank(session: Session, prs: List<PullRequest> = emptyList())
     !session.active -> 5
     session.state == "permission" -> 0
     session.state == "question" -> 1
-    session.state == "thinking" -> 3
+    session.isWorking -> 3
     session.topline?.done == true -> 5
     session.topline?.needsYou == true -> 2
     else -> 4
 }
 
 internal fun toplineActivity(session: Session, prs: List<PullRequest> = emptyList(), now: Long): Long {
-    if (session.active && session.state == "thinking") return now
+    if (session.isWorking) return now
     return maxOf(session.stats.promptAt, session.stats.completionAt, session.recapAt, session.stats.endedAt, session.stats.startedAt)
 }
 

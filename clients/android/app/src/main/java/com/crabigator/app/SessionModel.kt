@@ -40,7 +40,7 @@ internal fun applyToplineDoneToList(
 ): List<Session> =
     sessions.map { s ->
         if (s.id != sessionId) s
-        else if (done && (s.attention || s.state == "thinking")) s
+        else if (done && (s.attention || s.isWorking)) s
         else {
             val tl = s.topline
             if (tl != null) {
@@ -148,7 +148,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun setToplineDone(session: Session, done: Boolean, showUndo: Boolean = true) {
-        if (done && (session.attention || session.state == "thinking")) return
+        if (done && (session.attention || session.isWorking)) return
         state.update { s ->
             s.copy(
                 sessions = applyToplineDoneToList(s.sessions, session.id, done),
@@ -279,7 +279,7 @@ class SessionModel(app: Application) : AndroidViewModel(app) {
                             val sess = event.optJSONObject("session")
                             val id = sess?.optString("id").orEmpty()
                             val nextState = sess?.optString("state").orEmpty()
-                            if (id.isNotEmpty() && nextState in listOf("thinking", "question", "permission")
+                            if (id.isNotEmpty() && nextState in listOf("thinking", "waiting_on_tasks", "question", "permission")
                                 && state.value.sessions.any { it.id == id && it.topline?.done == true }
                             ) {
                                 state.update { s ->
