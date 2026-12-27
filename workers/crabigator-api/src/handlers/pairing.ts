@@ -7,10 +7,18 @@ import type {
 } from '../types/api';
 import { jsonResponse } from '../router';
 import { faviconSvg } from '../dashboard/icons';
-import { requireDeviceAuth, verifyMobileToken } from '../auth/middleware';
+import { extractToken, requireDeviceAuth, verifyMobileToken, viewerCookie } from '../auth/middleware';
 import { generateToken, generatePairingCode, generateUUID, sha256 } from '../auth/tokens';
 import { getOrCreateDeviceGroup } from '../auth/groups';
 import { firstDesktopInGroup } from '../auth/accounts';
+import {
+    bannedHtmlResponse,
+    bannedJsonResponse,
+    isBanned,
+    recordKeyGuessFailure,
+    requireNotBanned,
+} from '../auth/guard';
+import { getAppConfig, getPublicOrigin } from '../config';
 
 const PAIRING_TOKEN_TTL = 60 * 60 * 24 * 365; // 1 year (display only)
 const MOBILE_TOKEN_TTL = 60 * 60 * 24 * 365; // 1 year
@@ -84,6 +92,9 @@ export async function claimPairingToken(
     request: Request,
     env: Env
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     let body: ClaimPairingTokenRequest;
     try {
         body = await request.json();
@@ -95,11 +106,12 @@ export async function claimPairingToken(
     }
 
     // Support both token and code-based claims
-    let token: string | null = body.pairing_token;
+    const rawInput = typeof body.pairing_token === 'string' ? body.pairing_token.trim() : '';
+    let token: string | null = rawInput || null;
 
     // If it's a code format (AAA-BBB-CCC), look up the actual token
-    if (token?.match(/^[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$/)) {
-        const lookupToken = await env.TOKENS.get(`pairing_code:${token}`);
+    if (token?.match(/^[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$/i)) {
+        const lookupToken = await env.TOKENS.get(`pairing_code:${token.toUpperCase()}`);
         if (lookupToken) {
             token = lookupToken;
         } else {
@@ -108,6 +120,8 @@ export async function claimPairingToken(
     }
 
     if (!token) {
+        const failure = await recordKeyGuessFailure(request, env, 'pairing_claim');
+        if (failure.banned) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Invalid or expired pairing code', code: 'INVALID_CODE' }),
             { status: 400, headers: { 'Content-Type': 'application/json' } }
@@ -117,6 +131,8 @@ export async function claimPairingToken(
     // Get token data from KV
     const tokenDataStr = await env.TOKENS.get(`pairing:${token}`);
     if (!tokenDataStr) {
+        const failure = await recordKeyGuessFailure(request, env, 'pairing_claim');
+        if (failure.banned) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Invalid or expired pairing token', code: 'INVALID_TOKEN' }),
             { status: 400, headers: { 'Content-Type': 'application/json' } }
@@ -125,36 +141,70 @@ export async function claimPairingToken(
 
     const tokenData: PairingTokenData = JSON.parse(tokenDataStr);
 
-    // Generate mobile token
-    const mobileToken = generateToken(32);
-    const mobileTokenHash = await sha256(mobileToken);
-    const mobileId = body.mobile_id || generateUUID();
-    const mobileName = body.mobile_name || null;
+    // Only allow merging into an existing device group when the caller proves
+    // ownership via a valid existing viewer credential (Bearer token or cookie).
+    // Never trust an unauthenticated mobile_id to merge across groups.
+    const existingAuth = extractToken(request)
+        ? await verifyMobileToken(request, env)
+        : null;
+    if (!existingAuth && await isBanned(request, env)) {
+        return bannedJsonResponse();
+    }
 
     // Get or create device group for this desktop
     let groupId = await getOrCreateDeviceGroup(env, tokenData.device_id);
 
-    // Check if this mobile already has links to a different group — if so, merge
-    const existingLink = await env.DB.prepare(`
-        SELECT d.group_id FROM linked_devices ld
-        JOIN devices d ON ld.desktop_id = d.id
-        WHERE ld.mobile_id = ? AND ld.revoked_at IS NULL AND d.group_id IS NOT NULL AND d.group_id != ?
-        LIMIT 1
-    `).bind(mobileId, groupId).first<{ group_id: string }>();
+    const mobileName = body.mobile_name || null;
+    let mobileId: string;
 
-    if (existingLink) {
-        // Mobile already belongs to another group — merge this desktop into it
-        const existingGroupId = existingLink.group_id;
-        await env.DB.prepare(
-            `UPDATE devices SET group_id = ? WHERE group_id = ?`
-        ).bind(existingGroupId, groupId).run();
-        groupId = existingGroupId;
+    if (existingAuth?.group_id) {
+        mobileId = existingAuth.mobile_id;
+        if (existingAuth.group_id !== groupId) {
+            const owners = await env.DB.prepare(
+                'SELECT id, group_id FROM accounts WHERE group_id IN (?, ?)'
+            ).bind(existingAuth.group_id, groupId).all<{ id: string; group_id: string }>();
+            const callerOwner = owners.results?.find((row) => row.group_id === existingAuth.group_id);
+            const targetOwner = owners.results?.find((row) => row.group_id === groupId);
+            if (targetOwner && (!callerOwner || targetOwner.id !== callerOwner.id)) {
+                return new Response(
+                    JSON.stringify({
+                        error: 'That desktop already belongs to another Crabigator account.',
+                        code: 'GROUP_IN_USE',
+                    }),
+                    { status: 409, headers: { 'Content-Type': 'application/json' } }
+                );
+            }
+            await env.DB.prepare(
+                'UPDATE devices SET group_id = ? WHERE group_id = ?'
+            ).bind(existingAuth.group_id, groupId).run();
+            groupId = existingAuth.group_id;
+        }
+    } else {
+        const requestedMobileId = typeof body.mobile_id === 'string' ? body.mobile_id.trim() : '';
+        if (!requestedMobileId || requestedMobileId.length > 128 || requestedMobileId.startsWith('oauth-')) {
+            mobileId = generateUUID();
+        } else {
+            // Prevent an unauthenticated caller from reusing a mobile_id that
+            // already belongs to another device group.
+            const foreignLink = await env.DB.prepare(`
+                SELECT 1 AS taken FROM linked_devices ld
+                JOIN devices d ON ld.desktop_id = d.id
+                WHERE ld.mobile_id = ? AND d.group_id IS NOT NULL AND d.group_id != ?
+                LIMIT 1
+            `).bind(requestedMobileId, groupId).first<{ taken: number }>();
+            mobileId = foreignLink ? generateUUID() : requestedMobileId;
+        }
     }
+
+    // Generate mobile token
+    const mobileToken = generateToken(32);
+    const mobileTokenHash = await sha256(mobileToken);
 
     // Store mobile token in KV (maps to group, not individual desktop)
     await env.TOKENS.put(
         `mobile:${mobileTokenHash}`,
         JSON.stringify({
+            ...(existingAuth?.account_id ? { account_id: existingAuth.account_id } : {}),
             group_id: groupId,
             desktop_id: tokenData.device_id, // Keep for backwards compatibility
             mobile_id: mobileId,
@@ -193,7 +243,15 @@ export async function claimPairingToken(
         desktop_name: device?.name || null,
     };
 
-    return jsonResponse(response);
+    const secure = new URL(request.url).protocol === 'https:';
+    return new Response(JSON.stringify(response), {
+        status: 200,
+        headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': viewerCookie(mobileToken, secure),
+        },
+    });
 }
 
 /**
@@ -262,26 +320,46 @@ export async function getPairingCodePage(
     env: Env,
     params: Record<string, string>
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env, { html: true });
+    if (banned) return banned;
+
     const token = params.token;
     if (!token) {
         return new Response('Token required', { status: 400 });
     }
 
+    const publicHost = new URL(getPublicOrigin(request, getAppConfig(env))).host;
+    const htmlHeaders = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+    };
+
     // Look up token data
     const tokenDataStr = await env.TOKENS.get(`pairing:${token}`);
     if (!tokenDataStr) {
-        return new Response(pairingPageHtml('EXPIRED', new URL(request.url).host, true), {
-            status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        const failure = await recordKeyGuessFailure(request, env, 'pairing_page');
+        if (failure.banned) return bannedHtmlResponse();
+        return new Response(pairingPageHtml('EXPIRED', publicHost, true), {
+            status: 404,
+            headers: htmlHeaders,
         });
     }
 
     const tokenData: PairingTokenData = JSON.parse(tokenDataStr);
 
-    return new Response(pairingPageHtml(tokenData.code, new URL(request.url).host, false, tokenData.claimed), {
+    return new Response(pairingPageHtml(tokenData.code, publicHost, false, tokenData.claimed), {
         status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        headers: htmlHeaders,
     });
+}
+
+function escapeHtml(value: string): string {
+    return value.replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch] || ch));
 }
 
 /**
@@ -291,8 +369,9 @@ function pairingPageHtml(code: string, publicHost: string, expired: boolean, cla
     // Format code into segments for display
     const codeSegments = code.split('-');
     const formattedCode = codeSegments.map(seg =>
-        `<span class="code-segment">${seg}</span>`
+        `<span class="code-segment">${escapeHtml(seg)}</span>`
     ).join('<span class="code-dash">-</span>');
+    const safeHost = escapeHtml(publicHost);
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -464,7 +543,7 @@ function pairingPageHtml(code: string, publicHost: string, expired: boolean, cla
                     <p>This code can still be reused</p>
                 </div>
             ` : `
-                <p class="hint">Open ${publicHost}/dashboard and enter this code</p>
+                <p class="hint">Open ${safeHost}/dashboard and enter this code</p>
             `}
         `}
         <a href="/dashboard" class="dashboard-link">Go to Dashboard</a>
@@ -482,9 +561,13 @@ export async function generateInviteCode(
     request: Request,
     env: Env
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     // Verify mobile token
     const mobileAuth = await verifyMobileToken(request, env);
     if (!mobileAuth) {
+        if (await isBanned(request, env)) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Mobile authentication required', code: 'MOBILE_AUTH_REQUIRED' }),
             { status: 401, headers: { 'Content-Type': 'application/json' } }

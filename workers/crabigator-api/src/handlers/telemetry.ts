@@ -58,18 +58,20 @@ export async function handleUpdateCheck(
 
     // Store telemetry (best-effort, don't block on failure)
     if (getAppConfig(env).features?.marketing_analytics) {
+        const clean = (value: unknown, max: number): string | null =>
+            typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
         try {
             await env.DB.prepare(`
                 INSERT INTO telemetry (device_id, machine_name, os, os_version, timezone_offset, app_version, cli_version, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `).bind(
-                device_id,
-                machine_name || null,
-                os || null,
-                os_version || null,
-                timezone_offset ?? null,
-                app_version,
-                cli_version || null,
+                String(device_id).slice(0, 64),
+                clean(machine_name, 128),
+                clean(os, 32),
+                clean(os_version, 64),
+                typeof timezone_offset === 'number' && Number.isFinite(timezone_offset) ? Math.trunc(timezone_offset) : null,
+                String(app_version).slice(0, 32),
+                clean(cli_version, 64),
                 Math.floor(Date.now() / 1000)
             ).run();
         } catch {
@@ -118,8 +120,12 @@ export async function handleStaffDashboard(): Promise<Response> {
     return new Response(staffDashboardHtml, {
         headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-cache'
-        }
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        },
     });
 }
 

@@ -1,6 +1,7 @@
 import type { Env } from '../types/env';
 import { getAppConfig, getPublicOrigin, getRuntimeConfig } from '../config';
 import { extractToken, verifyMobileToken } from '../auth/middleware';
+import { bannedJsonResponse, isBanned, requireNotBanned } from '../auth/guard';
 import { getPrBoard } from '../handlers/pr-board';
 import { callTool, listToolDescriptors } from './tools';
 import {
@@ -90,15 +91,19 @@ async function handleMcpTraced(
         return json({ error: 'Unsupported MCP-Protocol-Version' }, 400);
     }
 
+    const banned = await requireNotBanned(request, env);
+    if (banned) return timedResponse(banned, requestId, started, trace);
+
     const authStarted = Date.now();
     const auth = await mcpSpan('auth', () => mcpAuth(request, env));
     const authMs = Date.now() - authStarted;
     if (!auth) {
-        const response = unauthorized(request, env);
+        const nowBanned = await isBanned(request, env);
+        const response = nowBanned ? bannedJsonResponse() : unauthorized(request, env);
         await finishMcpLog(env, ctx, request, requestId, started, trace, {
             method: request.method,
             ok: false,
-            error: 'unauthorized',
+            error: nowBanned ? 'banned' : 'unauthorized',
             auth_ms: authMs,
         });
         return timedResponse(response, requestId, started, trace);

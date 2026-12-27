@@ -32,6 +32,7 @@ export const iconGift = `<svg viewBox="0 0 256 256"><path d="M216,72H180.92c.39-
 
 export const iconChevronRight = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l6 5-6 5"/></svg>`;
 export const iconChevronDown = `<svg class="icon-chevron-down" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4l4 4l4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const iconStaffChevron = `<svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>`;
 
 // Terminal toggles. The second stroke changes with the wrapping or following state.
 export const iconWrap = `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -39,17 +39,18 @@ export async function hmacVerify(secret: string, message: string, signature: str
 }
 
 /**
- * Timing-safe string comparison
+ * Timing-safe string comparison (UTF-8 byte level)
  */
-function timingSafeEqual(a: string, b: string): boolean {
-    if (a.length !== b.length) {
-        return false;
+export function timingSafeEqual(a: string, b: string): boolean {
+    const encoder = new TextEncoder();
+    const left = encoder.encode(a);
+    const right = encoder.encode(b);
+    const len = Math.max(left.length, right.length);
+    let diff = left.length ^ right.length;
+    for (let i = 0; i < len; i++) {
+        diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
     }
-    let result = 0;
-    for (let i = 0; i < a.length; i++) {
-        result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    }
-    return result === 0;
+    return diff === 0;
 }
 
 /**

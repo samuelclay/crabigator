@@ -51,15 +51,12 @@ export const pairingJs = `
 
         function socialLoginButtons(intent) {
             if (!SOCIAL_LOGIN_ENABLED) return '';
-            const tokenParam = intent === 'connect' && mobileToken
-                ? '&token=' + encodeURIComponent(mobileToken)
-                : '';
             const buttons = [];
             if (SOCIAL_PROVIDERS.github) {
-                buttons.push('<a class="social-btn" href="/api/auth/github?intent=' + intent + tokenParam + '">Continue with GitHub</a>');
+                buttons.push('<a class="social-btn" href="/api/auth/github?intent=' + intent + '">Continue with GitHub</a>');
             }
             if (SOCIAL_PROVIDERS.google) {
-                buttons.push('<a class="social-btn" href="/api/auth/google?intent=' + intent + tokenParam + '">Continue with Google</a>');
+                buttons.push('<a class="social-btn" href="/api/auth/google?intent=' + intent + '">Continue with Google</a>');
             }
             if (!buttons.length) return '';
             return '<div class="social-login-stack">' + buttons.join('') + '</div><div class="pairing-divider">or</div>';
@@ -88,7 +85,7 @@ export const pairingJs = `
 
                 const response = await fetch('/api/pairing/claim', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getAuthHeaders(),
                     body: JSON.stringify({
                         pairing_token: setupCode.toUpperCase(),
                         mobile_id: mobileId,
@@ -107,7 +104,7 @@ export const pairingJs = `
                 showSetupSuccess();
                 // Preserve session parameter if present
                 const sessionParam = new URLSearchParams(window.location.search).get('session');
-                const redirectUrl = sessionParam ? '/dashboard?session=' + sessionParam : '/dashboard';
+                const redirectUrl = sessionParam ? '/dashboard?session=' + encodeURIComponent(sessionParam) : '/dashboard';
                 setTimeout(() => { window.location.href = redirectUrl; }, 1000);
             } catch (err) {
                 showSetupError(err.message);
@@ -172,15 +169,15 @@ export const pairingJs = `
                         ${iconErrorCircle}
                     </div>
                     <h2>Setup Failed</h2>
-                    <p class="pairing-description">
-                        \${message}
-                    </p>
+                    <p class="pairing-description" id="setup-error-message"></p>
                     <button onclick="location.href='/dashboard'" style="margin-top: 16px; padding: 8px 16px; background: #238636; color: white; border: none; border-radius: 6px; cursor: pointer;">
                         Try Manual Pairing
                     </button>
                 </div>
             \`;
             container.appendChild(gate);
+            const msgEl = gate.querySelector('#setup-error-message');
+            if (msgEl) msgEl.textContent = message || 'Pairing failed';
         }
 
         function showPairingGate() {
@@ -361,10 +358,10 @@ export const pairingJs = `
                 const connected = new Set(identities.map((identity) => identity.provider));
                 const buttons = [];
                 if (SOCIAL_LOGIN_ENABLED && SOCIAL_PROVIDERS.github && !connected.has('github')) {
-                    buttons.push('<a class="social-btn" href="/api/auth/github?intent=connect&token=' + encodeURIComponent(mobileToken) + '">Connect GitHub</a>');
+                    buttons.push('<a class="social-btn" href="/api/auth/github?intent=connect">Connect GitHub</a>');
                 }
                 if (SOCIAL_LOGIN_ENABLED && SOCIAL_PROVIDERS.google && !connected.has('google')) {
-                    buttons.push('<a class="social-btn" href="/api/auth/google?intent=connect&token=' + encodeURIComponent(mobileToken) + '">Connect Google</a>');
+                    buttons.push('<a class="social-btn" href="/api/auth/google?intent=connect">Connect Google</a>');
                 }
                 rowEl.innerHTML = buttons.join('');
             } catch {}
@@ -409,7 +406,7 @@ export const pairingJs = `
 
                 const response = await fetch('/api/pairing/claim', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getAuthHeaders(),
                     body: JSON.stringify({
                         pairing_token: code,
                         mobile_id: mobileId,

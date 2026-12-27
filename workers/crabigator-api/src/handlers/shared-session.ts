@@ -1,4 +1,5 @@
 import { requireSessionAccess } from '../auth/middleware';
+import { bannedHtmlResponse, bannedJsonResponse, recordKeyGuessFailure, requireNotBanned } from '../auth/guard';
 import { parseStoredSessionMark, sessionMarkFromSeed } from '../session-mark';
 import { sharedSessionHtml } from '../dashboard/shared-session';
 import type { Env } from '../types/env';
@@ -162,12 +163,17 @@ export async function sharedSession(
     params: Record<string, string>,
     ctx?: ExecutionContext,
 ): Promise<Response> {
-    if (!UUID_V4.test(params.token)) {
-        return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
-    }
-
     const url = new URL(request.url);
     const isData = url.pathname.endsWith('/data');
+
+    const banned = await requireNotBanned(request, env, { html: !isData });
+    if (banned) return banned;
+
+    if (!UUID_V4.test(params.token)) {
+        const result = await recordKeyGuessFailure(request, env, 'share_probe');
+        if (result.banned) return isData ? bannedJsonResponse() : bannedHtmlResponse();
+        return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
+    }
 
     if (!isData) {
         const key = pageCacheKey(url.origin, params.token);
@@ -185,7 +191,11 @@ export async function sharedSession(
         }
 
         const row = await findSharedSession(env, params.token);
-        if (!row) return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
+        if (!row) {
+            const result = await recordKeyGuessFailure(request, env, 'share_probe');
+            if (result.banned) return bannedHtmlResponse();
+            return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
+        }
 
         if (params.token !== row.id) {
             const cleanTarget = new URL('/share/' + params.token, url.origin);
@@ -240,7 +250,11 @@ export async function sharedSession(
     }
 
     const row = await findSharedSession(env, params.token);
-    if (!row) return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
+    if (!row) {
+        const result = await recordKeyGuessFailure(request, env, 'share_probe');
+        if (result.banned) return bannedJsonResponse();
+        return new Response('Shared session not found.', { status: 404, headers: privateHeaders });
+    }
 
     if (params.token !== row.id) {
         cacheMeta(ctx, url.origin, params.token, { redirectTo: row.id }, REDIRECT_TTL);

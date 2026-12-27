@@ -2,6 +2,8 @@ import type { Env } from '../types/env';
 import type { RegisterDeviceRequest, RegisterDeviceResponse, HeartbeatResponse, LinkedDevice } from '../types/api';
 import { jsonResponse } from '../router';
 import { requireDeviceAuth } from '../auth/middleware';
+import { timingSafeEqual } from '../auth/tokens';
+import { bannedJsonResponse, recordKeyGuessFailure, requireNotBanned } from '../auth/guard';
 
 /**
  * POST /api/devices - Register a new device (idempotent)
@@ -10,6 +12,9 @@ export async function registerDevice(
     request: Request,
     env: Env
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     let body: RegisterDeviceRequest;
     try {
         body = await request.json();
@@ -50,7 +55,9 @@ export async function registerDevice(
         'SELECT secret_hash, display_name FROM devices WHERE id = ?'
     ).bind(device_id).first<{ secret_hash: string; display_name: string | null }>();
 
-    if (existing && existing.secret_hash !== secret_hash) {
+    if (existing && !timingSafeEqual(existing.secret_hash, secret_hash)) {
+        const result = await recordKeyGuessFailure(request, env, 'device_register');
+        if (result.banned) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Device already registered', code: 'DEVICE_EXISTS' }),
             { status: 409, headers: { 'Content-Type': 'application/json' } }

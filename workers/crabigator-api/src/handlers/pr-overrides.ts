@@ -163,12 +163,22 @@ a { color: #c4a7f7; }
         setTimeout(() => window.close(), 900);
         setTimeout(() => { card.innerHTML += '<br><small>You can close this tab.</small>'; }, 1500);
     } catch (e) {
-        card.innerHTML = '<span class="err">✗</span> Failed: ' + e.message;
+        card.innerHTML = '<span class="err">✗</span> Failed: ';
+        card.appendChild(document.createTextNode(e && e.message ? String(e.message) : 'Unknown error'));
     }
 })();
 </script></body></html>`;
 
-    return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    return new Response(html, {
+        headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        },
+    });
 }
 
 /**

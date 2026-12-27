@@ -2,6 +2,14 @@ import type { Env } from '../types/env';
 import { jsonResponse } from '../router';
 import { extractToken, verifyMobileToken, viewerCookie } from '../auth/middleware';
 import {
+    accountSubject,
+    bannedHtmlResponse,
+    bannedJsonResponse,
+    isBanned,
+    recordKeyGuessFailure,
+    requireNotBanned,
+} from '../auth/guard';
+import {
     AccountError,
     accountErrorResponse,
     attachDesktopToAccount,
@@ -48,8 +56,11 @@ export async function startAccountOAuth(
 
     let accountId: string | undefined;
     if (intent === 'connect') {
+        const banned = await requireNotBanned(request, env);
+        if (banned) return banned;
         const auth = await verifyMobileToken(request, env);
         if (!auth?.account_id) {
+            if (await isBanned(request, env)) return bannedJsonResponse();
             return new Response(
                 JSON.stringify({ error: 'Sign in first', code: 'MOBILE_AUTH_REQUIRED' }),
                 { status: 401, headers: { 'Content-Type': 'application/json' } },
@@ -67,7 +78,7 @@ export async function startAccountOAuth(
 
 function safeReturnTo(value: string | null): string {
     if (!value) return '/dashboard';
-    if (!value.startsWith('/') || value.startsWith('//')) return '/dashboard';
+    if (!value.startsWith('/') || value.startsWith('//') || /[\r\n\\]/.test(value)) return '/dashboard';
     return value;
 }
 
@@ -76,6 +87,9 @@ export async function handleSocialCallback(
     env: Env,
     params: Record<string, string>,
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env, { html: true });
+    if (banned) return banned;
+
     const provider = params.provider;
     if (!isProvider(provider)) {
         return oauthResultPage('Unknown login provider.', false, '/dashboard');
@@ -89,6 +103,10 @@ export async function handleSocialCallback(
     const stateId = url.searchParams.get('state') || '';
     const state = await takeOAuthState(env, stateId);
     if (!state || state.provider !== provider) {
+        if (stateId) {
+            const failure = await recordKeyGuessFailure(request, env, 'oauth_state');
+            if (failure.banned) return bannedHtmlResponse();
+        }
         return oauthResultPage('This sign-in link expired. Try again.', false, '/dashboard');
     }
 
@@ -117,15 +135,37 @@ export async function handleSocialCallback(
 }
 
 export async function getAccountStatus(request: Request, env: Env): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     const auth = await verifyMobileToken(request, env);
     if (!auth) {
+        if (await isBanned(request, env)) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Mobile authentication required', code: 'MOBILE_AUTH_REQUIRED' }),
             { status: 401, headers: { 'Content-Type': 'application/json' } },
         );
     }
+
+    // Ensure paired browsers have the HttpOnly viewer cookie so OAuth connect
+    // links authenticate without putting bearer tokens in URLs.
+    const bearerToken = request.headers.get('Authorization')?.startsWith('Bearer ')
+        ? request.headers.get('Authorization')!.slice(7)
+        : null;
+    const withCookie = (payload: unknown): Response => {
+        const headers = new Headers({
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+        });
+        if (bearerToken) {
+            const secure = new URL(request.url).protocol === 'https:';
+            headers.set('Set-Cookie', viewerCookie(bearerToken, secure));
+        }
+        return new Response(JSON.stringify(payload), { status: 200, headers });
+    };
+
     if (!auth.account_id) {
-        return jsonResponse({
+        return withCookie({
             account: null,
             identities: [],
             group_id: auth.group_id || null,
@@ -138,7 +178,7 @@ export async function getAccountStatus(request: Request, env: Env): Promise<Resp
     if (!view) {
         return jsonResponse({ error: 'Account not found', code: 'ACCOUNT_NOT_FOUND' }, 404);
     }
-    return jsonResponse({
+    return withCookie({
         account: { id: view.account.id, group_id: view.account.group_id },
         identities: view.identities.map((identity) => ({
             provider: identity.provider,
@@ -154,27 +194,40 @@ export async function getAccountStatus(request: Request, env: Env): Promise<Resp
 }
 
 export async function attachAccountDesktop(request: Request, env: Env): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     const auth = await verifyMobileToken(request, env);
     if (!auth?.account_id) {
+        if (await isBanned(request, env)) return bannedJsonResponse();
         return new Response(
             JSON.stringify({ error: 'Sign in first', code: 'MOBILE_AUTH_REQUIRED' }),
             { status: 401, headers: { 'Content-Type': 'application/json' } },
         );
     }
+
+    const accountGuard = accountSubject(auth.account_id);
+    const accountBanned = await requireNotBanned(request, env, { extraSubjects: [accountGuard] });
+    if (accountBanned) return accountBanned;
+
     let body: { pairing_token?: string };
     try {
         body = await request.json();
     } catch {
         return jsonResponse({ error: 'Invalid JSON', code: 'INVALID_JSON' }, 400);
     }
-    if (!body.pairing_token) {
+    if (typeof body.pairing_token !== 'string' || !body.pairing_token.trim()) {
         return jsonResponse({ error: 'Missing pairing code', code: 'MISSING_CODE' }, 400);
     }
+    const trimmed = body.pairing_token.trim();
+    const normalized = /^[A-Z0-9]{3}-[A-Z0-9]{3}-[A-Z0-9]{3}$/i.test(trimmed)
+        ? trimmed.toUpperCase()
+        : trimmed;
     try {
         const account = await attachDesktopToAccount(
             env,
             auth.account_id,
-            body.pairing_token.trim().toUpperCase(),
+            normalized,
             browserName(request),
         );
         return jsonResponse({
@@ -183,6 +236,10 @@ export async function attachAccountDesktop(request: Request, env: Env): Promise<
             needs_desktop: !account.group_id,
         });
     } catch (err) {
+        if (err instanceof AccountError && (err.code === 'INVALID_CODE' || err.code === 'INVALID_TOKEN')) {
+            const failure = await recordKeyGuessFailure(request, env, 'account_attach', [accountGuard]);
+            if (failure.banned) return bannedJsonResponse();
+        }
         return accountErrorResponse(err);
     }
 }
@@ -237,7 +294,13 @@ function oauthResultPage(
     </script>
 </body>
 </html>`;
-    const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
+    const headers = new Headers({
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+    });
     if (ok && token && request) {
         const secure = new URL(request.url).protocol === 'https:';
         headers.set('Set-Cookie', viewerCookie(token, secure));

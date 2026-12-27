@@ -62,7 +62,18 @@ export async function createPayPalSubscription(
         body = {};
     }
 
-    const returnUrl = body.return_url || `${getPublicOrigin(request, getAppConfig(env))}/dashboard`;
+    const origin = getPublicOrigin(request, getAppConfig(env));
+    let returnUrl = `${origin}/dashboard`;
+    if (typeof body.return_url === 'string') {
+        try {
+            const parsed = new URL(body.return_url);
+            if (parsed.origin === origin) {
+                returnUrl = `${parsed.origin}${parsed.pathname}`;
+            }
+        } catch {
+            // Fall back to default dashboard URL
+        }
+    }
     const successUrl = `${returnUrl}?payment=success&provider=paypal`;
     const cancelUrl = `${returnUrl}?payment=canceled`;
 

@@ -1,6 +1,7 @@
 import type { Env } from '../../types/env';
 import { jsonResponse } from '../../router';
 import { getStripeConfig } from './stripe-config';
+import { timingSafeEqual } from '../../auth/tokens';
 
 interface StripeSubscriptionItem {
     id: string;
@@ -123,7 +124,7 @@ async function verifyStripeSignature(
         .map(b => b.toString(16).padStart(2, '0'))
         .join('');
 
-    return expectedSig === v1Sig;
+    return timingSafeEqual(expectedSig, v1Sig);
 }
 
 /**
@@ -133,12 +134,10 @@ export async function handleStripeWebhook(
     request: Request,
     env: Env
 ): Promise<Response> {
-    // Try both live and test webhook secrets since we don't know
-    // which mode the incoming webhook is from until after verification
-    const liveWebhookSecret = env.STRIPE_WEBHOOK_SECRET;
-    const testWebhookSecret = env.STRIPE_WEBHOOK_SECRET_TEST;
-
-    if (!liveWebhookSecret && !testWebhookSecret) {
+    // Only accept the webhook secret matching the configured Stripe mode
+    // so test-mode webhooks can never activate live subscriptions.
+    const config = getStripeConfig(env);
+    if (!config) {
         return jsonResponse({ error: 'Stripe not configured' }, 500);
     }
 
@@ -149,14 +148,7 @@ export async function handleStripeWebhook(
 
     const payload = await request.text();
 
-    // Try live secret first, then test secret
-    let isValid = false;
-    if (liveWebhookSecret) {
-        isValid = await verifyStripeSignature(payload, signature, liveWebhookSecret);
-    }
-    if (!isValid && testWebhookSecret) {
-        isValid = await verifyStripeSignature(payload, signature, testWebhookSecret);
-    }
+    const isValid = await verifyStripeSignature(payload, signature, config.webhookSecret);
     if (!isValid) {
         return jsonResponse({ error: 'Invalid signature' }, 401);
     }

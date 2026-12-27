@@ -188,6 +188,9 @@ export async function handleAnalyticsBeacon(
 
         const referrerDomain = extractDomain(pv.referrer);
 
+        const clip = (value: unknown, max: number): string | null =>
+            typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+
         try {
             // Insert page view
             await env.DB.prepare(`
@@ -197,17 +200,17 @@ export async function handleAnalyticsBeacon(
                     promo_code, device_type, browser, os, country, region, city
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).bind(
-                visitor_id,
-                session_id,
-                pv.page || '/',
-                pv.referrer || null,
-                referrerDomain,
-                pv.utm_source || null,
-                pv.utm_medium || null,
-                pv.utm_campaign || null,
-                pv.utm_content || null,
-                pv.utm_term || null,
-                pv.promo_code || null,
+                String(visitor_id).slice(0, 128),
+                String(session_id).slice(0, 128),
+                clip(pv.page, 256) || '/',
+                clip(pv.referrer, 512),
+                referrerDomain ? referrerDomain.slice(0, 253) : null,
+                clip(pv.utm_source, 128),
+                clip(pv.utm_medium, 128),
+                clip(pv.utm_campaign, 128),
+                clip(pv.utm_content, 128),
+                clip(pv.utm_term, 128),
+                clip(pv.promo_code, 64),
                 device,
                 browser,
                 os,
@@ -267,6 +270,9 @@ export async function handleAnalyticsEvent(
         return new Response('', { status: 204 });
     }
 
+    const clip = (value: unknown, max: number): string | null =>
+        typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+
     try {
         // Insert analytics event
         await env.DB.prepare(`
@@ -274,18 +280,18 @@ export async function handleAnalyticsEvent(
                 visitor_id, session_id, event_type, event_target, event_value, page
             ) VALUES (?, ?, ?, ?, ?, ?)
         `).bind(
-            visitor_id,
-            session_id,
-            event_type,
-            body.event_target || null,
-            body.event_value || null,
-            body.page || '/'
+            String(visitor_id).slice(0, 128),
+            String(session_id).slice(0, 128),
+            String(event_type).slice(0, 64),
+            clip(body.event_target, 128),
+            clip(body.event_value, 512),
+            clip(body.page, 256) || '/'
         ).run();
 
         // Handle email signup specially
-        if (event_type === 'signup' && body.event_value) {
-            const email = body.event_value.trim().toLowerCase();
-            const referrerDomain = extractDomain(body.referrer);
+        if (event_type === 'signup' && typeof body.event_value === 'string' && body.event_value.trim()) {
+            const email = body.event_value.trim().toLowerCase().slice(0, 254);
+            const referrerDomain = extractDomain(body.referrer)?.slice(0, 253) || null;
 
             await env.DB.prepare(`
                 INSERT INTO email_signups (
@@ -299,11 +305,11 @@ export async function handleAnalyticsEvent(
                     unsubscribe_token = COALESCE(email_signups.unsubscribe_token, excluded.unsubscribe_token)
             `).bind(
                 email,
-                visitor_id,
-                body.utm_source || null,
-                body.utm_medium || null,
-                body.utm_campaign || null,
-                body.promo_code || null,
+                String(visitor_id).slice(0, 128),
+                clip(body.utm_source, 128),
+                clip(body.utm_medium, 128),
+                clip(body.utm_campaign, 128),
+                clip(body.promo_code, 64),
                 referrerDomain,
                 crypto.randomUUID()
             ).run();

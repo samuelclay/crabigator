@@ -73,6 +73,13 @@ export const staffDashboardJs = `
             }, 3000);
         }
 
+        // Escape untrusted text before inserting into HTML
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, function(ch) {
+                return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+            });
+        }
+
         // Format relative time
         function timeAgo(timestamp) {
             const now = Math.floor(Date.now() / 1000);
@@ -110,18 +117,23 @@ export const staffDashboardJs = `
                 return;
             }
 
-            tbody.innerHTML = rows.map(row => \`
+            tbody.innerHTML = rows.map(row => {
+                const safeDeviceId = escapeHtml(row.device_id || '');
+                const safeShortId = escapeHtml(String(row.device_id || '').substring(0, 8));
+                const safeOsClass = String(row.os || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                return \`
                 <tr>
-                    <td class="device-id" title="\${row.device_id}">\${row.device_id.substring(0, 8)}...</td>
-                    <td>\${row.machine_name || '-'}</td>
-                    <td><span class="os-badge \${row.os || ''}">\${row.os || '-'}</span></td>
-                    <td class="os-version">\${row.os_version || '-'}</td>
-                    <td class="cli-version">\${row.cli_version || '-'}</td>
-                    <td><span class="version-badge">\${row.app_version}</span></td>
-                    <td>\${formatTimezone(row.timezone_offset)}</td>
-                    <td class="time-ago">\${timeAgo(row.created_at)}</td>
+                    <td class="device-id" title="\${safeDeviceId}">\${safeShortId}...</td>
+                    <td>\${escapeHtml(row.machine_name || '-')}</td>
+                    <td><span class="os-badge \${safeOsClass}">\${escapeHtml(row.os || '-')}</span></td>
+                    <td class="os-version">\${escapeHtml(row.os_version || '-')}</td>
+                    <td class="cli-version">\${escapeHtml(row.cli_version || '-')}</td>
+                    <td><span class="version-badge">\${escapeHtml(row.app_version)}</span></td>
+                    <td>\${escapeHtml(formatTimezone(row.timezone_offset))}</td>
+                    <td class="time-ago">\${escapeHtml(timeAgo(row.created_at))}</td>
                 </tr>
-            \`).join('');
+            \`;
+            }).join('');
         }
 
         // Update stats
@@ -271,17 +283,19 @@ export const staffDashboardJs = `
                 return;
             }
             tbody.innerHTML = calls.map((call) => {
-                const when = new Date(call.ts).toLocaleTimeString();
-                const label = call.tool || call.resource || call.method || '';
-                const session = call.session_id ? String(call.session_id).slice(0, 8) : '';
-                const group = call.group_id ? String(call.group_id).slice(0, 8) : '';
-                const spans = (call.spans || []).map((span) => span.name + ':' + span.ms + 'ms').join(', ');
+                const when = escapeHtml(new Date(call.ts).toLocaleTimeString());
+                const label = escapeHtml(call.tool || call.resource || call.method || '');
+                const session = escapeHtml(call.session_id ? String(call.session_id).slice(0, 8) : '');
+                const group = escapeHtml(call.group_id ? String(call.group_id).slice(0, 8) : '');
+                const spans = escapeHtml((call.spans || []).map((span) => span.name + ':' + span.ms + 'ms').join(', '));
                 const rowClass = call.ok === false ? 'mcp-log-error' : (call.ms >= 1000 ? 'mcp-log-slow' : '');
-                const error = call.error ? String(call.error).slice(0, 120) : '';
+                const error = escapeHtml(call.error ? String(call.error).slice(0, 120) : '');
+                const method = escapeHtml((call.method || '') + (call.sse ? ' sse' : ''));
+                const ms = escapeHtml(call.ms);
                 return '<tr class="' + rowClass + '">'
                     + '<td>' + when + '</td>'
-                    + '<td>' + call.ms + '</td>'
-                    + '<td>' + (call.method || '') + (call.sse ? ' sse' : '') + '</td>'
+                    + '<td>' + ms + '</td>'
+                    + '<td>' + method + '</td>'
                     + '<td>' + label + '</td>'
                     + '<td>' + session + '</td>'
                     + '<td>' + group + '</td>'
@@ -291,11 +305,82 @@ export const staffDashboardJs = `
             }).join('');
         }
 
+        async function fetchSecurityBans() {
+            try {
+                const response = await fetch('/api/staff/security/bans');
+                if (!response.ok) throw new Error('Failed to fetch security bans');
+                const data = await response.json();
+                renderSecurityBans(data);
+            } catch (err) {
+                console.error('Security bans fetch error:', err);
+            }
+        }
+
+        function renderSecurityBans(data) {
+            const tbody = document.getElementById('security-bans-table');
+            const countEl = document.getElementById('security-ban-count');
+            const sumBanned = document.getElementById('sum-banned-count');
+            const sumFlagged = document.getElementById('sum-flagged-count');
+            if (!tbody) return;
+            const banned = Array.isArray(data?.banned) ? data.banned : [];
+            const flagged = Array.isArray(data?.flagged) ? data.flagged : [];
+            if (sumBanned) sumBanned.textContent = String(banned.length);
+            if (sumFlagged) sumFlagged.textContent = String(flagged.length);
+            if (countEl) countEl.textContent = banned.length + ' banned · ' + flagged.length + ' watching';
+
+            const combined = [...banned, ...flagged];
+            if (!combined.length) {
+                tbody.innerHTML = '<tr><td colspan="8" class="loading">No banned or flagged clients</td></tr>';
+                return;
+            }
+            tbody.innerHTML = combined.map((entry) => {
+                const isBannedEntry = entry.banned_at != null;
+                const statusBadge = isBannedEntry
+                    ? '<span class="status-badge" style="background:rgba(248,81,73,0.18);color:#f85149;">Banned</span>'
+                    : '<span class="status-badge pending">Watching</span>';
+                const actionLabel = isBannedEntry ? 'Unban' : 'Reset';
+                return '<tr>'
+                    + '<td class="device-id" title="' + escapeHtml(entry.last_user_agent || '') + '">' + escapeHtml(entry.subject) + '</td>'
+                    + '<td>' + statusBadge + '</td>'
+                    + '<td>' + escapeHtml(entry.failed_attempts) + '</td>'
+                    + '<td>' + escapeHtml(entry.last_reason || '-') + '</td>'
+                    + '<td>' + escapeHtml(entry.last_path || '-') + '</td>'
+                    + '<td>' + escapeHtml(entry.last_country || '-') + '</td>'
+                    + '<td class="time-ago">' + escapeHtml(timeAgo(entry.last_failure_at)) + '</td>'
+                    + '<td><button type="button" class="btn btn-secondary btn-small" data-unban-subject="' + escapeHtml(entry.subject) + '">' + actionLabel + '</button></td>'
+                    + '</tr>';
+            }).join('');
+        }
+
+        async function unbanSecuritySubject(subject) {
+            try {
+                const response = await fetch('/api/staff/security/unban', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ subject })
+                });
+                if (!response.ok) throw new Error('Failed to unban');
+                showToast('Cleared guard for ' + subject);
+                fetchSecurityBans();
+            } catch (err) {
+                showToast(err.message || 'Unban failed', 'error');
+            }
+        }
+
+        document.getElementById('security-bans-table')?.addEventListener('click', (event) => {
+            const btn = event.target.closest('[data-unban-subject]');
+            if (!btn) return;
+            const subject = btn.getAttribute('data-unban-subject');
+            if (subject) unbanSecuritySubject(subject);
+        });
+
         // Initial load and auto-refresh every 5 seconds
         fetchData();
         fetchMcpLogs();
+        fetchSecurityBans();
         setInterval(fetchData, 5000);
         setInterval(fetchMcpLogs, 5000);
+        setInterval(fetchSecurityBans, 10000);
 
         // ============================================
         // Website Analytics
@@ -383,7 +468,7 @@ export const staffDashboardJs = `
                 tbody.innerHTML = '<tr><td colspan="3" style="text-align: center; color: #8b949e;">No data</td></tr>';
             } else {
                 tbody.innerHTML = rows.map(r =>
-                    '<tr><td>' + r.category + '</td><td>' + r.domain + '</td><td style="text-align: right;">' + r.visitors + '</td></tr>'
+                    '<tr><td>' + escapeHtml(r.category) + '</td><td>' + escapeHtml(r.domain) + '</td><td style="text-align: right;">' + escapeHtml(r.visitors) + '</td></tr>'
                 ).join('');
             }
 
@@ -583,11 +668,11 @@ export const staffDashboardJs = `
                 const promo = s.promo_code || '-';
                 return \`
                     <tr>
-                        <td>\${s.email}</td>
-                        <td>\${source}</td>
-                        <td>\${campaign}</td>
-                        <td>\${promo}</td>
-                        <td class="time-ago">\${timeAgo(s.created_at)}</td>
+                        <td>\${escapeHtml(s.email)}</td>
+                        <td>\${escapeHtml(source)}</td>
+                        <td>\${escapeHtml(campaign)}</td>
+                        <td>\${escapeHtml(promo)}</td>
+                        <td class="time-ago">\${escapeHtml(timeAgo(s.created_at))}</td>
                     </tr>
                 \`;
             }).join('');
@@ -658,31 +743,32 @@ export const staffDashboardJs = `
             }
 
             tbody.innerHTML = gifts.map(gift => {
-                const statusClass = gift.status;
-                const statusLabel = gift.status.charAt(0).toUpperCase() + gift.status.slice(1);
+                const statusClass = String(gift.status || '').replace(/[^a-zA-Z0-9_-]/g, '');
+                const statusLabel = escapeHtml(String(gift.status || '').charAt(0).toUpperCase() + String(gift.status || '').slice(1));
+                const safeEmail = escapeHtml(gift.recipient_email || '');
                 const emailDisplay = gift.recipient_email
-                    ? '<span class="email-truncate" title="' + gift.recipient_email + '">' + gift.recipient_email + '</span>'
+                    ? '<span class="email-truncate" title="' + safeEmail + '">' + safeEmail + '</span>'
                     : '<span class="text-muted">-</span>';
 
                 return \`
                     <tr>
-                        <td><span class="gift-code">\${gift.id}</span></td>
+                        <td><span class="gift-code">\${escapeHtml(gift.id)}</span></td>
                         <td>\${emailDisplay}</td>
-                        <td><span class="duration-badge">\${gift.duration_type}</span></td>
-                        <td class="time-ago">\${timeAgo(gift.created_at)}</td>
+                        <td><span class="duration-badge">\${escapeHtml(gift.duration_type)}</span></td>
+                        <td class="time-ago">\${escapeHtml(timeAgo(gift.created_at))}</td>
                         <td><span class="status-badge \${statusClass}">\${statusLabel}</span></td>
-                        <td>\${gift.session_count || '-'}</td>
-                        <td>\${gift.total_duration_formatted || '-'}</td>
-                        <td>\${gift.avg_duration_formatted || '-'}</td>
+                        <td>\${escapeHtml(gift.session_count || '-')}</td>
+                        <td>\${escapeHtml(gift.total_duration_formatted || '-')}</td>
+                        <td>\${escapeHtml(gift.avg_duration_formatted || '-')}</td>
                         <td class="actions-cell">
-                            <button class="btn btn-secondary btn-icon" onclick="copyUrl('\${gift.url}')" title="Copy URL">
+                            <button class="btn btn-secondary btn-icon" data-copy-url="\${escapeHtml(gift.url)}" title="Copy URL">
                                 <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
                                     <path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 010 1.5h-1.5a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-1.5a.75.75 0 011.5 0v1.5A1.75 1.75 0 019.25 16h-7.5A1.75 1.75 0 010 14.25v-7.5z"/>
                                     <path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0114.25 11h-7.5A1.75 1.75 0 015 9.25v-7.5zm1.75-.25a.25.25 0 00-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 00.25-.25v-7.5a.25.25 0 00-.25-.25h-7.5z"/>
                                 </svg>
                             </button>
                             \${gift.recipient_email && !gift.email_sent_at ? \`
-                                <button class="btn btn-secondary btn-icon" onclick="sendEmail('\${gift.id}')" title="Send Email">
+                                <button class="btn btn-secondary btn-icon" data-send-gift="\${escapeHtml(gift.id)}" title="Send Email">
                                     <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
                                         <path d="M1.75 2h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0114.25 14H1.75A1.75 1.75 0 010 12.25v-8.5C0 2.784.784 2 1.75 2zM1.5 12.251c0 .138.112.25.25.25h12.5a.25.25 0 00.25-.25V5.809L8.38 9.397a.75.75 0 01-.76 0L1.5 5.809v6.442zm13-8.181v-.32a.25.25 0 00-.25-.25H1.75a.25.25 0 00-.25.25v.32L8 7.88l6.5-3.81z"/>
                                     </svg>
@@ -693,6 +779,20 @@ export const staffDashboardJs = `
                 \`;
             }).join('');
         }
+
+        document.getElementById('gifts-table')?.addEventListener('click', (event) => {
+            const copyBtn = event.target.closest('[data-copy-url]');
+            if (copyBtn) {
+                const url = copyBtn.getAttribute('data-copy-url');
+                if (url) copyUrl(url);
+                return;
+            }
+            const sendBtn = event.target.closest('[data-send-gift]');
+            if (sendBtn) {
+                const giftId = sendBtn.getAttribute('data-send-gift');
+                if (giftId) sendEmail(giftId);
+            }
+        });
 
         // Create gift form handler
         document.getElementById('gift-form').addEventListener('submit', async (e) => {

@@ -3,7 +3,7 @@
  * Shows telemetry data in charts and tables with real-time updates
  */
 
-import { faviconStaffSvg, iconCrabigator, iconGift } from './dashboard/icons';
+import { faviconStaffSvg, iconCrabigator, iconGift, iconStaffChevron } from './dashboard/icons';
 import { staffDashboardCss } from './staff-dashboard/css';
 import { staffDashboardJs } from './staff-dashboard/js';
 
@@ -29,6 +29,46 @@ ${staffDashboardCss}
                 <span id="last-update"></span>
             </div>
         </header>
+
+        <div class="collapsible-section" id="section-security" data-section="security">
+            <div class="section-header" onclick="toggleSection('security')">
+                ${iconStaffChevron}
+                <div class="section-name">Security &amp; Banned IPs</div>
+                <div class="section-summary">
+                    <span class="summary-item"><span class="summary-value" id="sum-banned-count">-</span> banned</span>
+                    <span class="summary-item"><span class="summary-value" id="sum-flagged-count">-</span> watching</span>
+                </div>
+            </div>
+            <div class="section-content">
+                <div class="section-content-inner">
+                    <div class="signups-table-container">
+                        <div class="table-header">
+                            <span class="table-title">Banned &amp; Flagged Clients (ban at 10+ wrong keys)</span>
+                            <span class="table-count" id="security-ban-count">-</span>
+                        </div>
+                        <div class="table-scroll">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Subject</th>
+                                        <th>Status</th>
+                                        <th>Attempts</th>
+                                        <th>Last Reason</th>
+                                        <th>Path</th>
+                                        <th>Country</th>
+                                        <th>Last Seen</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="security-bans-table">
+                                    <tr><td colspan="8" class="loading">Loading...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <div class="collapsible-section" id="section-mcp" data-section="mcp">
             <div class="section-header" onclick="toggleSection('mcp')">

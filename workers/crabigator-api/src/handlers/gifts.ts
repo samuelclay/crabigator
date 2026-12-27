@@ -1,6 +1,7 @@
 import type { Env } from '../types/env';
 import { jsonResponse } from '../router';
 import { getAppConfig, getPublicOrigin } from '../config';
+import { bannedJsonResponse, recordKeyGuessFailure, requireNotBanned } from '../auth/guard';
 
 /**
  * Create an error response
@@ -506,10 +507,13 @@ export async function handleSendGiftEmail(
  * GET /api/gifts/:code - Get gift info (for validation before claiming)
  */
 export async function handleGetGift(
-    _request: Request,
+    request: Request,
     env: Env,
     params: Record<string, string>
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     const code = params.code.toUpperCase();
 
     const gift = await env.DB.prepare(
@@ -517,6 +521,8 @@ export async function handleGetGift(
     ).bind(code).first<Gift>();
 
     if (!gift) {
+        const failure = await recordKeyGuessFailure(request, env, 'gift_lookup');
+        if (failure.banned) return bannedJsonResponse();
         return errorResponse('Gift not found', 'NOT_FOUND', 404);
     }
 
@@ -546,6 +552,9 @@ export async function handleClaimGift(
     params: Record<string, string>,
     auth?: { group_id?: string }
 ): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
+
     const code = params.code.toUpperCase();
 
     // Get the gift
@@ -554,18 +563,30 @@ export async function handleClaimGift(
     ).bind(code).first<Gift>();
 
     if (!gift) {
+        const failure = await recordKeyGuessFailure(request, env, 'gift_claim');
+        if (failure.banned) return bannedJsonResponse();
         return errorResponse('Gift not found', 'NOT_FOUND', 404);
     }
 
     // Check if already claimed
-    if (gift.claimed_at || gift.claimed_by_group_id) {
+    if (gift.claimed_at || gift.claimed_by_group_id || gift.claimed_by_cookie_id) {
         return errorResponse('Gift has already been claimed', 'ALREADY_CLAIMED', 400);
     }
 
     const now = Math.floor(Date.now() / 1000);
 
-    // If user has group_id (is paired), create subscription immediately
+    // If user has group_id (is paired), atomically claim before creating subscription
     if (auth?.group_id) {
+        const claimed = await env.DB.prepare(`
+            UPDATE gifts SET claimed_at = ?, claimed_by_group_id = ?
+            WHERE id = ? AND claimed_at IS NULL AND claimed_by_group_id IS NULL AND claimed_by_cookie_id IS NULL
+            RETURNING id
+        `).bind(now, auth.group_id, code).first<{ id: string }>();
+
+        if (!claimed) {
+            return errorResponse('Gift has already been claimed', 'ALREADY_CLAIMED', 400);
+        }
+
         // Check if group already has an active subscription
         const existingSub = await env.DB.prepare(`
             SELECT id FROM subscriptions
@@ -573,11 +594,6 @@ export async function handleClaimGift(
         `).bind(auth.group_id).first();
 
         if (existingSub) {
-            // They already have pro - still mark gift as claimed but don't create new sub
-            await env.DB.prepare(`
-                UPDATE gifts SET claimed_at = ?, claimed_by_group_id = ? WHERE id = ?
-            `).bind(now, auth.group_id, code).run();
-
             return jsonResponse({
                 ok: true,
                 status: 'already_pro',
@@ -606,11 +622,10 @@ export async function handleClaimGift(
             now
         ).run();
 
-        // Update gift as claimed
+        // Attach subscription_id to the claimed gift
         await env.DB.prepare(`
-            UPDATE gifts SET claimed_at = ?, claimed_by_group_id = ?, subscription_id = ?
-            WHERE id = ?
-        `).bind(now, auth.group_id, subscriptionId, code).run();
+            UPDATE gifts SET subscription_id = ? WHERE id = ?
+        `).bind(subscriptionId, code).run();
 
         // Sync the UsageDO to reflect new pro status
         try {
@@ -642,10 +657,9 @@ export async function handleClaimGift(
         // OK if no body
     }
 
-    let cookieId = body.cookie_id;
-    if (!cookieId) {
-        cookieId = generateUUID();
-    }
+    let cookieId = typeof body.cookie_id === 'string' && /^[a-f0-9-]{36}$/i.test(body.cookie_id)
+        ? body.cookie_id
+        : generateUUID();
 
     // Check if this cookie already has a pending claim
     const existingPending = await env.DB.prepare(
@@ -656,17 +670,22 @@ export async function handleClaimGift(
         return errorResponse('You already have a pending gift claim', 'ALREADY_PENDING', 400);
     }
 
+    // Atomically reserve the gift before inserting pending claim
+    const reserved = await env.DB.prepare(`
+        UPDATE gifts SET claimed_at = ?, claimed_by_cookie_id = ?
+        WHERE id = ? AND claimed_at IS NULL AND claimed_by_group_id IS NULL AND claimed_by_cookie_id IS NULL
+        RETURNING id
+    `).bind(now, cookieId, code).first<{ id: string }>();
+
+    if (!reserved) {
+        return errorResponse('Gift has already been claimed', 'ALREADY_CLAIMED', 400);
+    }
+
     // Create pending claim
     await env.DB.prepare(`
         INSERT INTO pending_gift_claims (cookie_id, gift_id, claimed_at)
         VALUES (?, ?, ?)
     `).bind(cookieId, code, now).run();
-
-    // Update gift with cookie_id
-    await env.DB.prepare(`
-        UPDATE gifts SET claimed_at = ?, claimed_by_cookie_id = ?
-        WHERE id = ?
-    `).bind(now, cookieId, code).run();
 
     const durationText = gift.duration_type === 'forever'
         ? 'lifetime'
@@ -709,6 +728,8 @@ export async function handleResolvePendingGift(
     ).bind(cookie_id).first<{ gift_id: string }>();
 
     if (!pending) {
+        const failure = await recordKeyGuessFailure(request, env, 'gift_pending');
+        if (failure.banned) return bannedJsonResponse();
         return jsonResponse({ ok: true, resolved: false, message: 'No pending gift found' });
     }
 

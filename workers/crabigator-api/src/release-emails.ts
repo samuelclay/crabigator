@@ -10,6 +10,7 @@
  */
 import type { Env } from './types/env';
 import { ogLandingImage } from './landing';
+import { bannedHtmlResponse, recordKeyGuessFailure, requireNotBanned } from './auth/guard';
 
 /** The repository whose releases the emails announce. */
 const RELEASES_REPO = 'samuelclay/crabigator';
@@ -315,8 +316,17 @@ const invalidLink = () => unsubscribePage('This link doesn’t work', '<p>It may
 
 /** GET /unsubscribe?t=… asks first: link scanners open links, and must not unsubscribe anyone. */
 export async function handleUnsubscribePage(request: Request, env: Env): Promise<Response> {
+    const banned = await requireNotBanned(request, env, { html: true });
+    if (banned) return banned;
+    const token = new URL(request.url).searchParams.get('t') || '';
     const signup = await signupForToken(request, env);
-    if (!signup) return invalidLink();
+    if (!signup) {
+        if (token) {
+            const result = await recordKeyGuessFailure(request, env, 'unsubscribe_token');
+            if (result.banned) return bannedHtmlResponse();
+        }
+        return invalidLink();
+    }
     if (signup.unsubscribed) {
         return unsubscribePage('You’re unsubscribed', `<p>${escapeHtml(signup.email)} gets no more release emails.</p>`);
     }
@@ -329,9 +339,17 @@ export async function handleUnsubscribePage(request: Request, env: Env): Promise
 
 /** POST /unsubscribe?t=…: the page's button, or a mail app's one-click unsubscribe. */
 export async function handleUnsubscribe(request: Request, env: Env): Promise<Response> {
+    const banned = await requireNotBanned(request, env, { html: true });
+    if (banned) return banned;
+    const token = new URL(request.url).searchParams.get('t') || '';
     const signup = await signupForToken(request, env);
-    if (!signup) return invalidLink();
-    const token = new URL(request.url).searchParams.get('t');
+    if (!signup) {
+        if (token) {
+            const result = await recordKeyGuessFailure(request, env, 'unsubscribe_token');
+            if (result.banned) return bannedHtmlResponse();
+        }
+        return invalidLink();
+    }
     await env.DB.prepare(
         'UPDATE email_signups SET unsubscribed = 1, unsubscribed_at = COALESCE(unsubscribed_at, unixepoch()) WHERE unsubscribe_token = ?',
     ).bind(token).run();

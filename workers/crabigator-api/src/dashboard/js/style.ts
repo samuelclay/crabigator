@@ -920,7 +920,12 @@ export const styleJs = `
                 result.classList.add('visible');
 
             } catch (err) {
-                result.innerHTML = '<div style="color: #f85149; font-size: 12px;">' + err.message + '</div>';
+                result.textContent = '';
+                const errEl = document.createElement('div');
+                errEl.style.color = '#f85149';
+                errEl.style.fontSize = '12px';
+                errEl.textContent = err && err.message ? String(err.message) : 'Failed to generate invite code';
+                result.appendChild(errEl);
                 result.classList.add('visible');
             } finally {
                 btn.disabled = false;

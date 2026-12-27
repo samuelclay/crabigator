@@ -1,5 +1,6 @@
 import type { Env } from './types/env';
 import { authenticate } from './auth/middleware';
+import { bannedJsonResponse, isBanned, requireNotBanned } from './auth/guard';
 import { ConductorArchive } from './conductor-archive';
 import { parseStoredSessionMark, sessionMarkFromSeed } from './session-mark';
 import { presentConductorEntry } from './conductor-content';
@@ -42,8 +43,13 @@ function trimHistory(s: State): void {
 
 /** Every public operation is bound to the caller's account before reaching storage. */
 export async function conductorRoute(request: Request, env: Env): Promise<Response> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
     const auth = await authenticate(request, env);
-    if (!auth || auth.type === 'share') return json({ error: 'Sign in to use Conductor.' }, 401);
+    if (!auth || auth.type === 'share') {
+        if (await isBanned(request, env)) return bannedJsonResponse();
+        return json({ error: 'Sign in to use Conductor.' }, 401);
+    }
     const device = auth.type === 'device' ? auth.device_id : '';
     const group = auth.type === 'mobile' ? auth.group_id : (await env.DB.prepare('SELECT group_id FROM devices WHERE id = ?').bind(device).first<{ group_id: string }>())?.group_id;
     if (!group) return json({ error: 'Pair a desktop first.' }, 403);

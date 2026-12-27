@@ -21,6 +21,7 @@ import { renderMcpToolsHtml, MCP_TOOLS_PATH } from './mcp/docs';
 import { featureUnavailable, getAppConfig, getRuntimeConfig, type Capabilities } from './config';
 import { handleUnsubscribe, handleUnsubscribePage, sendReleaseEmails, type ReleaseMailer } from './release-emails';
 import { clearStaffSession, createStaffSession, requireStaffSession, staffLoginPage } from './auth/staff';
+import { listAuthGuards, unbanSubject } from './auth/guard';
 import { createStripeCheckout } from './handlers/payments/stripe';
 import { handleStripeWebhook } from './handlers/payments/stripe-webhook';
 import { createPayPalSubscription } from './handlers/payments/paypal';
@@ -111,7 +112,10 @@ router.get('/dashboard', async (request, env) => {
         headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-cache, must-revalidate',
-            'ETag': await getBuildVersion()
+            'ETag': await getBuildVersion(),
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer',
         }
     });
 });
@@ -421,7 +425,7 @@ router.delete('/api/projects', async (request, env) => {
     } catch {
         return router.errorResponse('Invalid JSON', 'INVALID_JSON', 400);
     }
-    if (!body.cwd) {
+    if (!body.cwd || typeof body.cwd !== 'string') {
         return router.errorResponse('Missing cwd', 'MISSING_CWD', 400);
     }
 
@@ -454,8 +458,11 @@ router.post('/api/spawn', async (request, env) => {
         return router.errorResponse('Invalid JSON', 'INVALID_JSON', 400);
     }
 
-    if (!body.cwd) {
-        return router.errorResponse('Missing cwd', 'MISSING_CWD', 400);
+    if (!body.cwd || typeof body.cwd !== 'string' || !body.cwd.startsWith('/') || body.cwd.includes('\0')) {
+        return router.errorResponse('cwd must be an absolute path', 'INVALID_CWD', 400);
+    }
+    if (body.platform !== undefined && (typeof body.platform !== 'string' || !['claude', 'codex', 'opencode', 'grok', 'antigravity'].includes(body.platform))) {
+        return router.errorResponse('Invalid platform', 'INVALID_PLATFORM', 400);
     }
 
     // Find any active session for this group to relay through
@@ -682,7 +689,7 @@ router.post('/api/sessions/:id/viewer-active', async (request, env, params) => {
 
 function getClientId(request: Request): string | null {
     const cookie = request.headers.get('Cookie') || '';
-    const match = cookie.match(/crabigator_client=([a-zA-Z0-9-]+)/);
+    const match = cookie.match(/(?:^|; )crabigator_client=([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:$|;)/i);
     return match ? match[1] : null;
 }
 
@@ -785,7 +792,8 @@ router.post('/api/settings', async (request, env) => {
     if (isNew) {
         // Set cookie for new clients (1 year expiry)
         const expires = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toUTCString();
-        headers['Set-Cookie'] = `crabigator_client=${clientId}; Path=/; Expires=${expires}; SameSite=Lax`;
+        const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+        headers['Set-Cookie'] = `crabigator_client=${clientId}; Path=/; Expires=${expires}; HttpOnly; SameSite=Lax${secure}`;
     }
 
     return new Response(JSON.stringify({ ok: true }), { headers });
@@ -879,8 +887,24 @@ router.post('/api/subscription/portal', withFeature('billing', async (request, e
         return authResult.error;
     }
     const { group_id } = authResult.auth;
-    const body = await request.json() as { return_url?: string };
-    const returnUrl = body.return_url || `${getRuntimeConfig(request, env).origin}/dashboard`;
+    let body: { return_url?: string } = {};
+    try {
+        body = await request.json() as { return_url?: string };
+    } catch {
+        // Default return URL
+    }
+    const origin = getRuntimeConfig(request, env).origin;
+    let returnUrl = `${origin}/dashboard`;
+    if (typeof body.return_url === 'string') {
+        try {
+            const parsed = new URL(body.return_url);
+            if (parsed.origin === origin) {
+                returnUrl = parsed.href;
+            }
+        } catch {
+            // Fall back to default dashboard URL
+        }
+    }
     return getSubscriptionPortal(env, group_id, returnUrl);
 }));
 
@@ -941,6 +965,23 @@ router.get('/api/staff/session-analytics', withStaffSession(handleStaffSessionAn
 router.get('/api/staff/mcp-logs', withStaffSession(async (request, env) => {
     const limit = Number(new URL(request.url).searchParams.get('limit') || 100);
     return jsonResponse({ calls: await listMcpLogs(env, limit, { includeSse: true }) });
+}));
+router.get('/api/staff/security/bans', withStaffSession(async (_request, env) => {
+    return jsonResponse(await listAuthGuards(env));
+}));
+router.post('/api/staff/security/unban', withStaffSession(async (request, env) => {
+    let body: { subject?: unknown };
+    try {
+        body = await request.json();
+    } catch {
+        return router.errorResponse('Invalid JSON', 'INVALID_JSON', 400);
+    }
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+    if (!subject || subject.length > 200) {
+        return router.errorResponse('Missing subject', 'MISSING_SUBJECT', 400);
+    }
+    const removed = await unbanSubject(env, subject);
+    return jsonResponse({ ok: true, removed, subject });
 }));
 router.post('/api/staff/sync-usage', withStaffSession(handleStaffSyncUsage));
 

@@ -391,7 +391,13 @@ export const toolDefs: ToolDef[] = [
         },
         handler: async (args, auth, env) => {
             const cwd = requireString(args, 'cwd');
+            if (!cwd.startsWith('/') || cwd.includes('\0')) {
+                throw new McpToolError('cwd must be an absolute path', 'INVALID_ARGS');
+            }
             const platform = typeof args.platform === 'string' ? args.platform : undefined;
+            if (platform !== undefined && !['claude', 'codex', 'opencode', 'grok', 'antigravity'].includes(platform)) {
+                throw new McpToolError('Invalid platform', 'INVALID_ARGS');
+            }
             const sessions = await listGroupSessions(env, auth.group_id);
             const fallbackUrl = `crabigator://spawn?cwd=${encodeURIComponent(cwd)}${platform ? `&platform=${encodeURIComponent(platform)}` : ''}`;
             if (!sessions.length) {

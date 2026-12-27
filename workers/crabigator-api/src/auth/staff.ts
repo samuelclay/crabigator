@@ -1,4 +1,10 @@
 import type { Env } from '../types/env';
+import {
+    bannedJsonResponse,
+    recordDistinctKeyFailure,
+    recordKeyGuessFailure,
+    requireNotBanned,
+} from './guard';
 
 const COOKIE_NAME = 'crabigator_staff';
 const SESSION_SECONDS = 12 * 60 * 60;
@@ -47,12 +53,21 @@ function loginHtml(): string {
 
 export function staffLoginPage(): Response {
     return new Response(loginHtml(), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        },
     });
 }
 
 export async function createStaffSession(request: Request, env: Env): Promise<Response> {
     if (!env.STAFF_ACCESS_KEY) return new Response('Not found', { status: 404 });
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
     if (request.headers.get('Origin') !== new URL(request.url).origin) {
         return new Response('Forbidden', { status: 403 });
     }
@@ -64,6 +79,8 @@ export async function createStaffSession(request: Request, env: Env): Promise<Re
         return new Response(JSON.stringify({ error: 'Invalid JSON' }), { status: 400 });
     }
     if (!await accessKeyMatches(accessKey, env.STAFF_ACCESS_KEY)) {
+        const result = await recordKeyGuessFailure(request, env, 'staff_login');
+        if (result.banned) return bannedJsonResponse();
         return new Response(JSON.stringify({ error: 'Invalid access key' }), {
             status: 401,
             headers: { 'Content-Type': 'application/json' },
@@ -100,11 +117,15 @@ export async function clearStaffSession(request: Request, env: Env): Promise<Res
 
 export async function requireStaffSession(request: Request, env: Env): Promise<Response | null> {
     if (!env.STAFF_ACCESS_KEY) return new Response('Not found', { status: 404 });
+    const banned = await requireNotBanned(request, env);
+    if (banned) return banned;
     const token = readCookie(request);
     if (!token) return new Response('Unauthorized', { status: 401 });
     const fingerprint = await env.TOKENS.get(`staff-session:${await digest(token)}`);
     const expectedFingerprint = await digest(env.STAFF_ACCESS_KEY);
     if (!fingerprint || !await accessKeyMatches(fingerprint, expectedFingerprint)) {
+        const result = await recordDistinctKeyFailure(request, env, 'staff_session', token);
+        if (result.banned) return bannedJsonResponse();
         return new Response('Unauthorized', { status: 401 });
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {

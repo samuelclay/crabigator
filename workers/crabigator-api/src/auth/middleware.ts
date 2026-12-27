@@ -1,6 +1,7 @@
 import type { Env } from '../types/env';
 import type { AuthContext, DeviceAuth, MobileAuth, ShareAuth } from '../types/api';
 import { sha256, hmacVerify } from './tokens';
+import { bannedJsonResponse, isBanned, recordDistinctKeyFailure, requireNotBanned } from './guard';
 
 const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000; // 5 minutes
 const MOBILE_TOKEN_TTL = 60 * 60 * 24 * 365; // 1 year
@@ -77,6 +78,10 @@ export async function verifyDeviceSignature(
         return null;
     }
 
+    if (await isBanned(request, env)) {
+        return null;
+    }
+
     // Check timestamp is recent
     const ts = parseInt(timestamp, 10);
     const now = Date.now();
@@ -90,6 +95,7 @@ export async function verifyDeviceSignature(
     ).bind(deviceId).first<{ id: string; secret_hash: string }>();
 
     if (!device) {
+        await recordDistinctKeyFailure(request, env, 'device_sig', `${deviceId}:${signature}`);
         return null;
     }
 
@@ -99,6 +105,7 @@ export async function verifyDeviceSignature(
     const isValid = await hmacVerify(device.secret_hash, message, signature);
 
     if (!isValid) {
+        await recordDistinctKeyFailure(request, env, 'device_sig', `${deviceId}:${signature}`);
         return null;
     }
 
@@ -123,11 +130,16 @@ export async function verifyMobileToken(
         return null;
     }
 
+    if (await isBanned(request, env)) {
+        return null;
+    }
+
     const tokenHash = await sha256(token);
 
     const data = await env.TOKENS.get(`mobile:${tokenHash}`, 'json') as ViewerTokenData | null;
 
     if (!data) {
+        await recordDistinctKeyFailure(request, env, 'bearer_token', token);
         return null;
     }
 
@@ -215,8 +227,11 @@ export async function requireAuth(
     request: Request,
     env: Env
 ): Promise<{ auth: AuthContext } | { error: Response }> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return { error: banned };
     const auth = await authenticate(request, env);
     if (!auth) {
+        if (await isBanned(request, env)) return { error: bannedJsonResponse() };
         return { error: jsonError('Unauthorized', 'UNAUTHORIZED', 401) };
     }
     return { auth };
@@ -226,8 +241,11 @@ export async function requireDeviceAuth(
     request: Request,
     env: Env
 ): Promise<{ auth: DeviceAuth } | { error: Response }> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return { error: banned };
     const auth = await verifyDeviceSignature(request, env);
     if (!auth) {
+        if (await isBanned(request, env)) return { error: bannedJsonResponse() };
         return { error: jsonError('Device authentication required', 'DEVICE_AUTH_REQUIRED', 401) };
     }
     return { auth };
@@ -237,8 +255,11 @@ export async function requireMobileAuth(
     request: Request,
     env: Env
 ): Promise<{ auth: MobileAuth & { group_id: string } } | { error: Response }> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return { error: banned };
     const auth = await verifyMobileToken(request, env);
     if (!auth) {
+        if (await isBanned(request, env)) return { error: bannedJsonResponse() };
         return { error: jsonError('Mobile authentication required', 'MOBILE_AUTH_REQUIRED', 401) };
     }
     if (!auth.group_id) {
@@ -266,6 +287,9 @@ export async function requireSessionAccess(
     env: Env,
     sessionId: string
 ): Promise<{ auth: MobileAuth & { group_id: string } } | { error: Response }> {
+    const banned = await requireNotBanned(request, env);
+    if (banned) return { error: banned };
+
     const session = await env.DB.prepare(`
         SELECT devices.group_id as group_id
         FROM sessions
@@ -295,6 +319,7 @@ export async function requireSessionAccess(
 
     const device = await verifyDeviceSignature(request, env);
     if (!device) {
+        if (await isBanned(request, env)) return { error: bannedJsonResponse() };
         return { error: jsonError('Unauthorized', 'UNAUTHORIZED', 401) };
     }
     const caller = await env.DB.prepare(
