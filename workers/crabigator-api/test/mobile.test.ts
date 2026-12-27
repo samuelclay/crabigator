@@ -4,7 +4,7 @@ import { notifyMobileCompletion, notifyMobilePrompt } from '../src/mobile-push';
 import { sha256 } from '../src/auth/tokens';
 import { completionPreference, mobileSnapshot, registerPush, spawnOnSessionDesktop, notificationHistory } from '../src/handlers/mobile';
 import type { Env } from '../src/types/env';
-import type { CloudToDesktopMessage } from '../src/types/session';
+import type { CloudToDesktopMessage, FlowEvent } from '../src/types/session';
 import { ensureAccountSchema } from './schema';
 import migration from '../migrations/0022_mobile_push.sql?raw';
 import questionSoundMigration from '../migrations/0031_question_sound.sql?raw';
@@ -228,6 +228,61 @@ it.each(['antigravity', 'codex'])('waits for a real %s permission prompt before 
             } finally { notify.mockRestore(); }
         });
     } finally { desktop.close(); }
+});
+
+it.each(['antigravity', 'codex'])('animates Flow for an inferred %s permission until a real prompt arrives', async platform => {
+    const id = 'running-flow-' + platform;
+    const stub = testEnv.SESSION.get(testEnv.SESSION.idFromName(id));
+    const connect = async (path: string) => (await stub.fetch('https://internal/' + path,
+        { headers: { Upgrade: 'websocket' } })).webSocket!;
+    const desktop = await connect('connect?sessionId=' + id + '&platform=' + platform);
+    desktop.accept();
+    const read = async (path: string) => (await stub.fetch('https://internal/' + path)).json<{ state: string; flow: FlowEvent }>();
+    const paused: FlowEvent = { type: 'flow', scene: 'synth', seed: 7, hue: 18, level: 2, waiting: true, night: false, tint: 'normal', boost: 0 };
+    const running = { ...paused, waiting: false, level: 3 };
+    const viewer = await connect('events');
+    const flows: FlowEvent[] = [];
+    const watch = (socket: WebSocket) => {
+        socket.addEventListener('message', e => {
+            const event = JSON.parse(String(e.data));
+            if (event.type === 'flow') flows.push(event);
+        });
+        socket.accept();
+    };
+    watch(viewer);
+    let late: WebSocket | undefined;
+    try {
+        desktop.send(JSON.stringify({ type: 'state', state: 'permission' }));
+        desktop.send(JSON.stringify(paused));
+        await expect.poll(() => flows.at(-1)).toEqual(running);
+        // A connected viewer may still have the old, paused scene after deployment.
+        flows.length = 0;
+        await evictDurableObject(stub);
+        for (const path of ['state', 'snapshot', 'shared-view']) {
+            expect(await read(path)).toMatchObject({ state: 'thinking', flow: running });
+        }
+        await expect.poll(() => flows.at(-1)).toEqual(running);
+        flows.length = 0;
+        late = await connect('events');
+        watch(late);
+        await expect.poll(() => flows.at(-1)).toEqual(running);
+        late.close();
+
+        // The desktop sends no new dials when a structured prompt arrives or clears.
+        desktop.send(JSON.stringify({ type: 'prompt', prompt: { prompt_type: 'permission', tool_name: 'run_command', options: [] } }));
+        await expect.poll(() => flows.at(-1)).toEqual(paused);
+        expect(await read('snapshot')).toMatchObject({ state: 'permission', flow: paused });
+        desktop.send(JSON.stringify({ type: 'prompt', prompt: null }));
+        await expect.poll(() => flows.at(-1)).toEqual(running);
+
+        // A real question still waits. State can arrive after the dials.
+        desktop.send(JSON.stringify({ type: 'state', state: 'question' }));
+        await expect.poll(() => flows.at(-1)).toEqual(paused);
+        desktop.send(JSON.stringify({ type: 'state', state: 'permission' }));
+        await expect.poll(() => flows.at(-1)).toEqual(running);
+        desktop.send(JSON.stringify({ ...paused, scene: null, level: 0, waiting: false }));
+        await expect.poll(() => flows.at(-1)?.scene).toBeNull();
+    } finally { late?.close(); viewer.close(); desktop.close(); }
 });
 
 it('remembers completion settings per phone and session and attributes a turn across questions and sleep', async () => {

@@ -414,6 +414,10 @@ export class SessionDO implements DurableObject {
 
             // Restore desktop WebSocket reference after hibernation wake-up
             this.desktopWs = this.liveDesktopSocket();
+            // Existing viewers can survive a Worker upgrade without another
+            // desktop Flow event. Resume any scene paused by a false permission.
+            const resumed = this.resumedFlow();
+            if (resumed) this.broadcast(resumed);
             this.disconnectedAt = await state.storage.get<number>('disconnectedAt') ?? null;
         });
     }
@@ -1067,6 +1071,7 @@ export class SessionDO implements DurableObject {
         const previousAttention = event.type === 'state' || event.type === 'prompt'
             ? JSON.stringify([this.persistentState.state, this.persistentState.currentPrompt])
             : null;
+        const wasInferredPermission = previousAttention !== null && this.isInferredPermission();
         let persistentChanged = false;
         let suppressBroadcast = false;
         let attentionTurnChanged = false;
@@ -1432,6 +1437,11 @@ export class SessionDO implements DurableObject {
 
         const attentionChanged = previousAttention !== null && previousAttention !== JSON.stringify([this.persistentState.state, this.persistentState.currentPrompt]);
         if (attentionChanged) {
+            // A prompt can arrive or clear without a new Flow event.
+            const flow = this.persistentState.lastFlow;
+            if (flow?.waiting && wasInferredPermission !== this.isInferredPermission()) {
+                postBroadcastEvents.push(this.resumedFlow() ?? flow);
+            }
             this.persistentState.promptRevision = (this.persistentState.promptRevision || 0) + 1;
             persistentChanged = true;
         }
@@ -1489,6 +1499,7 @@ export class SessionDO implements DurableObject {
         }
         if (!suppressBroadcast) {
             if (event.type === 'state') event = { ...event, state: this.visibleState() };
+            if (event.type === 'flow') event = this.resumedFlow() ?? event;
             this.broadcast(event.type === 'stats' ? this.withQuestionTime(event) : event);
         }
         if (newQuestion) {
@@ -1664,9 +1675,8 @@ export class SessionDO implements DurableObject {
             this.sendViewerEvent(viewer, stats);
         }
 
-        if (this.persistentState.lastFlow) {
-            this.sendViewerEvent(viewer, this.persistentState.lastFlow);
-        }
+        const flow = this.visibleFlow();
+        if (flow) this.sendViewerEvent(viewer, flow);
 
         // Never replay a consumed prompt while the desktop is still repainting.
         if (this.persistentState.currentPrompt && this.hasPendingAttention()) {
@@ -1755,15 +1765,30 @@ export class SessionDO implements DurableObject {
         }
     }
 
-    private visibleState(): SessionState {
+    private isInferredPermission(): boolean {
         // Older desktops infer a permission from the cancel shortcut in a
         // running Antigravity footer or quoted Codex output. Both assistants
         // send a structured prompt for real confirmations, sometimes just
         // after the state event.
         const platform = this.sessionInfo?.platform;
-        if ((platform === 'antigravity' || platform === 'codex')
-            && this.persistentState.state === 'permission' && !this.persistentState.currentPrompt) return 'thinking';
-        return this.persistentState.state;
+        return (platform === 'antigravity' || platform === 'codex')
+            && this.persistentState.state === 'permission' && !this.persistentState.currentPrompt;
+    }
+
+    private visibleState(): SessionState {
+        return this.isInferredPermission() ? 'thinking' : this.persistentState.state;
+    }
+
+    private visibleFlow(): FlowEvent | null {
+        return this.resumedFlow() ?? this.persistentState.lastFlow ?? null;
+    }
+
+    private resumedFlow(): FlowEvent | null {
+        const flow = this.persistentState.lastFlow;
+        if (!flow?.scene || !flow.waiting || !this.isInferredPermission()) return null;
+        // A permission freezes motion and caps the level at 2. Restore the
+        // desktop's default working floor, keeping the original for a real prompt.
+        return { ...flow, waiting: false, level: Math.max(3, flow.level) };
     }
 
     private hasPendingAttention(): boolean {
@@ -2398,7 +2423,7 @@ export class SessionDO implements DurableObject {
             title, titles,
             title_timestamps: this.titleTimestampsFor(titles),
             topline_history: saved.lastToplineHistory || [],
-            state: saved.state,
+            state: this.visibleState(),
             connected: this.liveDesktopSocket() !== null,
             screen: cached('lastScreen'), git: cached('lastGit'), changes: cached('lastChanges'),
             stats: stats && { prompts: stats.prompts, tools: stats.tools, model: stats.model,
@@ -2409,7 +2434,7 @@ export class SessionDO implements DurableObject {
                 context_used: stats.context_used, context_limit: stats.context_limit },
             history,
             recap: saved.lastRecap?.latest, recaps: saved.lastRecapHistory,
-            prs: saved.lastPrs, commits: saved.lastCommitHistory, flow: saved.lastFlow,
+            prs: saved.lastPrs, commits: saved.lastCommitHistory, flow: this.visibleFlow(),
             threads: saved.lastSlackThreads,
         }, {
             headers: {
@@ -2459,7 +2484,7 @@ export class SessionDO implements DurableObject {
                 git: this.ephemeralState.lastGit,
                 changes: this.ephemeralState.lastChanges,
                 stats: this.latestStats(),
-                flow: this.persistentState.lastFlow ?? null,
+                flow: this.visibleFlow(),
                 screen: this.ephemeralState.lastScreen,
                 scrollback: this.ephemeralState.scrollbackContent,
                 scrollback_lines: this.ephemeralState.lastScrollbackLine,
@@ -2493,7 +2518,7 @@ export class SessionDO implements DurableObject {
                 attention_prompt_count: this.persistentState.attentionPromptCount ?? null,
                 desktop_connected: this.liveDesktopSocket() !== null,
                 disconnected_at: this.disconnectedAt,
-                flow: this.persistentState.lastFlow ?? null,
+                flow: this.visibleFlow(),
                 viewer_websockets: this.state.getWebSockets('viewer').length,
                 has_active_viewers: this.hasActiveViewers(),
             }),
