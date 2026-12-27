@@ -162,7 +162,7 @@ export const toplineJs = `
         function toplineIsDone(session) {
             if (!session.active) return false;
             const st = prbSessionState(session);
-            if (st === 'question' || st === 'permission' || st === 'thinking') return false;
+            if (st === 'question' || st === 'permission' || isWorkingState(st)) return false;
             return !!(session.topline && session.topline.done);
         }
 
@@ -170,7 +170,7 @@ export const toplineJs = `
             if (!session.active) return false;
             const st = prbSessionState(session);
             if (st === 'question' || st === 'permission') return true;
-            if (st === 'thinking') return false;
+            if (isWorkingState(st)) return false;
             if (session.topline && session.topline.done) return false;
             return !!(session.topline && session.topline.needs_you);
         }
@@ -180,14 +180,14 @@ export const toplineJs = `
             const st = prbSessionState(session);
             if (st === 'permission') return 0;
             if (st === 'question') return 1;
-            if (st === 'thinking') return 3;
+            if (isWorkingState(st)) return 3;
             if (session.topline && session.topline.done) return 5;
             if (session.topline && session.topline.needs_you) return 2;
             return 4;
         }
 
         function toplineActivity(session, now) {
-            if (session.active && prbSessionState(session) === 'thinking') return now;
+            if (session.active && isWorkingState(prbSessionState(session))) return now;
             return Math.max(
                 session.prompts_changed_at || 0,
                 session.completions_changed_at || 0,
@@ -376,7 +376,7 @@ export const toplineJs = `
                 const st = prbSessionState(session);
                 const liveAttention = Boolean(session.active && (st === 'question' || st === 'permission'));
                 const isDone = toplineIsDone(session);
-                const canMarkDone = Boolean(!needs && !isDone && session.active && !liveAttention && st !== 'thinking');
+                const canMarkDone = Boolean(!needs && !isDone && session.active && !liveAttention && !isWorkingState(st));
                 const recapNeedsYou = Boolean(needs && !liveAttention && session.topline && session.topline.needs_you);
                 const handledRecap = Boolean(!needs && !isDone && session.active && !liveAttention && session.topline && session.topline.handled);
                 const text = toplineTextFor(session);

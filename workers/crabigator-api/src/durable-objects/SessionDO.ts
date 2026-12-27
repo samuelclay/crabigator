@@ -4,6 +4,7 @@ import { cleanSessionTitle, cleanTitleHistory } from '../title';
 import { SESSION_DISCONNECT_GRACE_MS } from '../session-presence';
 import { notifyMobileCompletion, notifyMobilePrompt } from '../mobile-push';
 import { loadToplineHistory } from '../topline';
+import { isWorkingState } from '../types/session';
 import type {
     SessionEvent,
     SessionState,
@@ -384,7 +385,8 @@ export class SessionDO implements DurableObject {
             if (!this.persistentState.flowRestStored) {
                 this.persistentState.flowRestStored = true;
                 const flow = this.persistentState.lastFlow;
-                if (flow && flow.level > 1 && !['thinking', 'permission', 'question'].includes(this.persistentState.state)) {
+                if (flow && flow.level > 1 && !isWorkingState(this.persistentState.state)
+                    && !['permission', 'question'].includes(this.persistentState.state)) {
                     this.persistentState.lastFlow = { ...flow, level: 1 };
                     await state.storage.put('persistentState', this.persistentState);
                 }
@@ -1085,7 +1087,7 @@ export class SessionDO implements DurableObject {
                     }
                     // Questions and permission dialogs suspend the same turn. Replaying
                     // a completed session on connect must never create a new alert.
-                    if (event.state === 'thinking' && !this.persistentState.completionTurn) {
+                    if (isWorkingState(event.state) && !this.persistentState.completionTurn) {
                         this.startCompletionTurn();
                     } else if (event.state === 'complete') {
                         if (this.sessionInfo?.platform === 'antigravity' && this.completionRecipients().length) {
@@ -1107,7 +1109,7 @@ export class SessionDO implements DurableObject {
                     if (this.sessionInfo) {
                         this.notifySessionStateUpdate(this.sessionInfo.id, this.visibleState());
                     }
-                    if ((event.state === 'thinking' || event.state === 'question' || event.state === 'permission')
+                    if ((isWorkingState(event.state) || event.state === 'question' || event.state === 'permission')
                         && this.persistentState.sessionId) {
                         this.env.DB.prepare(
                             'UPDATE sessions SET done_prompt_at = NULL WHERE id = ? AND done_prompt_at IS NOT NULL'
@@ -1933,7 +1935,7 @@ export class SessionDO implements DurableObject {
             if (mode === 'phone') delete state.completionModes?.[mobileId];
             else state.completionModes = { ...state.completionModes, [mobileId]: mode };
             // Allow watching a turn already in progress during an app upgrade.
-            if (mode === 'all' && this.visibleState() === 'thinking' && !state.completionTurn) {
+            if (mode === 'all' && isWorkingState(this.visibleState()) && !state.completionTurn) {
                 this.startCompletionTurn();
             }
             await this.state.storage.put('persistentState', state);

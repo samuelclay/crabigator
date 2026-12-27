@@ -124,6 +124,7 @@ function listFilter(prefs, rows, open = []) {
             'projectKeyMatches', 'projectMatches',
             'listSessionProjectKey', 'listSessionFreshness', 'sessionInFilter',
         ])
+        + functions(embedded('format'), ['isWorkingState'])
         + functions(embedded('pr-board'), ['prbDeviceLabel'])
         + '\nconst VIEW_BANDS = [1, 3, 6, 9, 12, 24, null].map(hours => ({ hours }));\nsessionInFilter', context);
     return rows.filter(row => inFilter(row.id, now)).map(row => row.id);
@@ -137,9 +138,10 @@ test('the List keeps a session that waits on you, or whose terminal is open, how
         { id: 'old-question', state: 'question', prompted: 72 },
         { id: 'old-permission', state: 'permission', prompted: 72 },
         { id: 'old-thinking', state: 'thinking', prompted: 72 },
+        { id: 'old-task', state: 'waiting_on_tasks', prompted: 72 },
         { id: 'old-open', state: 'complete', prompted: 72 },
     ];
-    const waiting = ['old-question', 'old-permission', 'old-thinking', 'old-open'];
+    const waiting = ['old-question', 'old-permission', 'old-thinking', 'old-task', 'old-open'];
     assert.deepEqual(listFilter({ maxAgeHours: 1 }, rows, ['old-open']), ['fresh', ...waiting]);
     assert.deepEqual(listFilter({ maxAgeHours: 3 }, rows, ['old-open']), ['fresh', 'never-prompted', ...waiting],
         'A session with no prompt yet counts from its start');

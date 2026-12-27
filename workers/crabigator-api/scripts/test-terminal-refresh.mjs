@@ -80,7 +80,12 @@ test('ended sessions never show a working spinner or demand an answer', () => {
     const { state, aggregate, icon } = runInNewContext(functions(embedded('pr-board'),
         ['prbSessionState', 'prbAggregateState', 'prbStateIcon']) + '\n({state:prbSessionState, aggregate:prbAggregateState, icon:prbStateIcon})',
         { PRB_C: { gray: '#888' } });
-    for (const oldState of ['thinking', 'question', 'permission']) {
+    const tasks = { active: true, state: 'waiting_on_tasks' };
+    assert.equal(aggregate([tasks, { active: true, state: 'complete' }]), tasks.state);
+    assert.equal(aggregate([tasks, { active: true, state: 'thinking' }]), 'thinking');
+    assert.equal(aggregate([tasks, { active: true, state: 'permission' }]), 'permission');
+    assert.match(icon(state(tasks)), /Waiting on tasks/);
+    for (const oldState of ['thinking', 'waiting_on_tasks', 'question', 'permission']) {
         const ended = { active: false, state: oldState };
         assert.equal(state(ended), 'ended');
         assert.match(icon(state(ended)), /Session disconnected or ended/);
@@ -114,7 +119,7 @@ test('fullscreen preserves the reading position relative to the terminal viewpor
 test('new board sessions remain visible and selectable before their first prompt', () => {
     const source = embedded('pr-board');
     const buckets = source.slice(source.indexOf('const PRB_BUCKETS ='), source.indexOf('const PRB_THROBBER ='));
-    const api = runInNewContext(buckets + functions(source,
+    const api = runInNewContext(buckets + functions(embedded('format'), ['isWorkingState']) + functions(source,
         ['prbSessionState', 'prbSessionIsWorking', 'prbSessionFreshness', 'prbBucketIndex', 'prbRowSessions', 'prbPeekSessions'])
         + '\n({freshness:prbSessionFreshness, bucket:prbBucketIndex, peek:prbPeekSessions})');
     const now = 1_000_000;
@@ -127,6 +132,8 @@ test('new board sessions remain visible and selectable before their first prompt
     session.prompts_changed_at = now - 5;
     assert.equal(api.freshness(session, now), now - 5);
     session.state = 'thinking';
+    assert.equal(api.freshness(session, now), now);
+    session.state = 'waiting_on_tasks';
     assert.equal(api.freshness(session, now), now);
     session.active = false;
     assert.equal(api.freshness(session, now), now - 5, 'Ended sessions do not stay fresh');

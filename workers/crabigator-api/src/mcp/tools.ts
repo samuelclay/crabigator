@@ -57,7 +57,7 @@ export const toolDefs: ToolDef[] = [
                 },
                 state: {
                     type: 'string',
-                    description: 'ready, thinking, permission, question, or complete',
+                    description: 'ready, thinking, waiting_on_tasks, permission, question, or complete',
                 },
                 cwd: { type: 'string', description: 'Exact working directory' },
                 platform: { type: 'string', description: 'claude, codex, grok, opencode, or antigravity' },

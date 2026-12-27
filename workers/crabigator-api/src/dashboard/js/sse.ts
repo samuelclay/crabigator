@@ -145,7 +145,7 @@ export const sseJs = `
                             || event.session.is_active === false || event.session.ended_at != null) {
                             if (typeof dismissQuestionNotification === 'function') dismissQuestionNotification(event.session.id);
                         }
-                        if (['thinking', 'question', 'permission'].includes(event.session.state)) {
+                        if (['thinking', 'waiting_on_tasks', 'question', 'permission'].includes(event.session.state)) {
                             const clearDoneLocal = list => {
                                 let cleared = false;
                                 for (const s of list || []) {

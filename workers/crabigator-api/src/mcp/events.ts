@@ -124,12 +124,12 @@ function payload(extra: Record<string, JsonSchema>, required: string[]): JsonSch
     };
 }
 
-const STATES = ['ready', 'thinking', 'permission', 'question', 'complete'];
+const STATES = ['ready', 'thinking', 'waiting_on_tasks', 'permission', 'question', 'complete'];
 
 export const eventDefinitions: McpEventDefinition[] = [
     {
         name: McpEventName.stateChanged,
-        description: 'A session moved to a new state: ready, thinking, permission, question, or complete.',
+        description: 'A session moved to a new state: ready, thinking, waiting_on_tasks, permission, question, or complete.',
         delivery: ['webhook'],
         inputSchema: filters({
             state: {

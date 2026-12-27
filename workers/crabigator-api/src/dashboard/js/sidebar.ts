@@ -422,7 +422,7 @@ export const sidebarJs = `
                 <div class="\${classes.join(' ')}" data-session-id="\${session.id}">
                     <div class="session-item-row">
                         \${titleHtml}
-                        <span class="session-item-state \${session.state}">\${session.state}</span>
+                        <span class="session-item-state \${session.state}">\${escapeHtml(sessionStateLabel(session.state))}</span>
                     </div>
                     \${linesHtml ? '<div class="session-item-lines">' + linesHtml + '</div>' : ''}
                 </div>

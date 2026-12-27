@@ -199,7 +199,7 @@ async function refresh() {
         el('banner').hidden = !d.ended;
         if (d.ended) el('banner').textContent = 'Session ended' + (d.ended_at ? ' · ' + new Date(d.ended_at * 1000).toLocaleString() : '');
         el('status').className = 'state ' + (d.ended ? 'complete' : d.state);
-        el('status').textContent = d.ended ? 'Ended' : d.connected ? d.state : 'Reconnecting…';
+        el('status').textContent = d.ended ? 'Ended' : d.connected ? sessionStateLabel(d.state) : 'Reconnecting…';
         const h = d.history;
         updateHistory(h);
         const empty = cursor === 0 && d.ended;

@@ -253,6 +253,8 @@ it('builds deterministic fallbacks for live asks, failing CI, and working sessio
     const working = fallbackTopline(makeInput({ state: 'thinking', title: 'Rethink Conductor as Topline' }), now);
     expect(working.needs_you).toBe(false);
     expect(working.kind).toBe('working');
+    expect(fallbackTopline(makeInput({ state: 'waiting_on_tasks' }), now))
+        .toMatchObject({ kind: 'working', needs_you: false });
     expect(sanitizeToplineText('  - "One two three four five six seven eight nine ten eleven twelve." ', 'fallback'))
         .toBe('One two three four five six seven eight nine ten');
 });
@@ -590,6 +592,13 @@ it('POST /api/sessions/:id/topline/done moves completed sessions to Done until t
         testEnv,
         { id: 'd-question' },
     )).status).toBe(409);
+    expect((await setSessionToplineDone(
+        await signReq('POST', '/api/sessions/d-thinking/topline/done', { done: true }),
+        testEnv,
+        { id: 'd-thinking' },
+    )).status).toBe(409);
+
+    await testEnv.DB.prepare("UPDATE sessions SET state = 'waiting_on_tasks' WHERE id = 'd-thinking'").run();
     expect((await setSessionToplineDone(
         await signReq('POST', '/api/sessions/d-thinking/topline/done', { done: true }),
         testEnv,

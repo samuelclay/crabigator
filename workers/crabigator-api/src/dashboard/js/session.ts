@@ -397,7 +397,7 @@ export const sessionJs = `
                         \${expanded ? \`<button type="button" class="view-btn session-view-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-panel" onclick="toggleViewPanel('session', this)" title="How an open session looks">${iconSliders}<span>View</span></button>
                         <button class="info-btn" id="info-btn-\${session.id}" onclick="toggleInfoPopover('\${session.id}')" title="Session info">ⓘ</button>
                         <span class="pin-indicator pinned" id="pin-\${session.id}" title="Auto-scroll enabled">⇣</span>\` : ''}
-                        <span class="state \${session.state}" id="state-\${session.id}">\${session.state}</span>
+                        <span class="state \${session.state}" id="state-\${session.id}">\${escapeHtml(sessionStateLabel(session.state))}</span>
                         <button class="collapse-btn" id="collapse-btn-\${session.id}" onclick="toggleCollapse('\${session.id}')" title="\${expanded ? 'Collapse session' : 'Expand session'}" aria-expanded="\${expanded}">\${expanded ? '⌄' : '›'}</button>
                     </div>
                 </div>

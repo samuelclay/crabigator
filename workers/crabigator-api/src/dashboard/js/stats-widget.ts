@@ -48,8 +48,8 @@ export const statsWidgetJs = `
                 if (session?.element.classList.contains('has-modules')) {
                     const glyph = { ready: '○', permission: '!', question: '?', complete: '✓', interrupted: '⊘' }[state];
                     if (glyph && stateEl.firstElementChild) stateEl.firstElementChild.textContent = glyph;
-                    stateEl.setAttribute('aria-label', state);
-                    stateEl.title = state;
+                    stateEl.setAttribute('aria-label', sessionStateLabel(state));
+                    stateEl.title = sessionStateLabel(state);
                 }
             }
             if (sessionEl) sessionEl.textContent = formatDuration(stats.work_seconds || 0);

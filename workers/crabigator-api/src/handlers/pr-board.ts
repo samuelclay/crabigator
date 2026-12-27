@@ -2,6 +2,7 @@ import { projectFolder } from './project-folders';
 import { hasRecapContent } from '../recap';
 import { sessionPresence } from '../session-presence';
 import { resolveToplines, setToplineHandled, type SessionTopline, type ToplineSessionInput } from '../topline';
+import { isWorkingState } from '../types/session';
 import type { Env } from '../types/env';
 import type { FlowEvent, SessionPr } from '../types/session';
 import { jsonResponse } from '../router';
@@ -972,7 +973,7 @@ async function buildPrBoard(
             || Boolean(livePrompt?.attentionPending)
             || Boolean(livePrompt?.prompt)
         );
-        const workingNow = session.active && session.state === 'thinking';
+        const workingNow = session.active && isWorkingState(session.state);
         const userDone = session.active
             && donePromptAt !== undefined
             && !liveAttention
@@ -1128,7 +1129,7 @@ export async function setSessionToplineDone(
 
     if (done) {
         let liveAttention = row.is_active === 1 && (row.state === 'question' || row.state === 'permission');
-        let thinkingNow = row.is_active === 1 && row.state === 'thinking';
+        let workingNow = row.is_active === 1 && isWorkingState(row.state);
         try {
             const stub = env.SESSION.get(env.SESSION.idFromName(sessionId));
             const stateRes = await stub.fetch('https://internal/state');
@@ -1144,7 +1145,7 @@ export async function setSessionToplineDone(
                         || live.state === 'question'
                         || live.state === 'permission'
                     );
-                    thinkingNow = live.state === 'thinking';
+                    workingNow = isWorkingState(live.state);
                 }
             }
         } catch {
@@ -1153,8 +1154,8 @@ export async function setSessionToplineDone(
         if (liveAttention) {
             return jsonResponse({ error: 'Live questions and permissions cannot be moved to Done.' }, 409);
         }
-        if (thinkingNow) {
-            return jsonResponse({ error: 'Active thinking sessions cannot be moved to Done.' }, 409);
+        if (workingNow) {
+            return jsonResponse({ error: 'Sessions with work in progress cannot be moved to Done.' }, 409);
         }
     }
 

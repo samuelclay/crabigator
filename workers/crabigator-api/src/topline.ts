@@ -1,3 +1,4 @@
+import { isWorkingState } from './types/session';
 import type { Env } from './types/env';
 import type { CloudPromptData, SessionPr } from './types/session';
 import { antigravityStableTitle } from './title';
@@ -217,7 +218,7 @@ export function fallbackTopline(input: ToplineSessionInput, now: number): Sessio
         return { text, kind: 'ask', needs_you: true, updated_at: now };
     }
 
-    if (input.active && input.state === 'thinking') {
+    if (input.active && isWorkingState(input.state)) {
         const subject = cleanSpaces(input.title || input.recap?.headline || primaryPr?.title || input.branch || 'active task');
         const text = /^(working|running|building|fixing|updating|testing|checking|reviewing|adding|planning)/i.test(subject)
             ? clampWords(subject, 10)
@@ -391,7 +392,7 @@ const SYSTEM_PROMPT = [
     'Classification rules:',
     '- If `active` is false: summarize what the session accomplished in 3-10 words. ALWAYS set kind="done" and needs_you=false.',
     '- Else if `live_ask` is non-null: rephrase what it is asking into a sharp 3-10 word question or approval request (e.g. "Grandfather old plans or migrate users?", "Allow pushing to reader-redesign?", "Approve plan to add Topline view?"). Set kind="ask", needs_you=true.',
-    '- Else if state="thinking": 3-10 words on what it is actively building or checking right now. ALWAYS set kind="working" and needs_you=false.',
+    '- Else if state="thinking" or state="waiting_on_tasks": 3-10 words on what it is actively building or checking right now. ALWAYS set kind="working" and needs_you=false.',
     '- Else if `recap.headline`, `recap.bullets`, or `recap.next` asks the user a direct unanswered question OR waits for the user to pick between design, copy, UI, or implementation variants/options (e.g. "Pick one of 6 Needs You variants", "Choose a homepage copy variant", "Approve deploying alpha to ClayPad?"): summarize that decision in 3-10 words and set kind="ask", needs_you=true.',
     '- Else (finished/idle): 3-10 words summarizing what finished and what is ready next. Set kind="ready" if work is ready for review/merge, else kind="done". ALWAYS set needs_you=false (do NOT set needs_you=true just because a PR is open, ready for review, or has a suggestion).',
 ].join('\n');
@@ -449,7 +450,7 @@ async function callOpenAiBatch(
         if (!input) continue;
         const fallback = fallbackTopline(input, now);
         const forcedAsk = hasLiveAsk(input);
-        const workingNow = input.active && input.state === 'thinking' && !forcedAsk;
+        const workingNow = input.active && isWorkingState(input.state) && !forcedAsk;
         const rawKind = typeof raw.kind === 'string' ? raw.kind : '';
         const kind: ToplineKind = !input.active
             ? 'done'
@@ -705,7 +706,7 @@ export async function resolveToplines(
         const cached = stored.get(input.session_id);
         if (cached && cached.fingerprint === fp) {
             const forcedAsk = hasLiveAsk(input);
-            const workingNow = input.active && input.state === 'thinking' && !forcedAsk;
+            const workingNow = input.active && isWorkingState(input.state) && !forcedAsk;
             const handled = !forcedAsk && !workingNow && input.active
                 && cached.needs_you === 1 && isStoredHandled(cached, tk, fp);
             const needsYou = !input.active || workingNow
@@ -770,7 +771,7 @@ export async function resolveToplines(
                     const input = inputsById.get(id);
                     const cached = stored.get(id);
                     const forcedAsk = input ? hasLiveAsk(input) : false;
-                    const workingNow = input ? (input.active && input.state === 'thinking' && !forcedAsk) : false;
+                    const workingNow = input ? (input.active && isWorkingState(input.state) && !forcedAsk) : false;
                     const handled = Boolean(input && tk && fp && !forcedAsk && !workingNow && input.active
                         && topline.needs_you && isStoredHandled(cached, tk, fp));
                     generated.set(id, handled

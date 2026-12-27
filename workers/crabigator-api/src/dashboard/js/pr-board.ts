@@ -433,13 +433,13 @@ export const prBoardJs = `
         function prbSessionState(s) {
             if (!s.active) return 'ended';
             const st = String(s.state || '').toLowerCase();
-            return ['ready', 'thinking', 'permission', 'question', 'complete', 'interrupted'].includes(st)
+            return ['ready', 'thinking', 'waiting_on_tasks', 'permission', 'question', 'complete', 'interrupted'].includes(st)
                 ? st : (s.active ? 'ready' : 'complete');
         }
         // Pick the state that needs the user's attention when a PR represents
         // more than one session.
         function prbAggregateState(sessions) {
-            const rank = { permission: 5, question: 4, thinking: 3, interrupted: 2, ready: 1, complete: 0, ended: -1 };
+            const rank = { permission: 6, question: 5, thinking: 4, waiting_on_tasks: 3, interrupted: 2, ready: 1, complete: 0, ended: -1 };
             let best = null;
             for (const s of sessions) {
                 const st = prbSessionState(s);
@@ -455,6 +455,9 @@ export const prBoardJs = `
             if (state === 'ended') return '<span title="Session disconnected or ended" style="color:' + PRB_C.gray + '">○</span>';
             if (state === 'question') return '<span class="prb-badge prb-ask" title="Asking you a question">»?«</span>';
             if (state === 'permission') return '<span class="prb-badge prb-perm" title="Waiting for permission">»!«</span>';
+            if (state === 'waiting_on_tasks') {
+                return '<span class="task-layers" role="img" title="Waiting on tasks" aria-label="Waiting on tasks"></span>';
+            }
             if (state === 'thinking') {
                 return '<span class="prb-throb" style="color:' + PRB_C.green + '">'
                     + PRB_THROBBER[prbThrobFrame()] + '</span>';
@@ -486,7 +489,7 @@ export const prBoardJs = `
         // change registers but any active glow goes out.
         function prbObserveSession(s) {
             const state = prbSessionState(s);
-            if (state === 'thinking') prbRecordCooldown(prbSessionCoolKey(s), state, 0);
+            if (isWorkingState(state)) prbRecordCooldown(prbSessionCoolKey(s), state, 0);
             else prbObserveCooldown(prbSessionCoolKey(s), state);
         }
         // Counts glow only when they rise — comment threads getting resolved
@@ -562,7 +565,7 @@ export const prBoardJs = `
             const completed = Math.max(0, ...sessions.map(s => s.completions_changed_at || 0));
             const state = prbAggregateState(sessions);
             const icon = prbStateIcon(state);
-            const badge = state === 'question' || state === 'permission' || state === 'thinking'
+            const badge = state === 'question' || state === 'permission' || isWorkingState(state)
                 ? icon : prbCool(icon, sessions.map(prbSessionCoolKey));
             // "Last prompt" and "Last completion" each show or hide their column.
             const ages = [];
@@ -578,11 +581,11 @@ export const prBoardJs = `
             const html = sessionRowLinesHtml(boardRowFacts(s, now), show);
             return html ? '<div class="prb-lines">' + html + '</div>' : '';
         }
-        // Thinking, permission, or question — in-flight work, not a finished turn.
+        // Keep unfinished turns current, including while their tasks run.
         function prbSessionIsWorking(s) {
             if (!s || s.active === false) return false;
             const st = prbSessionState(s);
-            return st === 'thinking' || st === 'permission' || st === 'question';
+            return isWorkingState(st) || st === 'permission' || st === 'question';
         }
         // Last prompt (or session start before the first), or now while working.
         function prbSessionFreshness(s, now) {

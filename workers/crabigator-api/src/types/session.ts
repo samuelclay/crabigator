@@ -1,7 +1,11 @@
 /**
  * Session state matching crabigator's Rust SessionState enum
  */
-export type SessionState = 'ready' | 'thinking' | 'permission' | 'question' | 'complete' | 'interrupted';
+export type SessionState = 'ready' | 'thinking' | 'waiting_on_tasks' | 'permission' | 'question' | 'complete' | 'interrupted';
+
+export function isWorkingState(state: string | null | undefined): boolean {
+    return state === 'thinking' || state === 'waiting_on_tasks';
+}
 
 /**
  * Scrollback event - append-only diff of newly added lines

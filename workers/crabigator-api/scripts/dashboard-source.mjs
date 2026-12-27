@@ -4,7 +4,7 @@ import ts from 'typescript';
 
 export function embedded(name, kind = 'js') {
     return runInNewContext(readFileSync(new URL(`../src/dashboard/${kind}/${name}.ts`, import.meta.url), 'utf8')
-        .replace(/^export /m, '') + `\n${name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())}${kind === 'js' ? 'Js' : 'Css'}`);
+        .replace(/^export /gm, '') + `\n${name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())}${kind === 'js' ? 'Js' : 'Css'}`);
 }
 
 export function functions(code, names) {

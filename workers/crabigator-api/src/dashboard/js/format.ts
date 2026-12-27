@@ -58,9 +58,18 @@ export const sessionFormatJs = `
             return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
 
+        function sessionStateLabel(state) {
+            return state === 'waiting_on_tasks' ? 'Waiting on tasks' : state;
+        }
+
+        function isWorkingState(state) {
+            return state === 'thinking' || state === 'waiting_on_tasks';
+        }
+
         function formatStateIndicator(state) {
             switch (state) {
                 case 'ready': return '<span style="color:#8b949e">○ Ready</span>';
+                case 'waiting_on_tasks': return '<span class="task-layers">Waiting on tasks</span>';
                 case 'thinking': return '<span class="thinking-spinner" style="color:#3fb950">⠋</span>';
                 case 'permission': return '<span style="color:#d29922">» ? « Perm</span>';
                 case 'question': return '<span style="color:#db6d28">» ? « Ask</span>';

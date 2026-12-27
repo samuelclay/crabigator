@@ -1,5 +1,6 @@
 import { shareUrl } from './shared-session';
 import { disconnectedSessions } from '../session-presence';
+import { isWorkingState } from '../types/session';
 import type { Env } from '../types/env';
 import type {
     CreateSessionRequest,
@@ -435,7 +436,7 @@ export async function updateSession(
     if (body.state !== undefined) {
         updates.push('state = ?');
         values.push(body.state);
-        if (body.state === 'thinking' || body.state === 'question' || body.state === 'permission') {
+        if (isWorkingState(body.state) || body.state === 'question' || body.state === 'permission') {
             updates.push('done_prompt_at = NULL');
         }
     }

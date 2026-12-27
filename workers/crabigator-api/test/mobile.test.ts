@@ -273,7 +273,10 @@ it('remembers completion settings per phone and session and attributes a turn ac
         expect(await states('thinking', 'question')).toEqual([]);
         await evictDurableObject(stub);
         expect(await (await mode(other)).json()).toEqual({ mode: 'all' });
-        expect(await states('thinking', 'permission', 'thinking', 'complete', 'complete')).toEqual([['other', 'phone']]);
+        expect(await states('thinking', 'permission', 'thinking', 'waiting_on_tasks')).toEqual([]);
+        await evictDurableObject(stub);
+        expect(await states('waiting_on_tasks', 'complete', 'complete')).toEqual([['other', 'phone']]);
+        expect(await states('waiting_on_tasks', 'complete')).toEqual([['other']]);
         expect(await states('thinking', 'complete')).toEqual([['other']]);
         await submit('Try another');
         await states('thinking');
@@ -372,6 +375,8 @@ it('keeps the originating phone through Antigravity progress reports and alerts 
 
         await (await stub.fetch('https://internal/completion-preference', { method: 'POST',
             headers: { 'X-Mobile-Id': 'watcher' }, body: JSON.stringify({ mode: 'all' }) })).text();
+        expect(await events('thinking', 'waiting_on_tasks', running)).toEqual([]);
+        expect(await events('complete', servers, 'settle')).toEqual([['watcher']]);
         expect(await events('thinking', 'complete', running, 'settle', servers, 'settle')).toEqual([['watcher']]);
         expect(await events('thinking', 'complete', { type: 'user_input' }, 'settle')).toEqual([]);
         expect(await events('thinking', 'complete', 'interrupted', 'settle')).toEqual([]);

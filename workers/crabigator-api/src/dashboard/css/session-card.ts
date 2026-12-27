@@ -105,6 +105,25 @@ export const sessionCardCss = `
     color: var(--accent-blue);
     border: 1px solid transparent;
 }
+.state.waiting_on_tasks, .session-item-state.waiting_on_tasks {
+    background: rgba(34, 211, 238, 0.15);
+    border: 1px solid transparent;
+}
+.state.waiting_on_tasks, .session-item-state.waiting_on_tasks, .task-layers {
+    color: var(--accent-cyan);
+    white-space: nowrap;
+}
+.state.waiting_on_tasks::before, .session-item-state.waiting_on_tasks::before, .task-layers::before {
+    content: "";
+    display: inline-block;
+    width: 1.15em;
+    height: 1.15em;
+    vertical-align: -0.18em;
+    margin-right: 0.3em;
+    background: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'%3E%3Cpath d='M1 5 8 1.5 15 5 8 8.5Z M1 8 8 11.5 15 8 M1 11 8 14.5 15 11'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.task-layers:empty::before { margin-right: 0; }
 .state.permission {
     background: rgba(251, 146, 60, 0.2);
     color: var(--accent-orange);

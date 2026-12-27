@@ -7,7 +7,7 @@ export const sessionStateJs = `
             if (session.state) {
                 const stateEl = card.querySelector('.state');
                 stateEl.className = 'state ' + session.state;
-                stateEl.textContent = session.state;
+                stateEl.textContent = sessionStateLabel(session.state);
             }
             if (session.cwd) {
                 const cwdEl = card.querySelector('.cwd');
@@ -220,7 +220,7 @@ export const sessionStateJs = `
                 const parts = [];
                 // Show state first
                 const state = sessionData.state || s.state;
-                if (state) parts.push(state);
+                if (state) parts.push(sessionStateLabel(state));
                 if (s.prompts) parts.push(s.prompts + ' prompts');
                 if (s.tools) parts.push(s.tools + ' tools');
                 if (s.thinking_seconds) parts.push(formatDuration(s.thinking_seconds) + ' thinking');

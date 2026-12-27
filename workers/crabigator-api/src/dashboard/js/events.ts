@@ -96,7 +96,7 @@ export const eventsJs = `
         }
 
         function isActiveRecapTurnState(state) {
-            return state === 'thinking' || state === 'permission' || state === 'question';
+            return isWorkingState(state) || state === 'permission' || state === 'question';
         }
 
         function normalizeRecapForSession(sessionData, recap) {
@@ -244,7 +244,7 @@ export const eventsJs = `
                     const stateEl = card.querySelector('.state');
                     if (stateEl) {
                         stateEl.className = 'state ' + event.state;
-                        stateEl.textContent = event.state;
+                        stateEl.textContent = sessionStateLabel(event.state);
                     }
                     // Update session state for stats widget
                     if (sessionData) {

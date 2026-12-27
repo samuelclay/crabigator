@@ -358,7 +358,7 @@ export const viewPrefsJs = `
             const live = sessions.get(sessionId) || {};
             const listed = allSessions.find(session => session.id === sessionId) || {};
             const state = live.state || listed.state;
-            if (state === 'thinking' || state === 'permission' || state === 'question') return now;
+            if (isWorkingState(state) || state === 'permission' || state === 'question') return now;
             const stats = Object.assign({}, listed.stats, live.stats);
             return stats.prompts_changed_at || listed.prompts_changed_at
                 || getSessionStartedTime({ started_at: live.startedAt || listed.started_at });
