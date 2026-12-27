@@ -104,15 +104,28 @@ internal fun normalizePairingCode(raw: String): String {
     return formatShortPairingCode(trimmed) ?: trimmed
 }
 
-internal fun pairingRequest(origin: String, code: String, mobileId: String, deviceName: String): Request {
+internal fun pairingRequest(
+    origin: String,
+    code: String,
+    mobileId: String,
+    deviceName: String,
+    existingOrigin: String = "",
+    existingToken: String = "",
+): Request {
     val uri = java.net.URI(origin)
     require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.rawQuery == null
         && uri.rawFragment == null && uri.path.orEmpty() in listOf("", "/")) { "Use an HTTPS server address." }
     val normalized = normalizePairingCode(code)
     val body = JSONObject().put("pairing_token", normalized).put("mobile_id", mobileId).put("mobile_name", deviceName)
-    // Pairing must never send an existing server's bearer token to the new host.
-    return Request.Builder().url(origin.trimEnd('/') + "/api/pairing/claim")
-        .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+    val targetOrigin = origin.trimEnd('/')
+    val builder = Request.Builder().url("$targetOrigin/api/pairing/claim")
+        .post(body.toString().toRequestBody("application/json".toMediaType()))
+    // Pairing must never send an existing server's bearer token to a different host,
+    // but sending it to the same host proves ownership when merging another desktop into the group.
+    if (existingToken.isNotBlank() && existingOrigin.trimEnd('/') == targetOrigin) {
+        builder.header("Authorization", "Bearer $existingToken")
+    }
+    return builder.build()
 }
 
 class Api(val credentials: Credentials) {
@@ -146,7 +159,8 @@ class Api(val credentials: Credentials) {
     suspend fun call(path: String, body: JSONObject? = null): JSONObject = execute(request(path)
         .apply { if (body != null) post(body.toString().toRequestBody("application/json".toMediaType())) }.build())
     suspend fun pair(code: String, origin: String = credentials.origin) {
-        val result = execute(pairingRequest(origin.trim(), code, credentials.mobileId, android.os.Build.MODEL))
+        val (savedOrigin, savedToken) = credentials.connection()
+        val result = execute(pairingRequest(origin.trim(), code, credentials.mobileId, android.os.Build.MODEL, savedOrigin, savedToken))
         val token = result.getString("mobile_token")
         require(token.isNotBlank()) { "The server did not return a pairing credential." }
         credentials.saveConnection(origin.trim(), token)

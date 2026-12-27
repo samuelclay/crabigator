@@ -102,11 +102,14 @@ class PromptActionsTest {
         assertEquals("2", steps.getJSONObject(0).getString("text"))
     }
     @Test fun pairingUsesTheNewOriginWithoutAnExistingCredential() {
-        val request = pairingRequest("https://self-host.example/", "abc def ghi", "mobile-id", "Phone")
+        val request = pairingRequest("https://self-host.example/", "abc def ghi", "mobile-id", "Phone", "https://drinkcrabigator.com", "old-secret")
         assertEquals("https://self-host.example/api/pairing/claim", request.url.toString())
         assertNull(request.header("Authorization"))
         val body = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
         assertEquals("ABC-DEF-GHI", JSONObject(body).getString("pairing_token"))
+
+        val sameHost = pairingRequest("https://drinkcrabigator.com/", "abc def ghi", "mobile-id", "Phone", "https://drinkcrabigator.com", "same-secret")
+        assertEquals("Bearer same-secret", sameHost.header("Authorization"))
     }
     @Test fun pairingExtractsCodesAndTokensFromPastedUrls() {
         assertEquals("K7M-Q2P-9WX", normalizePairingCode("https://drinkcrabigator.com/dashboard?setup=k7mq2p9wx"))
