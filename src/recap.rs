@@ -364,7 +364,7 @@ impl RecapManager {
             self.initialized = true;
             self.last_prompt_count = stats.prompts;
             self.last_completion_count = stats.completions;
-            if effective_state == SessionState::Thinking && stats.prompts > 0 {
+            if effective_state.is_working() && stats.prompts > 0 {
                 self.active_turn = Some(TurnBaseline {
                     prompt_count: stats.prompts,
                     git_lines: GitLineSnapshot::from_git_state(git_state),

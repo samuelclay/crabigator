@@ -48,6 +48,7 @@ fn session_state_glyph(state: SessionState, throbber_frame: usize) -> (char, u8)
     match state {
         SessionState::Ready => ('○', color::GRAY),
         SessionState::Thinking => (THROBBER[throbber_frame % THROBBER.len()], color::GREEN),
+        SessionState::WaitingOnTasks => ('▤', color::CYAN),
         SessionState::Permission => ('!', color::YELLOW),
         SessionState::Question => ('?', color::ORANGE),
         SessionState::Complete => ('✓', color::PURPLE),
@@ -75,7 +76,7 @@ pub(crate) fn session_state_badge(
         SessionState::Permission => shouting_badge('!', color::YELLOW),
         // A thinking throbber is the user's own prompt at work; it never
         // wears a tint.
-        SessionState::Thinking => quiet_badge(state, throbber_frame),
+        SessionState::Thinking | SessionState::WaitingOnTasks => quiet_badge(state, throbber_frame),
         _ => match tint {
             Some(tint) => {
                 let (icon, icon_color) = session_state_glyph(state, throbber_frame);
@@ -130,6 +131,9 @@ fn format_state_indicator(state: SessionState, tint: Option<Tint>) -> String {
         SessionState::Interrupted => ("⊘ Interrupted", color::RED),
         SessionState::Thinking => {
             return format!("{}{}{}", fg(color::GREEN), throbber_char(), RESET)
+        }
+        SessionState::WaitingOnTasks => {
+            return format!("{}▤ {}{}", fg(color::CYAN), state.label(), RESET)
         }
         SessionState::Permission => return format!("{}» ? «{} Perm", fg(color::YELLOW), RESET),
         SessionState::Question => return format!("{}» ? «{} Ask", fg(color::ORANGE), RESET),

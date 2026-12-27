@@ -938,6 +938,7 @@ fn parse_session_state(value: &str) -> Option<SessionState> {
     match value.to_ascii_lowercase().as_str() {
         "ready" => Some(SessionState::Ready),
         "thinking" => Some(SessionState::Thinking),
+        "waiting_on_tasks" => Some(SessionState::WaitingOnTasks),
         "permission" => Some(SessionState::Permission),
         "question" => Some(SessionState::Question),
         "complete" => Some(SessionState::Complete),
@@ -2474,9 +2475,10 @@ fn activity_state(sessions: &[SessionRef]) -> Option<SessionState> {
         .iter()
         .map(|session| session.state)
         .max_by_key(|state| match state {
-            SessionState::Permission => 5,
-            SessionState::Question => 4,
-            SessionState::Thinking => 3,
+            SessionState::Permission => 6,
+            SessionState::Question => 5,
+            SessionState::Thinking => 4,
+            SessionState::WaitingOnTasks => 3,
             SessionState::Interrupted => 2,
             SessionState::Ready => 1,
             SessionState::Complete => 0,
@@ -2520,13 +2522,11 @@ fn board_has_thinking(entries: &[BoardPr], workspaces: &[WorkspaceEntry]) -> boo
         .any(|session| session.state == SessionState::Thinking)
 }
 
-/// Thinking, permission, or question — in-flight work, not a finished turn.
+/// An unfinished turn stays current, including while child work runs.
 fn session_is_working(session: &SessionRef) -> bool {
     !session.ended
-        && matches!(
-            session.state,
-            SessionState::Thinking | SessionState::Permission | SessionState::Question
-        )
+        && (session.state.is_working()
+            || matches!(session.state, SessionState::Permission | SessionState::Question))
 }
 
 /// Last prompt (or session start before the first), or now while working.
@@ -10433,6 +10433,7 @@ mod tests {
             (SessionState::Permission, "»!«", bg(color::YELLOW)),
             (SessionState::Question, "»?«", bg(color::DARK_ORANGE)),
             (SessionState::Complete, " ✓ ", fg(color::PURPLE)),
+            (SessionState::WaitingOnTasks, " ▤ ", fg(color::CYAN)),
             (SessionState::Interrupted, " ⊘ ", fg(color::RED)),
         ];
         for (state, badge, styling) in cases {

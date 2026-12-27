@@ -47,7 +47,7 @@ impl HerdrState {
 
 pub fn map_session_state(state: SessionState) -> HerdrState {
     match state {
-        SessionState::Thinking => HerdrState::Working,
+        SessionState::Thinking | SessionState::WaitingOnTasks => HerdrState::Working,
         SessionState::Permission | SessionState::Question => HerdrState::Blocked,
         SessionState::Ready | SessionState::Complete | SessionState::Interrupted => {
             HerdrState::Idle

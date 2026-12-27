@@ -366,6 +366,10 @@ impl FlowColumn {
         let now = Instant::now();
         if let Some(hooks) = self.hooks.as_mut() {
             hooks.poll(&mut self.activity, now);
+            // A delayed Claude Stop can arrive after the stats snapshot.
+            if self.state == Some(SessionState::WaitingOnTasks) {
+                self.activity.turn_started();
+            }
         }
         let elapsed = now.duration_since(self.last_tick).as_secs_f64() * 1000.0;
         self.last_tick = now;
@@ -606,7 +610,7 @@ impl FlowColumn {
         }
         self.activity.screen_waiting =
             matches!(state, SessionState::Permission | SessionState::Question);
-        if state == SessionState::Thinking {
+        if state.is_working() {
             self.activity.turn_started();
         } else if !self.activity.screen_waiting {
             self.activity.turn_ended();
@@ -738,6 +742,20 @@ mod tests {
             width,
             rows,
         }
+    }
+
+    #[test]
+    fn synth_keeps_advancing_while_tasks_finish() {
+        let mut flow = column("synth");
+        flow.set_geometry(Some(rect(24, 8)));
+        flow.sync_state(SessionState::Thinking);
+        flow.activity.tick(400.0);
+        let before = flow.activity.turn_frames;
+        flow.sync_state(SessionState::WaitingOnTasks);
+        assert_eq!(flow.activity.turn_frames, before);
+        flow.activity.tick(400.0);
+        assert!(flow.activity.turn_frames > before);
+        assert!(flow.level() > 2.0);
     }
 
     #[test]

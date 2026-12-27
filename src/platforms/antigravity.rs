@@ -49,6 +49,7 @@ struct History {
     replay_until: u64,
     /// Commands started since the latest user prompt, keyed by Antigravity task ID.
     turn_commands: HashSet<String>,
+    running_subagents: bool,
     awaiting_reply: bool,
     pending_tools: Vec<PendingTool>,
     pending_step_index: Option<u64>,
@@ -239,6 +240,21 @@ impl Platform for Antigravity {
         args
     }
 
+    fn note_terminal_screen(&self, screen: &str) {
+        // An agent panel can replace the command list. Only the live footer
+        // counts, as the transcript may quote earlier agent activity.
+        let footer = screen.trim_end().rsplit('\n').next().unwrap_or_default();
+        let footer = crate::parsers::strip_ansi_for_debug(footer);
+        let running = footer
+            .rsplit_once(" · /agents")
+            .and_then(|(before, _)| before.rsplit('·').next())
+            .and_then(|count| count.trim().split_once(' '))
+            .is_some_and(|(n, label)| {
+                matches!(label, "subagent" | "subagents") && n.parse::<u32>().is_ok_and(|n| n > 0)
+            });
+        self.history.lock().unwrap_or_else(|e| e.into_inner()).running_subagents = running;
+    }
+
     fn load_stats(&self, cwd: &str) -> Result<PlatformStats> {
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(snapshot) = self
@@ -378,7 +394,11 @@ impl History {
         let path = id.and_then(|id| transcript_path(snapshot, id, home.as_deref()));
         let conversation_changed = self.stats.native_session_id.as_deref() != id;
         if conversation_changed {
-            *self = History::default();
+            // The live screen can arrive before the first status snapshot.
+            *self = History {
+                running_subagents: self.running_subagents,
+                ..History::default()
+            };
             self.stats.native_session_id = id.map(str::to_owned);
             if let Some(id) = id {
                 super::link_session_dir(id);
@@ -502,7 +522,9 @@ impl History {
             match agent_state {
                 Some("working" | "tool_use") => SessionState::Thinking,
                 // A progress report can leave the planner idle while its command runs.
-                Some("idle") if !self.turn_commands.is_empty() => SessionState::Thinking,
+                Some("idle") if !self.turn_commands.is_empty() || self.running_subagents => {
+                    SessionState::WaitingOnTasks
+                }
                 Some("idle" | "error") if stats.prompts > 0 => SessionState::Complete,
                 _ => SessionState::Ready,
             }
@@ -1326,6 +1348,22 @@ mod tests {
     }
 
     #[test]
+    fn only_live_subagents_extend_an_idle_turn() {
+        let platform = Antigravity::default();
+        let state = |planner: &str| {
+            let mut history = platform.history.lock().unwrap();
+            history.stats.prompts = 1;
+            history.update(&json!({"agent_state":planner}), "").unwrap();
+            history.stats.state
+        };
+        platform.note_terminal_screen("auto · Gemini · 2 subagents · /agents · 1 task · /tasks\n");
+        assert_eq!(state("working"), SessionState::Thinking);
+        assert_eq!(state("idle"), SessionState::WaitingOnTasks);
+        platform.note_terminal_screen("1 subagent · /agents\nauto · Gemini · 0 subagents · /agents");
+        assert_eq!(state("idle"), SessionState::Complete);
+    }
+
+    #[test]
     fn idle_progress_reports_keep_only_this_turns_background_commands_active() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -1356,7 +1394,7 @@ mod tests {
         append(json!({"type":"PLANNER_RESPONSE","content":"Both are running."}));
         status["agent_state"] = json!("idle");
         history.update(&status, "").unwrap();
-        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert_eq!(history.stats.state, SessionState::WaitingOnTasks);
         assert!(history.stats.idle_since.is_none());
         assert!(history.stats.active_prompt.is_none());
 
@@ -1364,7 +1402,7 @@ mod tests {
         // of "idle" both during a background command and after the last result.
         status["agent_state"] = json!("reviewing");
         history.update(&status, "").unwrap();
-        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert_eq!(history.stats.state, SessionState::WaitingOnTasks);
 
         // Reopening this log in another process must not resurrect the same jobs.
         let mut reopened = History::default();
@@ -1380,7 +1418,7 @@ mod tests {
             "Background command is still running after 60s: deploy",
         ));
         history.update(&status, "").unwrap();
-        assert_eq!(history.stats.state, SessionState::Thinking);
+        assert_eq!(history.stats.state, SessionState::WaitingOnTasks);
 
         append(message(
             "Task id \"conv/deploy\" finished with result:\nCommand exited with code 0.",

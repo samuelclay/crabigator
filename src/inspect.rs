@@ -118,7 +118,7 @@ fn print_history(instances: &[(PathBuf, Value)]) -> Result<()> {
 
         // Load stats file to get event history
         if let Some(stats) = load_stats_for_session(session_id) {
-            let current_state = format!("{:?}", stats.state);
+            let current_state = stats.state.label();
             println!("Current state: {}", current_state);
 
             if stats.event_history.is_empty() {

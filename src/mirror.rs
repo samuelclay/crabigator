@@ -589,7 +589,7 @@ impl MirrorPublisher {
                     data: StatsMirrorData {
                         work_seconds: stats.work_seconds,
                         thinking_seconds: stats.thinking_seconds(),
-                        state: format!("{:?}", stats.effective_state()).to_lowercase(),
+                        state: stats.effective_state().as_str().to_owned(),
                         mode: stats.platform_stats.mode.as_str().to_string(),
                         prompts: stats.platform_stats.prompts,
                         prompts_changed_at: stats.prompts_changed_at,
@@ -682,7 +682,7 @@ fn title_changed_at_ms() -> Option<u64> {
 
 fn render_stats_preview(stats: &SessionStats) -> Vec<String> {
     let mut lines = vec![
-        format!("Stats - {:?}", stats.effective_state()),
+        format!("Stats - {}", stats.effective_state().label()),
         format!("Session: {}", stats.format_work()),
     ];
     let thinking = stats.format_thinking().unwrap_or_else(|| "—".to_string());

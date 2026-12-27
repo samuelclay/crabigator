@@ -125,7 +125,11 @@ impl Platform for OpencodePlatform {
         let mut stats = state.stats.clone();
         stats.transcript_path = Some(self.transcript_path.to_string_lossy().to_string());
         stats.native_session_id = state.main_session.clone();
-        Ok(stats)
+        let running = stats
+            .flow_agents
+            .iter()
+            .any(|agent| agent.state != super::PlatformAgentState::Done);
+        Ok(stats.with_running_children(running))
     }
 
     fn cleanup_stats(&self, _cwd: &str) {

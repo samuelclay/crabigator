@@ -637,8 +637,10 @@ impl Platform for CodexPlatform {
             state.stats.last_updated = Some(log_parser::now_unix());
         }
         state.stats.flow_agents = agents;
-
-        Ok(state.stats.clone())
+        let running = state
+            .flow_roster
+            .has_running_children(state.stats.prompts_changed_at);
+        Ok(state.stats.clone().with_running_children(running))
     }
 }
 

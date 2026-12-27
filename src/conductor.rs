@@ -30,7 +30,7 @@ pub fn followup_key(
     }
     if !matches!(
         state,
-        SessionState::Ready | SessionState::Complete | SessionState::Thinking
+        SessionState::Ready | SessionState::Complete | SessionState::Thinking | SessionState::WaitingOnTasks
     ) {
         bail!("This session needs attention. Open it before sending a follow-up.");
     }

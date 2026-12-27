@@ -3557,7 +3557,7 @@ impl App {
 
             let event = SessionEventBuilder::state(state);
             client.send_event(event);
-            client.spawn_update_state(session_state_label(state));
+            client.spawn_update_state(state.as_str());
 
             // Also send current screen so dashboard shows latest content
             // This is important when state changes without new PTY output (e.g., Stop event)
@@ -4580,17 +4580,6 @@ fn screen_waits_for_input(platform: PlatformKind, screen: &str) -> bool {
         has_esc_cancel(&screen[prompt_pos..])
     } else {
         screen.lines().rev().take(10).any(has_esc_cancel)
-    }
-}
-
-fn session_state_label(state: SessionState) -> &'static str {
-    match state {
-        SessionState::Ready => "ready",
-        SessionState::Thinking => "thinking",
-        SessionState::Permission => "permission",
-        SessionState::Question => "question",
-        SessionState::Complete => "complete",
-        SessionState::Interrupted => "interrupted",
     }
 }
 

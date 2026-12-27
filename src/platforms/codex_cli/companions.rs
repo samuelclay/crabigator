@@ -393,6 +393,14 @@ pub(super) struct ChildRoster {
     retired: HashMap<PathBuf, Child>,
 }
 impl ChildRoster {
+    /// Quiet agents can still have an open turn. Ignore historical children
+    /// when resuming a later prompt in the same parent conversation.
+    pub fn has_running_children(&self, prompt_at: Option<f64>) -> bool {
+        self.children.values().any(|child| {
+            child.caught_up && child.active && child.last_work >= prompt_at.unwrap_or_default()
+        })
+    }
+
     pub fn refresh(
         &mut self,
         root: &Path,
@@ -800,6 +808,13 @@ mod tests {
         assert_eq!(resumed[0].id, "child");
         assert_eq!(resumed[0].state, PlatformAgentState::Working);
         assert!(roster.children[&child_path].offset > offset);
+        assert!(roster.has_running_children(Some(111.0)));
+        assert!(!roster.has_running_children(Some(113.0)));
+        roster.refresh(root, &parent, "parent", now(200));
+        assert!(roster.has_running_children(Some(111.0)));
+        writeln!(file, "{}", event("task_complete", 201)).unwrap();
+        roster.refresh(root, &parent, "parent", now(202));
+        assert!(!roster.has_running_children(Some(111.0)));
     }
 
     #[test]

@@ -574,6 +574,9 @@ impl Platform for ClaudeCodePlatform {
         let content = fs::read_to_string(&stats_path).context("Failed to read stats file")?;
 
         let mut stats: PlatformStats = serde_json::from_str(&content).unwrap_or_default();
+        if stats.state == super::SessionState::Thinking && stats.turn_active == Some(false) {
+            stats.state = super::SessionState::WaitingOnTasks;
+        }
 
         // Cap tool_timestamps to prevent unbounded growth in long sessions.
         // The Python hook caps at 1000, but existing stats files may be larger.

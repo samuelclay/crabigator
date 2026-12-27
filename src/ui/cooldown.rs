@@ -127,7 +127,7 @@ impl Cooldowns {
     /// starts a cooldown.
     pub(crate) fn observe_session_state(&mut self, key: String, state: SessionState, now_ms: u64) {
         let signature = format!("{state:?}");
-        if state == SessionState::Thinking {
+        if state.is_working() {
             self.observe_quiet(key, &signature);
         } else {
             self.observe(key, &signature, now_ms);

@@ -66,13 +66,15 @@ impl PlatformKind {
 
 /// Session state - common states across supported assistants
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum SessionState {
     /// Initial state - nothing has happened yet (default on startup)
     #[default]
     Ready,
     /// The assistant is actively processing/generating
     Thinking,
+    /// The main assistant has replied, but child work is still running.
+    WaitingOnTasks,
     /// The assistant is waiting for permission approval
     Permission,
     /// The assistant asked a question and is waiting for response
@@ -81,6 +83,36 @@ pub enum SessionState {
     Complete,
     /// The user interrupted the assistant (ESC/Ctrl+C during thinking)
     Interrupted,
+}
+
+impl SessionState {
+    pub fn is_working(self) -> bool {
+        matches!(self, Self::Thinking | Self::WaitingOnTasks)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Thinking => "thinking",
+            Self::WaitingOnTasks => "waiting_on_tasks",
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Complete => "complete",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::Thinking => "Thinking",
+            Self::WaitingOnTasks => "Waiting on tasks",
+            Self::Permission => "Permission",
+            Self::Question => "Question",
+            Self::Complete => "Complete",
+            Self::Interrupted => "Interrupted",
+        }
+    }
 }
 
 /// Claude Code operating mode (cycles via Shift+Tab)
@@ -310,6 +342,10 @@ pub struct PlatformStats {
     /// Current session state
     #[serde(default)]
     pub state: SessionState,
+    /// Claude keeps "thinking" in the shared hook file for older wrappers.
+    /// A finished main turn with that state means background agents remain.
+    #[serde(default, skip_serializing)]
+    pub turn_active: Option<bool>,
     /// Unix timestamp when idle state began (complete/question)
     #[serde(default)]
     pub idle_since: Option<f64>,
@@ -362,6 +398,16 @@ pub struct PlatformStats {
 }
 
 impl PlatformStats {
+    /// Derive the visible state on a snapshot. The parent stays complete in
+    /// the parser so the last child finishing can reveal it without a new event.
+    fn with_running_children(mut self, running: bool) -> Self {
+        if running && self.state == SessionState::Complete {
+            self.state = SessionState::WaitingOnTasks;
+            self.idle_since = None;
+        }
+        self
+    }
+
     /// Get total number of tool calls across all tools
     pub fn total_tool_calls(&self) -> u32 {
         self.tools.values().sum()

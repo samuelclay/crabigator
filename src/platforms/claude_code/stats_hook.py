@@ -399,7 +399,8 @@ def handle_tool_finished(stats: dict, event: str, data: dict):
     )
     # Clear active_prompt since tool completed (user responded to permission/question)
     stats["active_prompt"] = None
-    # Tool completed - back to thinking (more tools may follow)
+    # A foreground tool can resume work after a background agent reports.
+    stats["turn_active"] = True
     stats["state"] = "thinking"
     # Clear permission data since we're no longer waiting
     clear_permission(stats)

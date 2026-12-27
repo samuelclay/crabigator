@@ -207,10 +207,8 @@ impl SessionStats {
         // Grok keeps a title spinner while a question or permission card is
         // waiting, so those states must win.
         if self.title_has_spinner
-            && !matches!(
-                hook_state,
-                SessionState::Thinking | SessionState::Permission | SessionState::Question
-            )
+            && !hook_state.is_working()
+            && !matches!(hook_state, SessionState::Permission | SessionState::Question)
         {
             return SessionState::Thinking;
         }
@@ -238,9 +236,8 @@ impl SessionStats {
     pub fn tick(&mut self) {
         self.work_seconds = self.session_start.elapsed().as_secs();
 
-        // Track thinking time only when actively thinking (not permission/question/interrupted/etc)
-        let is_thinking = self.effective_state() == SessionState::Thinking;
-        if is_thinking {
+        // The same clock covers the main reply and its outstanding tasks.
+        if self.effective_state().is_working() {
             if self.thinking_since.is_none() {
                 // Just started thinking - start the timer
                 self.thinking_since = Some(Instant::now());
@@ -383,7 +380,7 @@ impl SessionStats {
 
     /// Refresh platform stats from the platform's data source
     pub fn refresh_platform_stats(&mut self, platform: &dyn Platform, cwd: &str) {
-        if let Ok(stats) = platform.load_stats(cwd) {
+        if let Ok(mut stats) = platform.load_stats(cwd) {
             // The context window and native conversation title can move without
             // the rest of the stats (statusline or conversation DB updates).
             let context = stats.context;
@@ -495,6 +492,11 @@ impl SessionStats {
                     }
                 }
 
+                if self.platform_stats.state == SessionState::WaitingOnTasks
+                    && stats.state == SessionState::Complete
+                {
+                    stats.idle_since = Some(now);
+                }
                 self.platform_stats = stats;
             }
             self.platform_stats.context = context;
@@ -609,6 +611,23 @@ mod tests {
         assert_eq!(stats.effective_state(), SessionState::Question);
         stats.set_screen_input_wait(false, true);
         assert_eq!(stats.effective_state(), SessionState::Thinking);
+    }
+
+    #[test]
+    fn outstanding_tasks_continue_the_same_thinking_clock() {
+        let mut stats = SessionStats::new();
+        stats.platform_stats.state = SessionState::Thinking;
+        stats.tick();
+        let start = stats.thinking_since.unwrap();
+        stats.set_title_spinner(true, PlatformKind::Grok);
+        stats.platform_stats.state = SessionState::WaitingOnTasks;
+        stats.tick();
+        assert_eq!(stats.effective_state(), SessionState::WaitingOnTasks);
+        assert_eq!(stats.thinking_since, Some(start));
+        stats.set_title_spinner(false, PlatformKind::Grok);
+        stats.platform_stats.state = SessionState::Complete;
+        stats.tick();
+        assert!(stats.thinking_since.is_none());
     }
 
     #[test]

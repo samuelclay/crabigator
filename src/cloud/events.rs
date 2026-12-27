@@ -6,32 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::git::GitState;
 use crate::parsers::{ChangeType, DiffSummary, NodeKind};
-use crate::platforms::ContextUsage;
-
-/// Session state matching the server's SessionState type
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CloudSessionState {
-    Ready,
-    Thinking,
-    Permission,
-    Question,
-    Complete,
-    Interrupted,
-}
-
-impl From<crate::platforms::SessionState> for CloudSessionState {
-    fn from(state: crate::platforms::SessionState) -> Self {
-        match state {
-            crate::platforms::SessionState::Ready => CloudSessionState::Ready,
-            crate::platforms::SessionState::Thinking => CloudSessionState::Thinking,
-            crate::platforms::SessionState::Permission => CloudSessionState::Permission,
-            crate::platforms::SessionState::Question => CloudSessionState::Question,
-            crate::platforms::SessionState::Complete => CloudSessionState::Complete,
-            crate::platforms::SessionState::Interrupted => CloudSessionState::Interrupted,
-        }
-    }
-}
+use crate::platforms::{ContextUsage, SessionState};
 
 /// Scrollback event - append-only diff of newly added lines
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,13 +52,13 @@ impl ScrollbackHistoryEvent {
 pub struct StateEvent {
     #[serde(rename = "type")]
     pub event_type: String,
-    pub state: CloudSessionState,
+    pub state: SessionState,
     /// Unix timestamp (ms)
     pub timestamp: u64,
 }
 
 impl StateEvent {
-    pub fn new(state: CloudSessionState) -> Self {
+    pub fn new(state: SessionState) -> Self {
         Self {
             event_type: "state".to_string(),
             state,
@@ -924,7 +899,7 @@ impl SessionEventBuilder {
 
     /// Build a state event
     pub fn state(state: crate::platforms::SessionState) -> CloudEvent {
-        CloudEvent::State(StateEvent::new(state.into()))
+        CloudEvent::State(StateEvent::new(state))
     }
 
     /// Build a liveness heartbeat event
