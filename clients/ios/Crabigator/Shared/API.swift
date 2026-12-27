@@ -139,14 +139,25 @@ final class API: NSObject, URLSessionTaskDelegate {
         return json
     }
     func call(_ path: String, body: JSON? = nil) async throws -> JSON { try await execute(request(path, body: body)) }
-    func pair(_ code: String, origin: String, name: String) async throws {
-        let origin = try Self.origin(origin)
-        var request = URLRequest(url: URL(string: origin + "/api/pairing/claim")!)
+    static func pairingRequest(code: String, origin: String, mobileID: String, name: String, existingOrigin: String = "", existingToken: String = "") throws -> URLRequest {
+        let targetOrigin = try Self.origin(origin)
+        var request = URLRequest(url: URL(string: targetOrigin + "/api/pairing/claim")!)
         request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["pairing_token": Self.pairingCode(code), "mobile_id": credentials.mobileID, "mobile_name": name])
+        // Send the existing credential only to the same server so group merges prove ownership without leaking tokens across hosts.
+        let savedOrigin = existingOrigin.hasSuffix("/") ? String(existingOrigin.dropLast()) : existingOrigin
+        if !existingToken.isEmpty && savedOrigin == targetOrigin {
+            request.setValue("Bearer " + existingToken, forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["pairing_token": Self.pairingCode(code), "mobile_id": mobileID, "mobile_name": name])
+        return request
+    }
+    func pair(_ code: String, origin: String, name: String) async throws {
+        let targetOrigin = try Self.origin(origin)
+        let existing = credentials.connection()
+        let request = try Self.pairingRequest(code: code, origin: targetOrigin, mobileID: credentials.mobileID, name: name, existingOrigin: existing.origin, existingToken: existing.token)
         let result = try await execute(request), token = result.text("mobile_token")
         guard !token.isEmpty else { throw APIError(status: 400, message: "The server did not return a pairing credential.") }
-        try credentials.save(origin: origin, token: token)
+        try credentials.save(origin: targetOrigin, token: token)
         credentials.saveDesktopName(result.text("desktop_name"))
     }
     func snapshot(_ id: String) async throws -> JSON { try await call("/api/mobile/sessions/\(id)") }
