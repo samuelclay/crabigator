@@ -355,7 +355,7 @@ import OSLog
         Notifications.shared.onSessionStateUpdated = { [weak self] id, state in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if ["thinking", "question", "permission"].contains(state),
+                if ["thinking", "waiting_on_tasks", "question", "permission"].contains(state),
                    self.sessions.contains(where: { $0.id == id && $0.topline?.done == true }) {
                     self.applyToplineDoneLocally(sessionID: id, done: false)
                     await self.refresh()
@@ -449,7 +449,7 @@ import OSLog
     /// until its next prompt arrives. Live prompts and actively thinking
     /// sessions cannot be moved to Done.
     func setToplineDone(_ session: Session, done: Bool, showUndo: Bool = true) {
-        if done && (session.attention || session.state == "thinking") { return }
+        if done && (session.attention || session.isWorking) { return }
         applyToplineDoneLocally(sessionID: session.id, done: done)
         if showUndo {
             showToplineUndo(sessionID: session.id, text: toplineDisplayText(session), kind: .done(targetDone: done))
@@ -470,7 +470,7 @@ import OSLog
         let now = Int(Date().timeIntervalSince1970)
         func update(_ list: inout [Session]) {
             for i in list.indices where list[i].id == sessionID {
-                if done && (list[i].attention || list[i].state == "thinking") { continue }
+                if done && (list[i].attention || list[i].isWorking) { continue }
                 if var tl = list[i].topline {
                     tl.done = done
                     if done {

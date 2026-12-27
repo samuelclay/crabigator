@@ -851,7 +851,7 @@ struct SessionRow: View {
                     SessionHeadline(session: session, text: session.title).sessionTitleAlignment().boardFont(14, weight: .medium).foregroundStyle(session.active ? Crab.title : Crab.muted).lineLimit(wide || spacing.tight ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
                     if wide {
                         Text(session.branch).boardFont(12).foregroundStyle(Crab.muted).lineLimit(1).frame(width: 180, alignment: .leading)
-                        HStack(alignment: .sessionTitleCenter, spacing: 8) { SessionStatus(session: session); recency(shown); Spacer(minLength: 0) }.frame(width: 360, alignment: .leading)
+                        HStack(alignment: .sessionTitleCenter, spacing: 8) { SessionStatus(session: session, showTaskLabel: true); recency(shown); Spacer(minLength: 0) }.frame(width: 360, alignment: .leading)
                     }
                 }
                 if !repo.isEmpty || showMachine {

@@ -326,7 +326,7 @@ struct NewSessionForm: View {
         if desktop.deviceID.isEmpty || historyFailed {
             let cutoff = Int(Date().timeIntervalSince1970) - 14 * 86400
             for session in model.sessions where session.computerKey == key && session.projectFolder.hasPrefix("/")
-                && (max(session.promptAt, session.completionAt) >= cutoff || (session.state == "thinking" && session.startedAt >= cutoff)) {
+                && (max(session.promptAt, session.completionAt) >= cutoff || (session.isWorking && session.startedAt >= cutoff)) {
                 names[session.projectFolder] = session.repo
             }
         }

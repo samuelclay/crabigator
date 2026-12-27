@@ -28,7 +28,7 @@ extension SessionModel {
                 if pr.watched && pr.sessions.isEmpty {
                     if base.includesActivity(max(pr.updatedAt, pr.closedAt, pr.mentionedAt), now: now) { visibleKeys.append(pr.projectKey) }
                 } else if !matching.isEmpty && (pr.primary || pr.watched) {
-                    let prompted = matching.map { $0.active && $0.state == "thinking" ? now : $0.promptAt }.max() ?? 0
+                    let prompted = matching.map { $0.isWorking ? now : $0.promptAt }.max() ?? 0
                     let activity = prompted > 0 ? prompted : max(pr.updatedAt, pr.closedAt, pr.mentionedAt)
                     if base.includesActivity(activity, now: now) { visibleKeys.append(pr.projectKey) }
                 }

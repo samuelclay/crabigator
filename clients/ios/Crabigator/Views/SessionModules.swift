@@ -327,7 +327,7 @@ struct SessionSummaryBar: View {
             let age = metric.age.isEmpty ? "" : ", " + metric.age
             return metric.label + ": " + metric.value + age
         }
-        return "Session summary. " + SessionStatus(session: session).label + ". " + (descriptions + [modules.label]).filter { !$0.isEmpty }.joined(separator: ", ")
+        return "Session summary. " + session.statusLabel + ". " + (descriptions + [modules.label]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
     private var modulePreview: some View {
         HStack(spacing: 8) {
@@ -375,7 +375,7 @@ struct SessionSummaryBar: View {
     }
     private func metricRow(_ now: Int, agoKeys: Set<String>) -> some View {
         HStack(spacing: 10) {
-            SessionStatus(session: session)
+            SessionStatus(session: session, showTaskLabel: true)
             ForEach(metrics(now), id: \.key) { metric in
                 stat(metric.symbol, value: metric.value, label: metric.label, color: metric.color, age: metric.age, compact: !agoKeys.contains(metric.key))
             }

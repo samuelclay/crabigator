@@ -1457,6 +1457,27 @@ final class CrabigatorTests: XCTestCase {
         var single = q; single["multi_select"] = false
         XCTAssertThrowsError(try PromptActions.action(["prompt_type": "question", "questions": [single]], submit: true, toggling: [0]))
     }
+    func testWaitingTasksStayActiveUntilTheSessionEnds() {
+        var task = Session([
+            "id": "tasks", "state": "waiting_on_tasks", "active": true, "prompts_changed_at": 10,
+            "topline": ["text": "Running tests", "kind": "working", "needs_you": true, "done": true]
+        ])
+        XCTAssertEqual(task.statusLabel, "Waiting on tasks")
+        XCTAssertTrue(task.isWorking)
+        XCTAssertFalse(task.attention)
+        XCTAssertEqual(task.boardActivity(500, prs: []), 500)
+        XCTAssertEqual(toplineActivity(task, now: 500), 500)
+        XCTAssertEqual(toplineRank(task), 3)
+        XCTAssertFalse(toplineNeedsYou(task))
+        XCTAssertFalse(toplineIsDone(task))
+        let bands = buildToplineBands(sessions: [task], prsBySession: [:], preferences: Preferences(), query: "", now: 500)
+        XCTAssertEqual(bands.activeRecent.first?.canMarkDone, false)
+        task.active = false
+        XCTAssertEqual(task.statusLabel, "Ended")
+        XCTAssertFalse(task.isWorking)
+        XCTAssertEqual(task.boardActivity(500, prs: []), 10)
+    }
+
     func testToplineBandsPrioritizeAsksAndExcludeEndedSessions() {
         let now = 2_000_000
         let ask = Session([

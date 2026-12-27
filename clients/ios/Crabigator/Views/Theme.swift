@@ -70,9 +70,17 @@ struct SessionHeadline: View {
 }
 struct SessionStatus: View {
     var session: Session
-    var label: String { !session.active ? "Ended" : session.state == "thinking" ? "Working" : session.state.capitalized }
+    var showTaskLabel = false
     var body: some View {
-        if session.active && session.state == "thinking" {
+        if session.waitingOnTasks {
+            HStack(spacing: 4) {
+                Image(systemName: "square.3.layers.3d").font(.system(size: 14)).frame(width: 14, height: 21)
+                if showTaskLabel { Text(session.statusLabel).boardFont(11).fixedSize() }
+            }
+            .foregroundStyle(Crab.cyan)
+            .accessibilityElement(children: .ignore).accessibilityLabel(session.statusLabel)
+            .help(session.statusLabel)
+        } else if session.active && session.state == "thinking" {
             TimelineView(.animation(minimumInterval: 0.1)) { timeline in
                 let frames: [Int] = [0x0b, 0x19, 0x39, 0x38, 0x3c, 0x34, 0x26, 0x27, 0x07, 0x0f]
                 let bits = frames[Int(timeline.date.timeIntervalSince1970 * 10) % frames.count]
@@ -82,12 +90,12 @@ struct SessionStatus: View {
                         context.fill(Path(ellipseIn: rect), with: .color(Crab.mint))
                     } }
                 }.frame(width: 14, height: 21)
-            }.accessibilityLabel(label)
+            }.accessibilityLabel(session.statusLabel)
         } else {
             let state = session.active ? session.state : "ended"
             let symbol = ["permission": "!", "question": "?", "complete": "✓", "interrupted": "⊘"][state] ?? "○"
             let color = state == "question" ? Crab.deepOrange : state == "permission" ? Crab.yellow : state == "complete" ? Crab.purple : state == "interrupted" ? Crab.red : Crab.muted
-            Text(symbol).font(.system(size: 14, weight: session.attention ? .bold : .regular, design: .monospaced)).frame(width: 14, height: 21).foregroundStyle(session.attention ? Crab.ink : color).background(session.attention ? color : .clear, in: RoundedRectangle(cornerRadius: 3)).accessibilityLabel(label)
+            Text(symbol).font(.system(size: 14, weight: session.attention ? .bold : .regular, design: .monospaced)).frame(width: 14, height: 21).foregroundStyle(session.attention ? Crab.ink : color).background(session.attention ? color : .clear, in: RoundedRectangle(cornerRadius: 3)).accessibilityLabel(session.statusLabel)
         }
     }
 }
@@ -102,7 +110,7 @@ struct SessionTiming: View {
                 timing(now, compact: true, duration: false)
             }.boardFont(11).monospacedDigit().lineLimit(1)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(([SessionStatus(session: session).label] + [("sessionTime", "session time \(durationText(session.duration(now)))"), ("thinkingTime", "thinking time \(durationText(session.thinkingSeconds))"), ("promptRecency", "last prompt \(ageText(session.promptAt, now: now))"), ("completionRecency", "last completion \(ageText(session.completionAt, now: now))")].filter { shown.contains($0.0) }.map(\.1)).joined(separator: ", "))
+                .accessibilityLabel(([session.statusLabel] + [("sessionTime", "session time \(durationText(session.duration(now)))"), ("thinkingTime", "thinking time \(durationText(session.thinkingSeconds))"), ("promptRecency", "last prompt \(ageText(session.promptAt, now: now))"), ("completionRecency", "last completion \(ageText(session.completionAt, now: now))")].filter { shown.contains($0.0) }.map(\.1)).joined(separator: ", "))
         }
     }
     func timing(_ now: Int, compact: Bool, duration: Bool) -> some View {
@@ -112,7 +120,7 @@ struct SessionTiming: View {
                 if shown.contains("thinkingTime") { Text("◐ " + short(durationText(session.thinkingSeconds), compact)).foregroundStyle(Crab.mint).fixedSize() }
             }
             Spacer(minLength: 4)
-            SessionStatus(session: session)
+            SessionStatus(session: session, showTaskLabel: !compact)
             RecencyColumns(session: session, now: now, showPrompt: shown.contains("promptRecency"), showCompletion: shown.contains("completionRecency"))
         }
     }

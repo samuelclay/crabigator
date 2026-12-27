@@ -97,6 +97,13 @@ struct Session: Identifiable, Equatable {
     var context: ContextUsage?
     var flow: SessionFlow?
     var topline: SessionTopline?
+    var waitingOnTasks: Bool { active && state == "waiting_on_tasks" }
+    var isWorking: Bool { (active && state == "thinking") || waitingOnTasks }
+    var statusLabel: String {
+        guard active else { return "Ended" }
+        if waitingOnTasks { return "Waiting on tasks" }
+        return state == "thinking" ? "Working" : state.capitalized
+    }
     var attention: Bool { active && ["question", "permission"].contains(state) }
     var activityAt: Int { max(promptAt, completionAt, startedAt) }
     var projectKey: String {
@@ -132,7 +139,7 @@ struct Session: Identifiable, Equatable {
     }
     func boardActivity(_ now: Int, prs: [PullRequest]) -> Int {
         // Waiting for input keeps its attention badge, but ages from the last prompt.
-        if active && state == "thinking" { return now }
+        if isWorking { return now }
         if isNew { return startedAt }
         return promptAt > 0 ? promptAt : (prs.map { max($0.updatedAt, $0.closedAt, $0.mentionedAt) }.max() ?? 0)
     }
@@ -237,22 +244,22 @@ struct ToplineEntry: Identifiable, Equatable {
     var canMarkHandled: Bool { needsYou && !session.attention && session.topline?.needsYou == true }
     /// Recap ask dismissed for this turn — shown in Active & recent and restorable.
     var canRestoreNeedsYou: Bool { !needsYou && !isDone && session.active && !session.attention && session.topline?.handled == true }
-    /// Active non-thinking, non-interactive session that can be moved to Done until the next prompt.
-    var canMarkDone: Bool { !isDone && session.active && !session.attention && session.state != "thinking" }
+    /// Only idle sessions can be moved to Done until the next prompt.
+    var canMarkDone: Bool { !isDone && session.active && !session.attention && !session.isWorking }
     /// User-marked Done session — movable back to Active & recent.
     var canRestoreFromDone: Bool { isDone }
 }
 
 func toplineIsDone(_ session: Session) -> Bool {
     guard session.active else { return false }
-    if session.attention || session.state == "thinking" { return false }
+    if session.attention || session.isWorking { return false }
     return session.topline?.done == true
 }
 
 func toplineNeedsYou(_ session: Session, prs: [PullRequest] = []) -> Bool {
     guard session.active else { return false }
     if session.attention { return true }
-    if session.state == "thinking" { return false }
+    if session.isWorking { return false }
     if session.topline?.done == true { return false }
     return session.topline?.needsYou == true && session.topline?.handled != true
 }
@@ -261,14 +268,14 @@ func toplineRank(_ session: Session, prs: [PullRequest] = []) -> Int {
     guard session.active else { return 5 }
     if session.state == "permission" { return 0 }
     if session.state == "question" { return 1 }
-    if session.state == "thinking" { return 3 }
+    if session.isWorking { return 3 }
     if session.topline?.done == true { return 5 }
     if session.topline?.needsYou == true { return 2 }
     return 4
 }
 
 func toplineActivity(_ session: Session, prs: [PullRequest] = [], now: Int) -> Int {
-    if session.active && session.state == "thinking" { return now }
+    if session.isWorking { return now }
     return max(session.promptAt, session.completionAt, session.recapAt, session.endedAt, session.startedAt)
 }
 
