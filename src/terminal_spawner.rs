@@ -207,18 +207,26 @@ fn spawn_placed(
     }
 }
 
-#[cfg(target_os = "macos")]
-fn spawn_in_terminal_app(cwd: &str, binary: &str, platform: &str) -> Result<()> {
-    let escaped_cwd = shell_escape(cwd);
-    let escaped_binary = shell_escape(binary);
-    let script = format!(
+#[cfg(any(test, target_os = "macos"))]
+fn terminal_app_spawn_script(cwd: &str, binary: &str, platform: &str) -> String {
+    let command = format!(
+        "cd '{}' && '{}' '{}'",
+        shell_escape(cwd),
+        shell_escape(binary),
+        shell_escape(platform)
+    );
+    let command_literal = applescript_string(&command);
+    format!(
         r#"tell application "Terminal"
     activate
-    do script "cd '{}' && '{}' {}"
-end tell"#,
-        escaped_cwd, escaped_binary, platform
-    );
+    do script {command_literal}
+end tell"#
+    )
+}
 
+#[cfg(target_os = "macos")]
+fn spawn_in_terminal_app(cwd: &str, binary: &str, platform: &str) -> Result<()> {
+    let script = terminal_app_spawn_script(cwd, binary, platform);
     run_osascript(&script).context("Failed to spawn Terminal.app via osascript")?;
     Ok(())
 }
@@ -705,6 +713,16 @@ while IFS= read -r line; do
     fn applescript_string_escapes_quotes_and_backslashes() {
         assert_eq!(applescript_string(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(applescript_string(r"C:\tmp"), r#""C:\\tmp""#);
+    }
+
+    #[test]
+    fn terminal_app_spawn_script_escapes_applescript_and_shell_metacharacters() {
+        let script = terminal_app_spawn_script(
+            r#"/tmp/dir "quoted" 'single' \slash"#,
+            "/usr/local/bin/crabigator",
+            "codex",
+        );
+        assert!(script.contains(r#"do script "cd '/tmp/dir \"quoted\" '\\''single'\\'' \\slash' && '/usr/local/bin/crabigator' 'codex'""#));
     }
 
     #[test]

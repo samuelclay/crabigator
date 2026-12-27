@@ -10,6 +10,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,8 @@ use crate::cloud::{CloudClient, CloudEndpoints};
 /// Cached pairing code
 #[derive(Serialize, Deserialize)]
 struct PairingCache {
+    #[serde(default)]
+    token: Option<String>,
     code: String,
     expires_at: u64,
 }
@@ -37,15 +40,16 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Try to load a valid cached pairing code
-fn load_cached_code() -> Option<String> {
+/// Try to load a valid cached pairing code and token
+fn load_cached_pairing() -> Option<(String, String)> {
     let path = cache_path()?;
     let content = fs::read_to_string(&path).ok()?;
     let cache: PairingCache = serde_json::from_str(&content).ok()?;
 
     // Check if still valid (with 30-second buffer for network latency)
     if cache.expires_at > now_secs() + 30 {
-        Some(cache.code)
+        let token = cache.token?;
+        Some((token, cache.code))
     } else {
         // Expired - remove stale cache
         let _ = fs::remove_file(&path);
@@ -53,22 +57,35 @@ fn load_cached_code() -> Option<String> {
     }
 }
 
-/// Save a pairing code to cache
-fn save_cached_code(code: &str, expires_at: u64) {
+/// Save a pairing token and code to cache with 0600 permissions
+fn save_cached_pairing(token: &str, code: &str, expires_at: u64) {
     let Some(path) = cache_path() else { return };
 
     // Ensure directory exists
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let Some(parent) = path.parent() else { return };
+    if fs::create_dir_all(parent).is_err() {
+        return;
     }
 
     let cache = PairingCache {
+        token: Some(token.to_string()),
         code: code.to_string(),
         expires_at,
     };
 
-    if let Ok(content) = serde_json::to_string(&cache) {
-        let _ = fs::write(&path, content);
+    let Ok(content) = serde_json::to_string(&cache) else {
+        return;
+    };
+    let Ok(mut temporary) = tempfile::NamedTempFile::new_in(parent) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600));
+    }
+    if temporary.write_all(content.as_bytes()).is_ok() {
+        let _ = temporary.persist(&path);
     }
 }
 
@@ -85,9 +102,9 @@ pub async fn run_pair() -> Result<()> {
     client.register_device().await?;
 
     // Check for valid cached code first
-    if let Some(code) = load_cached_code() {
-        // Verify the cached code hasn't been claimed yet
-        match client.poll_pairing_status(&code).await {
+    if let Some((token, code)) = load_cached_pairing() {
+        // Verify the cached token hasn't been claimed yet
+        match client.poll_pairing_status(&token).await {
             Ok(status) if !status.paired && !status.expired => {
                 // Code is still valid and unclaimed
                 println!("{}", code);
@@ -106,7 +123,7 @@ pub async fn run_pair() -> Result<()> {
     let pairing = client.generate_pairing_token().await?;
 
     // Cache it for future calls
-    save_cached_code(&pairing.code, pairing.expires_at);
+    save_cached_pairing(&pairing.token, &pairing.code, pairing.expires_at);
 
     // Output just the code - easy to capture programmatically
     println!("{}", pairing.code);

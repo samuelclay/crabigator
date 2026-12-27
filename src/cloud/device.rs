@@ -85,6 +85,12 @@ impl DeviceIdentity {
         let mut temporary = tempfile::NamedTempFile::new_in(
             path.parent().context("Device identity has no parent directory")?,
         )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("Failed to chmod {:?}", temporary.path()))?;
+        }
         temporary.write_all(content.as_bytes())?;
         temporary
             .persist(&path)
